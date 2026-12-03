@@ -151,6 +151,12 @@ costs split materials / labour / other, gross profit and the real margin against
 month-by-month figures and every document behind the costs (click a group chip to see only the materials
 or only the labour; the eye opens the file).
 
+**The client's files are only ever read.** A SharePoint / OneDrive source is connected read-only
+(`Files.Read.All`, `Sites.Read.All`): the ledger never edits, moves, renames or deletes anything there, and
+everything it works out (figures, which job a cost is on, hand corrections) lives in its own database.
+The one exception is opt-in: ticking "Allow uploads" on a source asks for the create-files permission so
+the dashboard's Upload button can add new files to that folder; it still never touches existing ones.
+
 **Before VAT, by default; one switch for the whole app.** The "Before VAT" button in the header flips every
 figure on every tab (summary, jobs, companies) to "With VAT" and back; the choice is remembered in the
 browser and sent as `vat=incl` on the API calls. Before VAT is the default because VAT is the accountant's

@@ -151,7 +151,7 @@ DOC_COLUMNS = [
 _MIGRATIONS = {
     "sources": [("drive_page_token", "TEXT"), ("last_change_check", "TEXT"),
                 # Microsoft 365 sources: the pasted link, its resolved location (JSON), tenant override, upload flag
-                ("ms_link", "TEXT"), ("ms_location", "TEXT"), ("ms_tenant", "TEXT"), ("ms_upload", "INTEGER DEFAULT 1"),
+                ("ms_link", "TEXT"), ("ms_location", "TEXT"), ("ms_tenant", "TEXT"), ("ms_upload", "INTEGER DEFAULT 0"),
                 ("position", "INTEGER"),  # card / sync order (Admin ▲ ▼); NULL = after the positioned ones, by id
                 ("last_change_found", "TEXT"),  # when the watcher last saw a change in this source (and started its sync)
                 ("workbook_layout", "TEXT")],  # which workbook layout carries the revenue: auto / jobsheets / jobtable (app/jobtable.py)
@@ -244,7 +244,7 @@ def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
 
 
 def create_source(kind: str, name: str, drive_folder_id: str | None = None, local_folder: str | None = None,
-                  ms_link: str | None = None, ms_tenant: str | None = None, ms_upload: bool = True) -> int:
+                  ms_link: str | None = None, ms_tenant: str | None = None, ms_upload: bool = False) -> int:
     """Insert a source row. Cloud kinds (drive, m365) start as ``not_connected`` until OAuth completes."""
     with connect() as conn:
         cur = conn.execute(

@@ -77,7 +77,8 @@ def test_ms_connect_resolves_link_and_syncs(admin, fresh_db, fake_claude, monkey
     r = admin.get(f"/admin/sources/{src['id']}/connect", follow_redirects=False)
     url = r.headers["location"]
     assert url.startswith("https://login.microsoftonline.com/vistaroofing.ie/oauth2/v2.0/authorize?")
-    assert "client_id=11111111-2222-3333-4444-555555555555" in url and "Files.ReadWrite.All" in url and "Sites.Read.All" in url
+    assert "client_id=11111111-2222-3333-4444-555555555555" in url and "Files.Read.All" in url and "Sites.Read.All" in url
+    assert "Files.ReadWrite.All" not in url  # read-only unless uploads were ticked: the ledger never changes the client's files
     assert "code_challenge_method=S256" in url and "redirect_uri=http%3A%2F%2Ftestserver%2Fadmin%2Foauth%2Fms-callback" in url
     state = url.split("state=", 1)[1].split("&", 1)[0]
 
@@ -193,7 +194,7 @@ def test_ms_upload_into_folder_source(admin, fresh_db, fake_claude, monkeypatch)
     fake = sharepoint_fixture()
     install_fake_graph(monkeypatch, fake)
     _register(admin)
-    src = admin.post("/api/admin/sources", json={"kind": "m365", "name": "HR", "ms_link": LINK}).json()
+    src = admin.post("/api/admin/sources", json={"kind": "m365", "name": "HR", "ms_link": LINK, "ms_upload": True}).json()
     _connect(admin, fake, src["id"]); wait_sync()
 
     t = admin.get("/api/upload/targets").json()[0]
@@ -266,7 +267,7 @@ def test_ms_upload_to_whole_onedrive_creates_ledger_uploads_folder(admin, fresh_
     fake.add_drive("od1", "https://x-my.sharepoint.com/personal/me")
     install_fake_graph(monkeypatch, fake)
     _register(admin)
-    src = admin.post("/api/admin/sources", json={"kind": "m365", "name": "OneDrive"}).json()
+    src = admin.post("/api/admin/sources", json={"kind": "m365", "name": "OneDrive", "ms_upload": True}).json()
     _connect(admin, fake, src["id"]); wait_sync()
     r = admin.post("/api/upload", data={"source_id": src["id"]}, files=_files(("r.jpg", b"\xff\xd8 r", "image/jpeg")))
     assert r.status_code == 200 and r.json()["results"][0]["ok"], r.text
@@ -305,3 +306,13 @@ def test_ms_token_refresh_and_reconnect_message(admin, fresh_db, fake_claude, mo
     admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
     s = admin.get("/api/admin/sources").json()[0]
     assert s["last_status"] == "failed" and "reconnected" in s["last_error"]
+
+
+def test_a_new_microsoft_source_is_read_only_unless_uploads_are_ticked(admin, fresh_db):
+    """The ledger reads the client's SharePoint / OneDrive and never changes it: a new source asks for read scopes only."""
+    from app import microsoft
+    _register(admin)
+    src = admin.post("/api/admin/sources", json={"kind": "m365", "name": "Invoices", "ms_link": LINK}).json()
+    assert src["ms_upload"] == 0
+    assert microsoft.SCOPE_WRITE not in microsoft.scopes_for(src) and microsoft.scopes_for({"ms_upload": None}) == microsoft.SCOPES_READ
+    assert microsoft.SCOPE_WRITE in microsoft.scopes_for({**src, "ms_upload": 1})

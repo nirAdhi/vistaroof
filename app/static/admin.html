@@ -67,7 +67,7 @@
             <label>Name <input name="name" placeholder="e.g. HRAccounts – Invoices" required></label>
             <label>Folder link <span class="muted">(optional)</span> <input name="ms_link" placeholder="Paste the SharePoint/OneDrive folder link (Share → Copy link). Blank = whole OneDrive, 'shared' = everything shared with the account"></label>
             <label>Organisation (tenant) <span class="muted">(only when signing in as a guest of another organisation)</span> <input name="ms_tenant" placeholder="e.g. vistaroofing.ie — leave blank for your own organisation"></label>
-            <label class="check"><input type="checkbox" name="ms_upload" checked> Allow uploads from the dashboard into this folder (asks for the “create files” permission)</label>
+            <label class="check"><input type="checkbox" name="ms_upload"> Allow uploads from the dashboard into this folder (asks for the “create files” permission; off = read-only, the ledger never changes anything in SharePoint / OneDrive)</label>
             <button class="btn primary" type="submit" id="addMsBtn">Add &amp; sign in with Microsoft</button>
             <div class="muted small" id="addMsNote"></div>
           </form>

@@ -1003,7 +1003,7 @@ class SourceCreate(BaseModel):
     # Microsoft 365: a SharePoint/OneDrive folder link ("shared" = everything shared with the account), tenant override, uploads on/off
     ms_link: str | None = Field(None, max_length=2000)
     ms_tenant: str | None = Field(None, max_length=200)
-    ms_upload: bool = True
+    ms_upload: bool = False  # read-only unless the admin ticks uploads: the app never changes the client's files
 
 
 class SourcePatch(BaseModel):

@@ -107,9 +107,11 @@ def _tenant_for(source: dict[str, Any], cfg: dict[str, str]) -> str:
 
 
 def scopes_for(source: dict[str, Any]) -> list[str]:
-    """Read scopes, plus the write scope when the admin enabled uploads for this source."""
+    """Read scopes, plus the write scope only when the admin ticked uploads for this source. Read-only is the
+    default: the app never edits, moves or deletes anything in SharePoint / OneDrive, and without uploads it cannot
+    create files there either."""
     scopes = list(SCOPES_READ)
-    if source.get("ms_upload", 1):
+    if source.get("ms_upload"):
         scopes.append(SCOPE_WRITE)
     return scopes
 
