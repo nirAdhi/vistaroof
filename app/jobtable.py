@@ -59,13 +59,14 @@ _COLUMNS: list[tuple[tuple[str, ...], str]] = [
     (("gross profit", "profit"), "gross_profit"),
     (("carry over", "carried over", "carry forward", "carried forward"), "carry_over"),
     (("notes", "note", "comments", "comment", "remarks"), "note"),
+    (("budget margin", "margin", "quoted margin", "margin %", "gp %"), "budget_margin"),
 ]
 _MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 _MONTH_HEAD = re.compile(r"^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?"
                          r"|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?(?:['\s\-/]*(?:20)?\d{2})?$")
-FIGURE_KEYS = ("contract_value", "variations", "valuations_to_date", "paid_to_date", "current_due", "overdue", "retention_due",
-               "turnover", "wih", "gross_profit", "carry_over")
-LABELS = {"contract_value": "Contract value", "variations": "Variations", "valuations_to_date": "Valued to date",
+FIGURE_KEYS = ("contract_value", "variations", "contract_total", "valuations_to_date", "paid_to_date", "current_due", "overdue",
+               "retention_due", "turnover", "wih", "gross_profit", "carry_over")
+LABELS = {"contract_value": "Contract value", "variations": "Variations", "contract_total": "Contract total", "valuations_to_date": "Valued to date",
           "paid_to_date": "Paid to date", "current_due": "Current due", "overdue": "Overdue", "retention_due": "Retention due",
           "turnover": "Turnover", "wih": "Work in hand", "gross_profit": "Gross profit", "carry_over": "Carry over"}
 
@@ -87,6 +88,17 @@ def _column_key(header: str) -> str | None:
         if any(h.startswith(n + " ") or h.startswith(n + "/") or h.startswith(n + "(") for n in names):
             return key
     return None
+
+
+def _pct(cell: str) -> float | None:
+    """"22.50%" → 22.5; a spreadsheet fraction 0.225 → 22.5; "24" → 24."""
+    s = (cell or "").strip()
+    pct = s.endswith("%")
+    try:
+        v = float(s.rstrip("%").strip().replace(",", ""))
+    except ValueError:
+        return None
+    return round(v * 100 if not pct and abs(v) <= 1 else v, 2)
 
 
 def sheet_year(name: str) -> int | None:
@@ -132,6 +144,12 @@ def _header(rows: list[list[str]], start_year: int | None = None) -> tuple[int, 
             elif key and key not in cols:
                 cols[key] = c
         cols.update(_month_columns(months, start_year))
+        if "contract_value" in cols:  # a plain "Total" right after Contract / Variations (before the months) is the contract total
+            first_month = min((c for k, c in cols.items() if k.startswith("month:")), default=len(cells))
+            for c, v in enumerate(cells):
+                if cols["contract_value"] < c < first_month and re.sub(r"\s+", " ", (v or "").strip().lower()) == "total":
+                    cols["contract_total"] = c
+                    break
         figures = any(k in cols for k in FIGURE_KEYS) or any(k.startswith("month:") for k in cols)
         if "job_no" in cols and ("project" in cols or "client" in cols) and figures:
             return i, cols
@@ -161,6 +179,8 @@ def parse(name: str, text: str) -> dict[str, Any] | None:
         if not job_no or not _JOB_NO.match(job_no) or _column_key(job_no) == "job_no":
             continue  # a total line, a blank line or a repeated header
         values = {k: _num(cell(k)) for k in FIGURE_KEYS if k in cols}
+        if "budget_margin" in cols:
+            values["budget_margin"] = _pct(cell("budget_margin"))
         values["months"] = {k[6:]: _num(cell(k)) for k in months}
         note = cell("note") if "note" in cols else ""
         if not note:  # free text in an unnamed column after the names ("5% retention", "fully paid", "invoice includes 23% vat")
@@ -224,6 +244,8 @@ def job_fields(parsed: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
     """A row as the job's record: contract value, valued to date, paid, due, retention (counts nothing itself)."""
     bits = [f"Job {job['job_no']} {job.get('project') or ''}".strip() + (f" for {job['client']}" if job.get("client") else "")]
     figs = [f"{LABELS[k].lower()} {_eur(job[k])}" for k in FIGURE_KEYS if job.get(k) is not None]
+    if job.get("budget_margin") is not None:
+        figs.append(f"quoted margin {job['budget_margin']:g}%")
     if figs:
         bits.append(", ".join(figs))
     if job.get("note"):
@@ -231,7 +253,7 @@ def job_fields(parsed: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
     return {
         "doc_type": "other", "direction": "none", "payment_status": "not_applicable", "counterparty": job.get("client") or job.get("project"),
         "counterparty_role": "customer", "document_number": f"Job {job['job_no']}", "issue_date": None, "project": job_name(job),
-        "total": job.get("contract_value"), "summary": "; ".join(bits) + f" (from the {parsed['sheet']} sheet).",
+        "total": job.get("contract_total") or job.get("contract_value"), "summary": "; ".join(bits) + f" (from the {parsed['sheet']} sheet).",
         "confidence": 1.0, "flags": ["job_table"], "raw": _raw(parsed, job),
     }
 

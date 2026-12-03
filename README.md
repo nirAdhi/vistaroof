@@ -129,7 +129,27 @@ before keeps the old headers). "C101" on a year sheet and "101" on the Retention
 Totals lines ("Secured Work In Hand", "Actual / Projected turnover by month") have no job number and
 are skipped. Reader shown as `jobtable`. Turnover figures are not invoices, so they never count as
 money owed. The workbook row's note reads "8 separate sheets: 7 turnover tables with 240 job rows and
-1,620 turnover figures".
+1,620 turnover figures". A year sheet's plain "Total" column right after Contract / Variations is the
+contract total (the final figure, variations included) and its Margin column the quoted margin; both are
+on the job's record.
+
+**Costs land on their job (`app/jobs.py`).** Cormac's question is money *out* per job, split into
+materials and labour, against the margin the job was quoted at. Supplier and subcontractor documents
+quote the job number somewhere — "C266" in the invoice text, the file name ("C266 Fixfast inv 4471.pdf")
+or the folder — so after every sync, re-read and hand edit the ledger looks for a job number in each cost
+document's project text, file name and folder, and when the turnover workbook knows that job the
+document's project becomes the job's own name ("Dutch Embassy (job 266)"). Nothing is guessed from a
+site name alone; hand-corrected rows are left as corrected. The Jobs tab then shows, per job and all
+before VAT: client, contract (final), quoted margin, revenue, materials (materials categories), labour
+(subcontractors and wages), other costs (hire, scaffolding, waste, fuel, …), gross profit and the real
+margin with its gap to the quoted one. Every invoice is a cost whatever its payment status.
+
+**Before VAT, always.** The figures on every tab are net of VAT. When a reader gives only a gross total,
+the net and VAT are taken from the document's own text (`textract.vat_breakdown`: the subtotal and VAT
+lines when they add up to the total, else the one VAT rate the document states, else a reverse-charge
+document is all net); a document where that fails is flagged `vat_unknown` so it can be corrected by hand.
+A supplier's **statement of account** (file name or heading says so) is never counted as an invoice
+(flag `statement_not_invoice`): its invoices are counted from their own documents.
 
 **Workbook layout (Admin → source card).** Auto-detect reads both layouts. When a folder holds both
 the old per-job workbook and the new tables, the same job would be counted twice, so the card's

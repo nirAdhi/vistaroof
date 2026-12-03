@@ -80,6 +80,7 @@ class FakeClaude:
     def __init__(self) -> None:
         self.calls: list[list[dict]] = []
         self.fail_for: set[str] = set()
+        self.by_name: dict[str, dict] = {}  # file name → answer, for a test that needs a particular document
 
     def __call__(self, blocks):
         self.calls.append(blocks)
@@ -87,6 +88,8 @@ class FakeClaude:
         name = tail.split("File name: ", 1)[1].split("\n", 1)[0]
         if name in self.fail_for:
             raise RuntimeError("simulated API failure")
+        if name in self.by_name:
+            return json.loads(json.dumps(self.by_name[name])), "fake-model"
         key = "sales" if "INV" in name else "bank" if "statement" in name.lower() else "default"
         return json.loads(json.dumps(CANNED[key])), "fake-model"
 

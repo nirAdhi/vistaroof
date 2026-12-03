@@ -1,0 +1,115 @@
+"""Costs land on the job they belong to.
+
+Cormac keeps money in (contract value, valuations, turnover) in the turnover workbook (``app/jobtable.py``),
+so the ledger's job directory comes from there: every job row names its job ("Dutch Embassy (job 266)").
+What he is missing is money *out* per job, split into materials and labour, against the margin the job was
+quoted at. Supplier and subcontractor documents mostly quote the job reference somewhere — "C266" in the
+invoice text, in the file name ("C266 Fixfast inv 4471.pdf") or in the folder — and that is how a cost is
+put on its job: the reader's project text, the file name and the folder are searched for a job number, and
+when the turnover workbook knows that job the document's project becomes the job's own name. Nothing is
+guessed from a site name alone; a cost without a job reference stays under "(no project stated)".
+
+``refresh()`` runs after every sync, re-read and hand edit (like ``dedupe.refresh``) and rewrites the project
+of documents that carry a known job number, never touching hand-corrected rows. ``directory(docs)`` and
+``link(docs)`` do the same in memory for the analytics, so the Projects tab is right even before a refresh.
+"""
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+from . import db, jobsheet, jobtable
+
+log = logging.getLogger(__name__)
+
+SHEET_MODELS = (jobtable.MODEL, jobsheet.MODEL)
+# "C266", "C 266", "C102.A", "Job 266", "job no. 266", "Job No: C266", "(job 118-2)": a three-digit job number with an
+# optional ".A" / "-2" part. Never inside a longer number or word (invoice numbers, phone numbers, "Sec 274").
+JOB_REF = re.compile(r"(?<![A-Za-z0-9])(?:C\s?|job\s*(?:n[or]\.?|number|#)?\s*:?\s*[A-Z]?)(\d{3})(?:[.\-]([A-Za-z0-9]{1,3})(?![A-Za-z0-9]))?(?![0-9])", re.I)
+NO_PROJECT = "(no project stated)"
+LABOUR = {"subcontractor", "labour_wages"}
+MATERIALS = {"materials_roofing", "materials_general"}
+
+
+def normalise(job_no: str | None) -> str | None:
+    """"C102.A" / "102.a" / "118-2" → "102.A" / "118.2": one spelling for the same job on every sheet."""
+    if not job_no:
+        return None
+    s = re.sub(r"^[A-Za-z]{1,2}(?=\d)", "", job_no.strip()).replace("-", ".").upper()
+    return s or None
+
+
+def ref_from(*texts: str | None) -> str | None:
+    """The first job number found in the texts given (a document's project, file name, folder), normalised."""
+    for t in texts:
+        m = JOB_REF.search(t or "")
+        if m:
+            return normalise(m.group(1) + (f".{m.group(2)}" if m.group(2) else ""))
+    return None
+
+
+def cost_group(category: str | None) -> str:
+    """materials / labour / other_costs: Cormac's split of money out."""
+    if category in LABOUR:
+        return "labour"
+    if category in MATERIALS:
+        return "materials"
+    return "other_costs"
+
+
+def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """{job key: {key, name, client, contract, quoted_margin}} from the job records and turnover figures the
+    workbooks gave (model jobtable / jobsheet). The contract is the latest year sheet's contract total (contract
+    plus variations) when there is one, else the job record's total; the quoted margin the latest sheet's budget
+    margin. The Retention sheet's wording names the job."""
+    jobs: dict[str, dict[str, Any]] = {}
+    for d in docs:
+        if d.get("model") not in SHEET_MODELS or not d.get("project"):
+            continue
+        key = ref_from(d["project"])
+        if not key:
+            continue
+        raw = d.get("raw") if isinstance(d.get("raw"), dict) else {}
+        year = raw.get("year") or 0
+        j = jobs.setdefault(key, {"key": key, "name": d["project"], "client": None, "contract": None, "quoted_margin": None,
+                                  "_named": False, "_contract_year": -1, "_margin_year": -1})
+        if not j["_named"] and d.get("doc_type") == "other" and not year:  # the Retention sheet (or a job sheet) names the job
+            j["name"], j["_named"] = d["project"], True
+        if d.get("counterparty_role") == "customer" and d.get("counterparty") and (not j["client"] or not year):
+            j["client"] = d["counterparty"]
+        contract = raw.get("contract_total") or raw.get("contract_value") or (d.get("total") if d.get("doc_type") == "other" else None)
+        if contract and year >= j["_contract_year"]:
+            j["contract"], j["_contract_year"] = contract, year
+        if raw.get("budget_margin") is not None and year >= j["_margin_year"]:
+            j["quoted_margin"], j["_margin_year"] = raw["budget_margin"], year
+    for j in jobs.values():
+        for k in ("_named", "_contract_year", "_margin_year"):
+            j.pop(k)
+    return jobs
+
+
+def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = None) -> dict[int, str]:
+    """{document id: job name} for the documents whose project, file name or folder carries a known job number
+    and whose project is not that job's name yet. Hand-corrected rows and the workbook rows themselves are left."""
+    jobs = directory(docs) if jobs is None else jobs
+    out: dict[int, str] = {}
+    if not jobs:
+        return out
+    for d in docs:
+        if d.get("model") in SHEET_MODELS or d.get("overridden") or d.get("direction") == "none":
+            continue
+        key = ref_from(d.get("project"), d.get("name"), d.get("folder"))
+        if key and key in jobs and d.get("project") != jobs[key]["name"]:
+            out[d["id"]] = jobs[key]["name"]
+    return out
+
+
+def refresh() -> int:
+    """Put every cost (and quote) document that names a known job on that job. Returns how many changed."""
+    docs = db.all_done_documents()
+    changes = link(docs)
+    if changes:
+        db.set_projects(changes)
+        log.info("%d documents put on their job by job number", len(changes))
+    return len(changes)

@@ -711,10 +711,19 @@ def all_done_documents() -> list[dict[str, Any]]:
             """SELECT id, source_ref, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
                       counterparty_role, document_number, issue_date, due_date, currency, subtotal, vat_amount, total,
                       net_amount, amount_paid, payment_status, category, project, summary, confidence, flags, modified_at,
-                      model, duplicate_of
+                      model, duplicate_of, overridden,
+                      CASE WHEN model IN ('jobtable', 'jobsheet') THEN raw END AS raw
                FROM documents WHERE status='done'"""
-        ).fetchall()
+        ).fetchall()  # raw only for the workbook rows (small: the parsed row), where the job's contract and margin live
         return [row_to_dict(r) for r in rows]
+
+
+def set_projects(changes: dict[int, str]) -> None:
+    """documents.project for the ids given (app/jobs.py puts costs on their job); hand-corrected rows are left."""
+    if not changes:
+        return
+    with connect() as conn:
+        conn.executemany("UPDATE documents SET project=? WHERE id=? AND overridden=0", [(name, did) for did, name in changes.items()])
 
 
 def sales_invoices_for_dedupe() -> list[dict[str, Any]]:

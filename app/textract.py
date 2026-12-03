@@ -205,13 +205,53 @@ def _cell_text(v) -> str:
     if isinstance(v, float):
         if v != v or v in (float("inf"), float("-inf")):
             return str(v)
-        s = f"{v:.2f}".rstrip("0").rstrip(".")
+        s = (f"{v:.4f}" if abs(v) < 1 else f"{v:.2f}").rstrip("0").rstrip(".")  # a margin of 0.225 stays 0.225
         return s if s not in ("", "-", "-0") else "0"
     if hasattr(v, "hour") and hasattr(v, "year"):  # datetime
         return v.date().isoformat() if (v.hour, v.minute, v.second) == (0, 0, 0) else v.isoformat(sep=" ", timespec="minutes")
     if hasattr(v, "year"):  # date
         return v.isoformat()
     return re.sub(r"\s*\n\s*", " ", str(v).strip())  # a wrapped header ("Total Contract\n/Carry Over") stays one cell
+
+
+_AMT = r"(\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+\.\d{2}|\d+)(?!\d|[.,]\d|\s*%)"  # a whole amount, never a rate or part of one
+_NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|net\s*(?:total|amount|value)?|total\s*(?:excl|exc|ex|before|net\s+of)\.?\w*\s*vat|goods(?:\s*(?:total|value))?"
+                       r"|amount\s*(?:excl|exc|ex)\.?\w*\s*vat)\b[^\d\n]{0,40}?" + _AMT, re.I)
+_VAT_LINE = re.compile(r"\bvat\b(?!\s*(?:no|reg|number|registration|id))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d)?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)
+
+
+def vat_breakdown(text: str, total: float) -> tuple[float, float, str] | None:
+    """(net, VAT, flag) for a document whose reader gave only the gross total: the net and VAT lines of the text when
+    they add up to the total ("vat_from_text"), else the net implied by the one VAT rate the text states
+    ("vat_from_rate"), else nothing for a reverse-charge document ("vat_reverse_charge"). None when the text says
+    nothing usable — the figure may then include VAT."""
+    if not text or total is None:
+        return None
+    nets = [_amount(m.group(1)) for m in _NET_LINE.finditer(text)]
+    vats, rates = [], set()
+    for m in _VAT_LINE.finditer(text):
+        vats.append(_amount(m.group(2)))
+        if m.group(1):
+            rates.add(float(m.group(1)))
+    for n in nets:
+        for v in vats:
+            if n is not None and v is not None and abs(n + v - total) <= 0.05:
+                return round(n, 2), round(v, 2), "vat_from_text"
+    rates |= {float(r) for r in re.findall(r"\bvat\b[^\d\n%]{0,20}(\d{1,2}(?:\.\d)?)\s*%", text, re.I)}
+    if len(rates) == 1:
+        rate = rates.pop()
+        net = round(total / (1 + rate / 100), 2)
+        return net, round(total - net, 2), "vat_from_rate"
+    if re.search(r"reverse\s*charge", text, re.I):
+        return round(total, 2), 0.0, "vat_reverse_charge"
+    return None
+
+
+def _amount(s: str | None) -> float | None:
+    try:
+        return float((s or "").replace(",", ""))
+    except ValueError:
+        return None
 
 
 MAX_TEXT_CHARS = 300_000  # ~75k tokens: beyond this a file is not one document but a ledger of its own

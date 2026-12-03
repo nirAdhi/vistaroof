@@ -1,0 +1,138 @@
+"""Costs land on their job (app/jobs.py): a supplier document that quotes the job number is put on the job the
+turnover workbook knows, the Jobs tab shows materials / labour / contract / quoted margin per job, every figure is
+before VAT (the VAT breakdown is read from the text when the reader gave only a gross total), and a supplier's
+statement of account is never counted as an invoice."""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+
+import openpyxl
+
+from app import extract, jobs, settings
+from app.sources import FileContent, FileMeta
+from conftest import CANNED, wait_sync
+from fake_ollama import FakeOllama, install_fake_ollama
+
+BILL = CANNED["default"]
+
+
+def test_job_numbers_are_found_in_text_names_and_folders():
+    assert jobs.ref_from("C274") == "274" and jobs.ref_from("c 274 Cherrywood") == "274" and jobs.ref_from("Job No. 274") == "274"
+    assert jobs.ref_from("Cherrywood T3 (job 274)") == "274" and jobs.ref_from("Job: C102.A") == "102.A" and jobs.ref_from("Allenwood (job 118-2)") == "118.2"
+    assert jobs.ref_from(None, "", "C266 Fixfast inv 4471.pdf") == "266" and jobs.ref_from("Invoices/C266 Dutch Embassy") == "266"
+    assert jobs.ref_from("Job 274 - Cherrywood") == "274"  # "- Cherrywood" is not a sub-job
+    assert jobs.ref_from("INV-C2741", "Sec 274", "phone 01 2740000", "ref 1274", "C27") is None
+    assert jobs.normalise("C101") == "101" and jobs.normalise("118-2") == "118.2" and jobs.normalise("102.a") == "102.A"
+    assert jobs.cost_group("subcontractor") == "labour" and jobs.cost_group("materials_roofing") == "materials" and jobs.cost_group("equipment_hire") == "other_costs"
+
+
+def _turnover_book(path) -> None:
+    wb = openpyxl.Workbook(); wb.remove(wb.active)
+    ws = wb.create_sheet("Turnover and WIH 2026")
+    ws.append([None, None, None, None, "Work In Hand 2026"]); ws.append([]); ws.append([None, None, "Budget", None, "Total"])
+    ws.append(["Job", "Description", "Margin", "Client", "Contract", "Variations", "Total", *[datetime(2026, m, 1) for m in range(1, 13)], "Value 2026", "Gross Profit", "Carry Over"])
+    ws.append(["C274", "Cherrywood T3", 0.28, "Glenveagh", 171000, 13000, 184000, 50000, 30000, *([None] * 10), 80000, 22400, 104000])
+    ws.append(["C266", "Dutch Embassy", 0.3, "Clonlough", 177000, None, 177000, None, 20000, *([None] * 10), 20000, 6000, 157000])
+    ws = wb.create_sheet("Retention")
+    ws.append(["Job Nr", "Project", "Client", "Total Contract Value", "Valuations to Date", "Paid to Date", "Current Due", "Overdue", "Retention Due"])
+    ws.append([274, "Cherrywood T3", "Glenveagh", 171000, 80000, 80000, 0, None, 0])
+    ws.append([266, "Dutch Embassy", "Clonlough", 177000, 20000, 20000, 0, None, 0])
+    wb.save(path)
+
+
+def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, fresh_db, fake_claude, tmp_path):
+    folder = tmp_path / "Office"; folder.mkdir()
+    _turnover_book(folder / "Vista Turnover.xlsx")
+    (folder / "C274 Fixfast inv 4471.pdf").write_bytes(b"%PDF-1.4 fixfast")       # job number in the file name, reader says "Oak Drive"
+    (folder / "labour.pdf").write_bytes(b"%PDF-1.4 labour")                       # job number in the reader's project text
+    (folder / "hire.pdf").write_bytes(b"%PDF-1.4 hire")                           # no job number anywhere
+    sub = folder / "C266 Dutch Embassy"; sub.mkdir(); (sub / "roofer.pdf").write_bytes(b"%PDF-1.4 roofer")  # job number in the folder
+    (folder / "Chadwicks statement March.pdf").write_bytes(b"%PDF-1.4 statement")  # the reader calls it an invoice; the name says statement
+    fake_claude.by_name["labour.pdf"] = {**BILL, "counterparty": "Joe Bloggs Roofing", "document_number": "JB-7", "category": "subcontractor", "project": "Job No. 274", "subtotal": 20000, "vat_amount": 0, "total": 20000}
+    fake_claude.by_name["hire.pdf"] = {**BILL, "counterparty": "HSS Hire", "document_number": "H-1", "category": "equipment_hire", "project": None, "subtotal": 500, "vat_amount": 115, "total": 615}
+    fake_claude.by_name["roofer.pdf"] = {**BILL, "counterparty": "Slate Co", "document_number": "S-1", "category": "materials_roofing", "project": "Dutch Embassy roof", "subtotal": 4000, "vat_amount": 920, "total": 4920}
+    fake_claude.by_name["Chadwicks statement March.pdf"] = {**BILL, "document_number": "STMT", "subtotal": 9000, "vat_amount": 2070, "total": 11070}
+    src = admin.post("/api/admin/sources", json={"kind": "local", "name": "Office", "local_folder": str(folder)}).json()
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    docs = {d["name"]: d for d in admin.get("/api/documents?limit=200&from=2000-01-01").json()}
+    # the cost documents are on their job, named as the workbook names it
+    assert docs["C274 Fixfast inv 4471.pdf"]["project"] == "Cherrywood T3 (job 274)" and docs["labour.pdf"]["project"] == "Cherrywood T3 (job 274)"
+    assert docs["roofer.pdf"]["project"] == "Dutch Embassy (job 266)" and docs["hire.pdf"]["project"] is None
+    # the statement is not an invoice
+    st = docs["Chadwicks statement March.pdf"]
+    assert st["doc_type"] == "other" and st["treatment"] == "none" and st["total"] is None and "statement_not_invoice" in st["flags"]
+    assert st["summary"].startswith("Statement of account, not an invoice")
+    # the Jobs tab: revenue from the turnover sheet, costs split, contract total and quoted margin from the sheet
+    s = admin.get("/api/summary?from=2026-01-01&to=2026-12-31").json()
+    jobs_ = {p["name"]: p for p in s["projects"]}
+    cw = jobs_["Cherrywood T3 (job 274)"]
+    assert cw["client"] == "Glenveagh" and cw["contract"] == 184000 and cw["quoted_margin"] == 28
+    assert cw["revenue"] == 80000 and cw["materials"] == 1000 and cw["labour"] == 20000 and cw["other_costs"] == 0 and cw["expenses"] == 21000
+    assert cw["profit"] == 59000 and cw["margin"] == 73.75
+    de = jobs_["Dutch Embassy (job 266)"]
+    assert de["revenue"] == 20000 and de["materials"] == 4000 and de["contract"] == 177000 and de["quoted_margin"] == 30
+    assert jobs_["(no project stated)"]["other_costs"] == 500 and s["totals"]["expenses"] == 25500  # the statement counts nothing
+    assert "Oak Drive" not in jobs_
+    # a hand correction of the project is kept through the next refresh
+    fid = docs["C274 Fixfast inv 4471.pdf"]["id"]
+    assert admin.patch(f"/api/documents/{fid}", json={"project": "Cherrywood T3 (job 274) - snagging"}).status_code == 200
+    assert jobs.refresh() == 0
+    assert admin.get(f"/api/documents/{fid}").json()["project"] == "Cherrywood T3 (job 274) - snagging"
+    # the job record carries the contract total and the quoted margin
+    rec = docs["Vista Turnover.xlsx › Retention › 274 Cherrywood T3"]
+    assert rec["total"] == 171000
+    row = admin.get(f"/api/documents/{docs['Vista Turnover.xlsx › Turnover and WIH 2026 › C274 Cherrywood T3 › Jan 2026']['id']}").json()
+    assert row["raw"]["contract_total"] == 184000 and row["raw"]["budget_margin"] == 28 and row["raw"]["variations"] == 13000
+
+
+def _meta(name: str, mime: str = "text/plain") -> FileMeta:
+    return FileMeta("local", 1, f"x:{name}", name, mime, "Docs", "", 100, "2026-03-04T00:00:00+00:00")
+
+
+def _answer(**over) -> str:
+    base = {"category": "supplier_invoice", "direction": "money_out", "confidence": 0.8, "reason": "Supplier invoice.", "counterparty": "Fixfast",
+            "document_number": "4471", "issue_date": "2026-02-14", "due_date": None, "currency": "EUR", "subtotal": None, "vat_amount": None,
+            "total": 1230.0, "amount_paid": None, "payment_status": "unpaid", "cost_category": "materials_roofing", "project": "C274"}
+    return json.dumps({**base, **over})
+
+
+def test_vat_is_taken_from_the_text_when_the_reader_gives_only_a_gross_total(monkeypatch, fresh_db):
+    fake = FakeOllama(); install_fake_ollama(monkeypatch, fake)
+    settings.set_many({"company_name": "Vista Roofing Limited"})
+    # the subtotal and VAT lines add up to the total
+    fake.answers.append(_answer())
+    text = "FIXFAST INVOICE 4471 Job C274\nFixings 1,000.00\nSubtotal 1,000.00\nVAT @ 23% 230.00\nTotal 1,230.00\nVAT No IE1234567X"
+    f, _ = extract.extract(_meta("fixfast.txt"), FileContent(mime="text/plain", text=text))
+    assert (f["subtotal"], f["vat_amount"], f["total"], f["net_amount"]) == (1000, 230, 1230, 1000) and "vat_from_text" in f["flags"]
+    # only a VAT rate is stated
+    fake.answers.append(_answer(total=1135.0))
+    f, _ = extract.extract(_meta("fixfast2.txt"), FileContent(mime="text/plain", text="FIXFAST INVOICE 4472\nAll prices subject to VAT at 13.5%\nAmount due 1,135.00"))
+    assert (f["subtotal"], f["vat_amount"], f["net_amount"]) == (1000, 135, 1000) and "vat_from_rate" in f["flags"]
+    # a reverse-charge subcontractor invoice is all net
+    fake.answers.append(_answer(total=5000.0, cost_category="subcontractor", counterparty="Joe Bloggs Roofing"))
+    f, _ = extract.extract(_meta("sub.txt"), FileContent(mime="text/plain", text="JOE BLOGGS ROOFING\nLabour C274 week 7\nVAT: reverse charge applies, RCT\nTotal 5,000.00"))
+    assert (f["subtotal"], f["vat_amount"], f["net_amount"]) == (5000, 0, 5000) and "vat_reverse_charge" in f["flags"]
+    # nothing in the text: the figure stays as given and is flagged
+    fake.answers.append(_answer(total=800.0))
+    f, _ = extract.extract(_meta("till.txt"), FileContent(mime="text/plain", text="CHADWICKS\nSlates 800.00\nThank you"))
+    assert f["net_amount"] == 800 and f["subtotal"] == 800 and f["vat_amount"] is None and "vat_unknown" in f["flags"]
+    # a reader that gave the breakdown is left alone
+    fake.answers.append(_answer(subtotal=900.0, vat_amount=207.0, total=1107.0))
+    f, _ = extract.extract(_meta("ok.txt"), FileContent(mime="text/plain", text="Subtotal 1,000.00\nVAT 230.00\nTotal 1,230.00"))
+    assert (f["subtotal"], f["vat_amount"]) == (900, 207) and not [x for x in f["flags"] if x.startswith("vat_")]
+    # the text says it is a statement of account
+    fake.answers.append(_answer(total=11070.0))
+    f, _ = extract.extract(_meta("chadwicks march.txt"), FileContent(mime="text/plain", text="CHADWICKS\nStatement of Account\nAccount 44512 Period March 2026\nInvoice 100 1,230.00\nInvoice 101 9,840.00\nBalance 11,070.00"))
+    assert f["doc_type"] == "other" and f["treatment"] == "none" and f["total"] is None and "statement_not_invoice" in f["flags"]
+    assert textract_breakdown_examples()
+
+
+def textract_breakdown_examples() -> bool:
+    from app import textract
+    assert textract.vat_breakdown("Net 2,000.00  VAT 460.00  Gross 2,460.00", 2460) == (2000, 460, "vat_from_text")
+    assert textract.vat_breakdown("Total excl. VAT 100.00\nVAT 13.5% 13.50\nTotal 113.50", 113.5) == (100, 13.5, "vat_from_text")
+    assert textract.vat_breakdown("Net 30 days. VAT 23% applies.", 123) == (100, 23, "vat_from_rate")
+    assert textract.vat_breakdown("Discount 10%. Thanks.", 100) is None
+    assert textract.vat_breakdown("VAT 23% and VAT 13.5% on different lines", 100) is None  # two rates: no guess
+    return True

@@ -205,7 +205,7 @@ def test_the_real_year_sheets_date_every_month_from_the_sheet_name(admin, fresh_
     assert b not in docs  # a row with turnover figures is its figures; the row's other columns ride along in each one
     raw = admin.get(f"/api/documents/{docs[b + ' › Nov 2020']['id']}").json()["raw"]
     assert (raw["contract_value"], raw["variations"], raw["turnover"], raw["gross_profit"], raw["carry_over"]) == (9776, 33212, 34945, 7863, 8043)
-    assert raw["other"] == {"Margin": 0.23, "Total": 42988} and raw["column"] == "month:2020-11" and raw["job_no"] == "C101"
+    assert raw["contract_total"] == 42988 and raw["budget_margin"] == 22.5 and "other" not in raw and raw["column"] == "month:2020-11" and raw["job_no"] == "C101"
     assert "Secured Work In Hand" not in " ".join(docs) and "Actual / Projected" not in " ".join(docs)  # totals lines are not jobs
     w = "Vista Turnover and Work in Hand 2025.xlsx › Turnover and WIH 2023 › C176 Woodbrook Shankill"
     assert docs[w + " › Feb 2023"]["issue_date"] == "2023-02-01" and docs[w + " › Mar 2023"]["net_amount"] == 45320 and w + " › Feb 2022" not in docs

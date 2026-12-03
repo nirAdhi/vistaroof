@@ -18,7 +18,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from . import settings
+from . import jobs, settings
 
 OPEN_STATUSES = {"unpaid", "partial", "overdue", "unknown"}
 OUTLIER_FLOOR = 50_000.0   # below this an amount is never called an outlier (a roofing job can cost that)
@@ -169,24 +169,33 @@ def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
             g["amount"] = _r(g["amount"])
         return out
 
-    # Projects: revenue, expenses and margin per job
+    # Projects: revenue, costs (materials / labour / other) and the real margin per job, next to the quoted one.
+    # A cost document that names a known job number is on that job (app/jobs.py), whatever the reader called the site.
+    job_dir = jobs.directory(docs)
+    linked = jobs.link(dated, job_dir)
     projects: dict[str, dict[str, Any]] = {}
     for d in rev_docs + exp_docs + pipe_docs:
-        k = d.get("project") or "(no project stated)"
-        p = projects.setdefault(k, {"name": k, "revenue": 0.0, "expenses": 0.0, "pipeline": 0.0, "docs": 0})
+        k = linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT
+        p = projects.setdefault(k, {"name": k, "revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0,
+                                    "pipeline": 0.0, "docs": 0})
         amt = (d.get("net_amount") or 0) * d["sign"]
         if d["treatment"] == "revenue":
             p["revenue"] += amt
         elif d["treatment"] == "expense":
             p["expenses"] += amt
+            p[jobs.cost_group(d.get("category"))] += amt
         else:
             p["pipeline"] += amt
         p["docs"] += 1
+    by_name = {j["name"]: j for j in job_dir.values()}
     project_rows = []
     for p in projects.values():
-        p["revenue"], p["expenses"], p["pipeline"] = _r(p["revenue"]), _r(p["expenses"]), _r(p["pipeline"])
+        for k in ("revenue", "expenses", "materials", "labour", "other_costs", "pipeline"):
+            p[k] = _r(p[k])
         p["profit"] = _r(p["revenue"] - p["expenses"])
         p["margin"] = _r(p["profit"] / p["revenue"] * 100) if p["revenue"] else None
+        j = by_name.get(p["name"]) or {}
+        p["client"], p["contract"], p["quoted_margin"] = j.get("client"), j.get("contract"), j.get("quoted_margin")
         project_rows.append(p)
     project_rows.sort(key=lambda p: -(p["revenue"] + p["expenses"]))
 

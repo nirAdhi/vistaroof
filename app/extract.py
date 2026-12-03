@@ -690,9 +690,49 @@ def _extract_ollama(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any
         {"role": "user", "content": f"File name: {meta.name}\nFolder: {meta.folder}\n\n<document_text>\n{text}\n</document_text>\n\nReturn the JSON object."},
     ]
     obj, attempts = ollama.chat_json(messages, SMALL_SCHEMA, _validate_small, num_predict=700)
-    fields = derive(_small_to_fields(obj, truncated))
+    fields = statement_guard(meta.name, derive(fill_vat(_small_to_fields(obj, truncated), text)), text)
     fields["raw"] = {**obj, "attempts": attempts}
     return fields, f"ollama/{config.OLLAMA_MODEL}"
+
+
+def fill_vat(fields: dict[str, Any], text: str) -> dict[str, Any]:
+    """Cormac wants every cost before VAT. When the reader gave only a gross total (fields before ``derive``), take
+    the net and VAT from the document's own text (``textract.vat_breakdown``); when the text says nothing usable,
+    flag the figure as possibly including VAT so it can be seen and corrected."""
+    total = _num(fields.get("total"))
+    if fields.get("direction") not in ("money_in", "money_out") or total is None:
+        return fields
+    if _num(fields.get("subtotal")) is not None or _num(fields.get("vat_amount")) is not None:
+        return fields
+    found = textract.vat_breakdown(text, total)
+    flags = list(fields.get("flags") or [])
+    if found is None:
+        return {**fields, "flags": flags + ["vat_unknown"]}
+    net, vat, flag = found
+    return {**fields, "subtotal": net, "vat_amount": vat, "flags": flags + [flag]}
+
+
+_STATEMENT_NAME = re.compile(r"\bstatement\b", re.I)
+_STATEMENT_TEXT = re.compile(r"\b(?:statement\s+of\s+account|account\s+statement|customer\s+statement|statement\s+date|statement\s+period)\b", re.I)
+_INVOICE_WORD = re.compile(r"\b(?:tax\s+invoice|invoice\s*(?:no|nr|number|#|date)|invoice:)", re.I)
+
+
+def statement_guard(name: str, fields: dict[str, Any], text: str = "") -> dict[str, Any]:
+    """A supplier's statement of account lists invoices already counted; it is not an invoice. When the file name
+    says "statement" (and not "invoice"), or the head of the text does, an invoice verdict becomes a document that
+    counts nothing, with the reason in its summary. Bank statements are already their own type."""
+    if fields.get("doc_type") not in ("supplier_invoice", "sales_invoice"):
+        return fields
+    head = (text or "")[:600]
+    looks = (_STATEMENT_NAME.search(name or "") and not re.search(r"invoice", name or "", re.I)) or \
+            (_STATEMENT_TEXT.search(head) and not _INVOICE_WORD.search(head))
+    if not looks:
+        return fields
+    out = derive({**fields, "doc_type": "other", "direction": "none", "payment_status": "not_applicable", "subtotal": None, "vat_amount": None,
+                  "total": None, "amount_paid": None, "category": None, "flags": list(fields.get("flags") or []) + ["statement_not_invoice"],
+                  "summary": "Statement of account, not an invoice (its invoices are counted from their own documents). " + (fields.get("summary") or "")})
+    out["raw"] = fields.get("raw")
+    return out
 
 
 # ------------------------------------------------------------------ provider dispatch
@@ -740,7 +780,8 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
     primary = settings.llm_provider()
     fb = fallback_for(primary)
     try:
-        return EXTRACTORS[primary](meta, content)
+        fields, model = EXTRACTORS[primary](meta, content)
+        return statement_guard(meta.name, fields), model
     except ollama.TooSlow as exc:  # the Ollama PC is alive but this file defeats it: fallback reader if any, else skipped
         if fb:
             log.warning("%s: %s — handing it to %s (fallback reader)", meta.name, exc, fb)

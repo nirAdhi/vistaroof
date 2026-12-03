@@ -671,16 +671,27 @@
     bindDocLinks($("#payables")); bindPreviews($("#payables"), s.open_payables); bindCompanies($("#payables"));
 
     // ---- Projects
+    const marginCell = (r) => {
+      if (r.margin == null) return "—";
+      const real = `<b class="${r.margin < 0 ? "neg" : ""}">${r.margin.toFixed(1)}%</b>`;
+      if (r.quoted_margin == null) return real;
+      const gap = r.margin - r.quoted_margin;
+      return `${real} <span class="small ${gap < 0 ? "neg" : "muted"}" title="quoted ${r.quoted_margin}%">${gap >= 0 ? "+" : ""}${gap.toFixed(1)} vs quoted</span>`;
+    };
     $("#projects").innerHTML = `<div class="table-scroll">${tableHtml([
       { key: "name", label: "Job / site" },
-      { key: "docs", label: "Docs", num: true },
+      { key: "client", label: "Client", render: (r) => esc(r.client || "") },
+      { key: "contract", label: "Contract", num: true, render: (r) => r.contract ? money(r.contract) : "—" },
+      { key: "quoted_margin", label: "Quoted margin", num: true, render: (r) => r.quoted_margin == null ? "—" : `${r.quoted_margin}%` },
       { key: "revenue", label: "Revenue", num: true, render: (r) => money(r.revenue) },
-      { key: "expenses", label: "Costs", num: true, render: (r) => money(r.expenses) },
-      { key: "profit", label: "Profit", num: true, render: (r) => `<b class="${r.profit < 0 ? "neg" : ""}">${money(r.profit)}</b>` },
-      { key: "margin", label: "Margin", num: true, render: (r) => r.margin == null ? "—" : `${r.margin.toFixed(0)}%` },
-      { key: "pipeline", label: "Quoted", num: true, render: (r) => r.pipeline ? money(r.pipeline) : "—" },
+      { key: "materials", label: "Materials", num: true, render: (r) => r.materials ? money(r.materials) : "—" },
+      { key: "labour", label: "Labour", num: true, render: (r) => r.labour ? money(r.labour) : "—" },
+      { key: "other_costs", label: "Other costs", num: true, render: (r) => r.other_costs ? money(r.other_costs) : "—" },
+      { key: "profit", label: "Gross profit", num: true, render: (r) => `<b class="${r.profit < 0 ? "neg" : ""}">${money(r.profit)}</b>` },
+      { key: "margin", label: "Margin", num: true, render: marginCell },
+      { key: "docs", label: "Docs", num: true },
     ], s.projects, { rowAttr: (r) => `class="row-link" data-project="${esc(r.name)}"` })}</div>
-    <p class="muted small" style="margin:10px 0 0">Costs only land on a job when the supplier document names it. Materials bought without a job reference show under “(no project stated)”.</p>`;
+    <p class="muted small" style="margin:10px 0 0">All figures before VAT. Revenue, contract and quoted margin come from the turnover workbook. A cost lands on a job when the supplier document carries the job number (C274) in its text, file name or folder; materials bought without a job reference show under “(no project stated)”. Materials = materials categories, labour = subcontractors and wages, other = hire, scaffolding, waste, fuel and the rest.</p>`;
     $$("#projects [data-project]").forEach((tr) => tr.addEventListener("click", () => { $("#docSearch").value = tr.dataset.project === "(no project stated)" ? "" : tr.dataset.project; showView("documents"); loadDocs(); }));
   }
 
