@@ -28,6 +28,9 @@
   try { if (localStorage.getItem("vat") === "incl") state.vat = "incl"; } catch (_) { /* ignore */ }
   const vatWord = (upper) => { const w = state.vat === "incl" ? "incl. VAT" : "net of VAT"; return upper ? w[0].toUpperCase() + w.slice(1) : w; };
   const vatQuery = (p) => { if (state.vat === "incl") p.set("vat", "incl"); return p; };
+  const full = () => !!(state.config && state.config.full_dashboard);  // Admin → Dashboard → "Show the full dashboard"
+  const HIDDEN_WHEN_SIMPLE = ["money-in", "companies", "ask"];
+  function applyMode() { document.body.classList.toggle("simple", !full()); }
   function applyVatLabels() {
     $("#vatBtn").textContent = state.vat === "incl" ? "With VAT" : "Before VAT";
     $("#vatBtn").classList.toggle("on", state.vat === "incl");
@@ -575,13 +578,15 @@
     // ---- Overview tiles
     const margin = t.margin_pct != null ? `${t.margin_pct.toFixed(1)}% margin` : "";
     $("#tiles").innerHTML = [
-      tile({ label: "Net profit (revenue − costs)", value: t.profit, sub: margin, cls: "hero" }),
+      tile({ label: "Gross profit (revenue − costs)", value: t.profit, sub: margin, cls: "hero" }),
       tile({ label: `Revenue (${vatWord()})`, value: t.revenue, sub: `${t.revenue_docs} sales documents · ${state.vat === "incl" ? `net ${money(t.revenue_net, false)}` : `gross ${money(t.revenue_gross, false)}`}`, onClick: "money-in" }),
       tile({ label: `Costs (${vatWord()})`, value: t.expenses, sub: `${t.expense_docs} cost documents · ${state.vat === "incl" ? `net ${money(t.expenses_net, false)}` : `gross ${money(t.expenses_gross, false)}`}`, onClick: "money-out" }),
-      tile({ label: "Owed to us (unpaid invoices)", value: t.receivables, sub: `${t.receivables_count} invoices · <span class="${t.overdue_receivables ? "neg" : ""}">${money(t.overdue_receivables, false)} overdue</span>`, onClick: "money-in" }),
-      tile({ label: "We owe (unpaid bills)", value: t.payables, sub: `${t.payables_count} bills · <span class="${t.overdue_payables ? "neg" : ""}">${money(t.overdue_payables, false)} overdue</span>`, onClick: "money-out" }),
-      tile({ label: "VAT position", value: t.vat_position, sub: `charged ${money(t.vat_on_sales, false)} · paid ${money(t.vat_on_purchases, false)}` }),
-      tile({ label: "Pipeline (quotes & proformas)", value: t.pipeline, sub: `${t.pipeline_count} documents`, onClick: "money-in" }),
+      ...(full() ? [
+        tile({ label: "Owed to us (unpaid invoices)", value: t.receivables, sub: `${t.receivables_count} invoices · <span class="${t.overdue_receivables ? "neg" : ""}">${money(t.overdue_receivables, false)} overdue</span>`, onClick: "money-in" }),
+        tile({ label: "We owe (unpaid bills)", value: t.payables, sub: `${t.payables_count} bills · <span class="${t.overdue_payables ? "neg" : ""}">${money(t.overdue_payables, false)} overdue</span>`, onClick: "money-out" }),
+        tile({ label: "VAT position", value: t.vat_position, sub: `charged ${money(t.vat_on_sales, false)} · paid ${money(t.vat_on_purchases, false)}` }),
+        tile({ label: "Pipeline (quotes & proformas)", value: t.pipeline, sub: `${t.pipeline_count} documents`, onClick: "money-in" }),
+      ] : [tile({ label: "Jobs with costs", value: String(s.projects.filter((p) => p.expenses).length), sub: `${s.projects.length} jobs in the period`, onClick: "projects" })]),
     ].join("");
     $$("#tiles [data-go]").forEach((el) => el.addEventListener("click", () => showView(el.dataset.go)));
 
@@ -670,9 +675,11 @@
       tile({ label: `Costs (${vatWord()})`, value: t.expenses, sub: `${t.expense_docs} documents`, cls: "hero" }),
       state.vat === "incl" ? tile({ label: "Costs net of VAT", value: t.expenses_net, sub: `VAT paid ${money(t.vat_on_purchases, false)}` })
                            : tile({ label: "Costs incl. VAT", value: t.expenses_gross, sub: `VAT paid ${money(t.vat_on_purchases, false)}` }),
-      tile({ label: "We owe", value: t.payables, sub: `${t.payables_count} unpaid bills` }),
-      tile({ label: "Overdue", value: t.overdue_payables, sub: `${t.overdue_payables_count} bills past due date`, color: "var(--critical)", pct: t.payables ? t.overdue_payables / t.payables * 100 : 0 }),
-      tile({ label: "Committed (purchase orders)", value: t.commitments, sub: `${t.commitments_count} POs not yet billed` }),
+      ...(full() ? [
+        tile({ label: "We owe", value: t.payables, sub: `${t.payables_count} unpaid bills` }),
+        tile({ label: "Overdue", value: t.overdue_payables, sub: `${t.overdue_payables_count} bills past due date`, color: "var(--critical)", pct: t.payables ? t.overdue_payables / t.payables * 100 : 0 }),
+        tile({ label: "Committed (purchase orders)", value: t.commitments, sub: `${t.commitments_count} POs not yet billed` }),
+      ] : []),
     ].join("");
     chartCard("suppliers", (el) => hbars(el, s.top_suppliers, "var(--expense)", { aria: "Spend by supplier", onClick: goDocsFor }), cpCols, () => s.top_suppliers,
       (el) => donut(el, s.top_suppliers, { aria: "Share of spend by supplier", centerLabel: "spend", onClick: goDocsFor }));
@@ -1150,6 +1157,7 @@
   function showView(name) {
     if (!VIEWS.includes(name)) name = "projects";
     if (name === "job" && !state.job) name = "projects";
+    if (!full() && HIDDEN_WHEN_SIMPLE.includes(name)) name = "projects";
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
     $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === (name === "job" ? "projects" : name)));
     const hash = name === "job" ? `#job=${encodeURIComponent(state.job)}` : `#${name}`;
@@ -1207,6 +1215,7 @@
   // ------------------------------------------------------------ boot
   async function refresh() {
     state.config = await api("/api/config");
+    applyMode();
     const p = vatQuery(new URLSearchParams());
     if (state.range.from) p.set("from", state.range.from);
     if (state.range.to) p.set("to", state.range.to);
@@ -1225,6 +1234,7 @@
     hideLogin();
     renderUser(me.user);
     state.config = await api("/api/config");
+    applyMode();
     lastVersion = state.config.version;
     state.meta = await api("/api/meta");
     setupFormats(state.config.currency || "EUR");

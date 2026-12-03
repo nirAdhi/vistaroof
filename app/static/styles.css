@@ -308,6 +308,8 @@ tr.selected td { background: var(--gold-soft); }
 .chip-btn { border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 .chip-btn.active { background: var(--accent-fill); color: #111; border-color: var(--accent-fill); }
 .vat-btn.on { background: var(--accent-fill); color: #111; border-color: var(--accent-fill); }
+body.simple [data-full] { display: none !important; }
+body.simple #view-overview .card:has(#chart-expcat) { grid-column: span 2; }  /* alone on its row once the extras are hidden */  /* the project tracker: the accountancy parts stay behind Admin → Dashboard */
 
 /* ---------- upload ---------- */
 .modal.upload { width: min(760px, calc(100% - 24px)); }

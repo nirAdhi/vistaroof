@@ -152,3 +152,13 @@ def textract_breakdown_examples() -> bool:
     assert textract.vat_breakdown("Discount 10%. Thanks.", 100) is None
     assert textract.vat_breakdown("VAT 23% and VAT 13.5% on different lines", 100) is None  # two rates: no guess
     return True
+
+
+def test_the_dashboard_is_the_project_tracker_unless_the_admin_wants_everything(admin, fresh_db):
+    assert admin.get("/api/config").json()["full_dashboard"] is False
+    assert admin.put("/api/admin/settings", json={"full_dashboard": True}).status_code == 200
+    assert admin.get("/api/config").json()["full_dashboard"] is True
+    assert admin.put("/api/admin/settings", json={"full_dashboard": False}).status_code == 200
+    assert admin.get("/api/config").json()["full_dashboard"] is False
+    page = admin.get("/").text
+    assert 'data-view="money-out">Costs<' in page and 'data-view="money-in" data-full' in page and 'data-view="ask" data-full' in page

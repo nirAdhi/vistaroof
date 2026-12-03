@@ -218,6 +218,10 @@
     <section class="sec" id="sec-data">
       <div class="sec-head"><h2>Data</h2><div class="muted">What this server holds: the extracted figures in <code>data/ledger.db</code>. The documents themselves stay where they are (SharePoint, OneDrive, Google Drive) and are only read, never changed.</div></div>
       <div class="card" style="margin-bottom:14px">
+        <h3>Dashboard</h3>
+        <label class="check"><input type="checkbox" id="fullDashboard"> Show the full dashboard</label>
+        <p class="muted small">Off (recommended): the project tracker only — Jobs, Costs, Overview and Documents, and every invoice is a cost whatever its payment status. On: also Money in, Companies, Ask, the unpaid / overdue / VAT position / pipeline figures and the VAT-period presets.</p>
+
         <h3>Document files on this server</h3>
         <p class="muted small" id="previewsStatus"></p>
         <label class="check"><input type="checkbox" id="cachePreviews"> Keep a copy of each file for faster previews</label>
