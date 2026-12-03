@@ -23,7 +23,16 @@
   const state = {
     config: null, meta: null, range: { from: null, to: null, preset: "last12" },
     summary: null, docs: [], chartModes: {}, syncTimer: null, emailRequired: false,
+    vat: "excl",  // the header switch: every figure before VAT (default) or with VAT
   };
+  try { if (localStorage.getItem("vat") === "incl") state.vat = "incl"; } catch (_) { /* ignore */ }
+  const vatWord = (upper) => { const w = state.vat === "incl" ? "incl. VAT" : "net of VAT"; return upper ? w[0].toUpperCase() + w.slice(1) : w; };
+  const vatQuery = (p) => { if (state.vat === "incl") p.set("vat", "incl"); return p; };
+  function applyVatLabels() {
+    $("#vatBtn").textContent = state.vat === "incl" ? "With VAT" : "Before VAT";
+    $("#vatBtn").classList.toggle("on", state.vat === "incl");
+    $$("[data-vat]").forEach((el) => { el.textContent = vatWord(el.dataset.vat === "u"); });
+  }
 
   // ------------------------------------------------------------ formatting
   let moneyFmt, moneyFmt0;
@@ -534,7 +543,7 @@
   // ------------------------------------------------------------ companies directory
   let companiesCache = null;
   async function loadCompanies() {
-    companiesCache = await api("/api/companies");
+    companiesCache = await api(`/api/companies?${vatQuery(new URLSearchParams())}`);
     renderCompanies();
   }
   function renderCompanies() {
@@ -567,8 +576,8 @@
     const margin = t.margin_pct != null ? `${t.margin_pct.toFixed(1)}% margin` : "";
     $("#tiles").innerHTML = [
       tile({ label: "Net profit (revenue − costs)", value: t.profit, sub: margin, cls: "hero" }),
-      tile({ label: "Revenue (net of VAT)", value: t.revenue, sub: `${t.revenue_docs} sales documents · gross ${money(t.revenue_gross, false)}`, onClick: "money-in" }),
-      tile({ label: "Costs (net of VAT)", value: t.expenses, sub: `${t.expense_docs} cost documents · gross ${money(t.expenses_gross, false)}`, onClick: "money-out" }),
+      tile({ label: `Revenue (${vatWord()})`, value: t.revenue, sub: `${t.revenue_docs} sales documents · ${state.vat === "incl" ? `net ${money(t.revenue_net, false)}` : `gross ${money(t.revenue_gross, false)}`}`, onClick: "money-in" }),
+      tile({ label: `Costs (${vatWord()})`, value: t.expenses, sub: `${t.expense_docs} cost documents · ${state.vat === "incl" ? `net ${money(t.expenses_net, false)}` : `gross ${money(t.expenses_gross, false)}`}`, onClick: "money-out" }),
       tile({ label: "Owed to us (unpaid invoices)", value: t.receivables, sub: `${t.receivables_count} invoices · <span class="${t.overdue_receivables ? "neg" : ""}">${money(t.overdue_receivables, false)} overdue</span>`, onClick: "money-in" }),
       tile({ label: "We owe (unpaid bills)", value: t.payables, sub: `${t.payables_count} bills · <span class="${t.overdue_payables ? "neg" : ""}">${money(t.overdue_payables, false)} overdue</span>`, onClick: "money-out" }),
       tile({ label: "VAT position", value: t.vat_position, sub: `charged ${money(t.vat_on_sales, false)} · paid ${money(t.vat_on_purchases, false)}` }),
@@ -620,8 +629,9 @@
 
     // ---- Money in
     $("#tiles-in").innerHTML = [
-      tile({ label: "Revenue (net of VAT)", value: t.revenue, sub: `${t.revenue_docs} documents`, cls: "hero" }),
-      tile({ label: "Revenue incl. VAT", value: t.revenue_gross, sub: `VAT charged ${money(t.vat_on_sales, false)}` }),
+      tile({ label: `Revenue (${vatWord()})`, value: t.revenue, sub: `${t.revenue_docs} documents`, cls: "hero" }),
+      state.vat === "incl" ? tile({ label: "Revenue net of VAT", value: t.revenue_net, sub: `VAT charged ${money(t.vat_on_sales, false)}` })
+                           : tile({ label: "Revenue incl. VAT", value: t.revenue_gross, sub: `VAT charged ${money(t.vat_on_sales, false)}` }),
       tile({ label: "Owed to us", value: t.receivables, sub: `${t.receivables_count} unpaid invoices` }),
       tile({ label: "Overdue", value: t.overdue_receivables, sub: `${t.overdue_receivables_count} invoices past due date`, color: "var(--critical)", pct: t.receivables ? t.overdue_receivables / t.receivables * 100 : 0 }),
       tile({ label: "Pipeline", value: t.pipeline, sub: `${t.pipeline_count} quotes / proformas` }),
@@ -657,8 +667,9 @@
 
     // ---- Money out
     $("#tiles-out").innerHTML = [
-      tile({ label: "Costs (net of VAT)", value: t.expenses, sub: `${t.expense_docs} documents`, cls: "hero" }),
-      tile({ label: "Costs incl. VAT", value: t.expenses_gross, sub: `VAT paid ${money(t.vat_on_purchases, false)}` }),
+      tile({ label: `Costs (${vatWord()})`, value: t.expenses, sub: `${t.expense_docs} documents`, cls: "hero" }),
+      state.vat === "incl" ? tile({ label: "Costs net of VAT", value: t.expenses_net, sub: `VAT paid ${money(t.vat_on_purchases, false)}` })
+                           : tile({ label: "Costs incl. VAT", value: t.expenses_gross, sub: `VAT paid ${money(t.vat_on_purchases, false)}` }),
       tile({ label: "We owe", value: t.payables, sub: `${t.payables_count} unpaid bills` }),
       tile({ label: "Overdue", value: t.overdue_payables, sub: `${t.overdue_payables_count} bills past due date`, color: "var(--critical)", pct: t.payables ? t.overdue_payables / t.payables * 100 : 0 }),
       tile({ label: "Committed (purchase orders)", value: t.commitments, sub: `${t.commitments_count} POs not yet billed` }),
@@ -691,8 +702,66 @@
       { key: "margin", label: "Margin", num: true, render: marginCell },
       { key: "docs", label: "Docs", num: true },
     ], s.projects, { rowAttr: (r) => `class="row-link" data-project="${esc(r.name)}"` })}</div>
-    <p class="muted small" style="margin:10px 0 0">All figures before VAT. Revenue, contract and quoted margin come from the turnover workbook. A cost lands on a job when the supplier document carries the job number (C274) in its text, file name or folder; materials bought without a job reference show under “(no project stated)”. Materials = materials categories, labour = subcontractors and wages, other = hire, scaffolding, waste, fuel and the rest.</p>`;
-    $$("#projects [data-project]").forEach((tr) => tr.addEventListener("click", () => { $("#docSearch").value = tr.dataset.project === "(no project stated)" ? "" : tr.dataset.project; showView("documents"); loadDocs(); }));
+    <p class="muted small" style="margin:10px 0 0">All figures ${vatWord()} (the switch in the header changes that). Revenue, contract and quoted margin come from the turnover workbook. A cost lands on a job when the supplier document carries the job number (C274) in its text, file name or folder; materials bought without a job reference show under “(no project stated)”. Materials = materials categories, labour = subcontractors and wages, other = hire, scaffolding, waste, fuel and the rest.</p>`;
+    $$("#projects [data-project]").forEach((tr) => tr.addEventListener("click", () => openJob(tr.dataset.project)));
+  }
+
+  // ------------------------------------------------------------ one job's page (the project tracker)
+  const GROUPS = { revenue: "Revenue", materials: "Materials", labour: "Labour", other_costs: "Other costs", quotes: "Quotes" };
+  async function openJob(name) {
+    state.job = name;
+    const p = vatQuery(new URLSearchParams({ name }));
+    if (state.range.from) p.set("from", state.range.from);
+    if (state.range.to) p.set("to", state.range.to);
+    let j;
+    try { j = await api(`/api/jobs?${p}`); } catch (err) { toast(err.message, 6000); return; }
+    const marginSub = j.margin == null ? "no revenue in the period" : j.quoted_margin == null ? "" : `<span class="${j.margin - j.quoted_margin < 0 ? "neg" : ""}">${(j.margin - j.quoted_margin >= 0 ? "+" : "")}${(j.margin - j.quoted_margin).toFixed(1)} vs ${j.quoted_margin}% quoted</span>`;
+    const r = j.record;
+    const kv = (l, v) => v == null ? "" : `<div class="kv"><span class="muted small">${l}</span><b>${typeof v === "number" ? money(v) : esc(v)}</b></div>`;
+    const workbook = r ? `<div class="card"><div class="card-head"><div><h2>From the turnover workbook</h2><div class="sub">${esc(r.sheet || "")} sheet${r.note ? ` · ${esc(r.note)}` : ""}</div></div><button class="eye" data-preview="${r.id}" title="See the sheet">👁 Sheet</button></div>
+        <div class="kvs">${kv("Contract value", r.contract_value)}${kv("Contract total", r.contract_total)}${kv("Valued to date", r.valuations_to_date)}${kv("Paid to date", r.paid_to_date)}${kv("Current due", r.current_due)}${kv("Overdue", r.overdue)}${kv("Retention due", r.retention_due)}</div></div>` : "";
+    const monthsCols = [
+      { key: "month", label: "Month" },
+      { key: "revenue", label: "Revenue", num: true, render: (m) => m.revenue ? money(m.revenue) : "—" },
+      { key: "costs", label: "Costs", num: true, render: (m) => m.costs ? money(m.costs) : "—" },
+      { key: "profit", label: "Profit", num: true, render: (m) => `<b class="${m.revenue - m.costs < 0 ? "neg" : ""}">${money(m.revenue - m.costs)}</b>` },
+    ];
+    const docCols = [
+      { key: "date", label: "Date", render: (d) => d.date ? (d.undated ? `<span class="muted" title="No date on the document; placed by the file's date">~${fmtDate(d.date)}</span>` : fmtDate(d.date)) : "—" },
+      { key: "group", label: "Counted as", render: (d) => `<span class="chip ${d.group === "revenue" ? "in" : d.group === "quotes" ? "pipe" : "out"}">${GROUPS[d.group] || label(d.group)}</span>` },
+      { key: "counterparty", label: "Who", render: (d) => d.counterparty ? companyLink(d.counterparty) : "" },
+      { key: "name", label: "Document", render: (d) => `${docLink(d)}${d.document_number ? `<div class="muted small">${esc(d.document_number)}</div>` : ""}` },
+      { key: "category", label: "Category", render: (d) => esc(label(d.category || d.doc_type)) },
+      { key: "payment_status", label: "Paid?", render: (d) => d.payment_status && d.payment_status !== "not_applicable" ? statusChip(d.payment_status) : "" },
+      { key: "net_amount", label: "Net", num: true, render: (d) => d.net_amount != null ? money(d.net_amount) : "" },
+      { key: "total", label: "Total", num: true, render: (d) => d.total != null ? money(d.total) : "" },
+      { key: "id", label: "", render: (d) => (d.flags.some((f) => f.startsWith("vat_unknown")) ? `<span class="flag" title="The reader found no VAT breakdown; this figure may include VAT">VAT?</span> ` : "") + previewBtn(d) },
+    ];
+    const groupSummary = ["materials", "labour", "other_costs"].map((g) => `<button class="chip-btn ${state.jobGroup === g ? "active" : ""}" data-group="${g}">${GROUPS[g]} ${money(j[g], false)}</button>`).join("");
+    const shown = state.jobGroup ? j.documents.filter((d) => d.group === state.jobGroup) : j.documents;
+    $("#job").innerHTML = `
+      <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="jobBack">← All jobs</button><h2 style="margin-top:4px">${esc(j.name)}</h2>
+        <div class="sub">${j.client ? `Client ${esc(j.client)} · ` : ""}${j.docs} documents in the period · all figures ${vatWord()}${j.all_time.revenue !== j.revenue || j.all_time.expenses !== j.expenses ? ` · all time: revenue ${money(j.all_time.revenue, false)}, costs ${money(j.all_time.expenses, false)}` : ""}</div></div></div></div>
+      <div class="grid tiles">
+        ${tile({ label: "Contract (final)", value: j.contract ?? "—" })}
+        ${tile({ label: "Quoted margin", value: j.quoted_margin == null ? "—" : `${j.quoted_margin}%` })}
+        ${tile({ label: "Revenue", value: j.revenue })}
+        ${tile({ label: "Costs", value: j.expenses, sub: `materials ${money(j.materials, false)} · labour ${money(j.labour, false)} · other ${money(j.other_costs, false)}` })}
+        ${tile({ label: "Gross profit", value: j.profit, cls: "hero" })}
+        ${tile({ label: "Real margin", value: j.margin == null ? "—" : `${j.margin.toFixed(1)}%`, sub: marginSub })}
+      </div>
+      <div class="grid two">
+        ${workbook}
+        <div class="card"><div class="card-head"><div><h2>Month by month</h2><div class="sub">Revenue and costs by document date</div></div></div>
+          <div class="table-scroll" style="max-height:320px">${tableHtml(monthsCols, j.months, { empty: "Nothing dated in this period" })}</div></div>
+      </div>
+      <div class="card" style="margin-top:14px"><div class="card-head"><div><h2>Where the money went</h2><div class="sub">Every document on this job in the period. Click one for its figures, or the eye for the file.</div></div><div class="chips">${groupSummary}${state.jobGroup ? `<button class="chip-btn" data-group="">Show all</button>` : ""}</div></div>
+        <div class="table-scroll">${tableHtml(docCols, shown, { rowAttr: (d) => `class="row-link" data-id="${d.id}"`, empty: "No documents on this job in the period" })}</div></div>`;
+    $("#jobBack").addEventListener("click", () => showView("projects"));
+    $$("#job [data-group]").forEach((b) => b.addEventListener("click", () => { state.jobGroup = b.dataset.group || null; openJob(name); }));
+    $$("#job tr[data-id]").forEach((tr) => tr.addEventListener("click", () => openDoc(+tr.dataset.id)));
+    bindDocLinks($("#job")); bindPreviews($("#job"), j.documents); bindCompanies($("#job"));
+    showView("job");
   }
 
   function bindDocLinks(root) { $$("a[data-doc]", root).forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); openDoc(+a.dataset.doc); })); }
@@ -1030,7 +1099,7 @@
       <tr><td>${treatmentChip("payment")}</td><td>${esc(tr.payment)}</td><td>Receipts issued to customers, remittance advices</td></tr>
       <tr><td>${treatmentChip("none")}</td><td>${esc(tr.none)}</td><td>Bank statements, contracts, insurance schedules, certificates, tax forms, delivery notes</td></tr>
     </tbody></table>
-    <p class="muted small" style="margin:10px 0 0">Figures are on an invoice basis (by document date), net of VAT where the document shows VAT. Open any document to correct a reading — your correction wins over the automatic one.</p>`;
+    <p class="muted small" style="margin:10px 0 0">Figures are on an invoice basis (by document date), ${vatWord()} (the switch in the header changes that). Open any document to correct a reading — your correction wins over the automatic one.</p>`;
   }
 
   async function startSync(force) {
@@ -1077,19 +1146,22 @@
   $$(".suggestions button").forEach((b) => b.addEventListener("click", () => { $("#askInput").value = b.textContent; askQuestion(); }));
 
   // ------------------------------------------------------------ navigation, period, theme
-  const VIEWS = ["overview", "money-in", "money-out", "projects", "companies", "documents", "ask", "sync"];
+  const VIEWS = ["projects", "overview", "money-in", "money-out", "job", "companies", "documents", "ask", "sync"];
   function showView(name) {
-    if (!VIEWS.includes(name)) name = "overview";
+    if (!VIEWS.includes(name)) name = "projects";
+    if (name === "job" && !state.job) name = "projects";
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
-    $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
-    if (location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
+    $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === (name === "job" ? "projects" : name)));
+    const hash = name === "job" ? `#job=${encodeURIComponent(state.job)}` : `#${name}`;
+    if (location.hash !== hash) history.replaceState(null, "", hash);
     if (name === "documents") loadDocs();
     if (name === "companies") loadCompanies();
     if (name === "sync") pollSync();
     window.scrollTo({ top: 0 });
   }
   $$("#tabs button").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
-  window.addEventListener("hashchange", () => showView(location.hash.slice(1)));
+  const hashView = () => { const h = location.hash.slice(1); if (h.startsWith("job=")) { openJob(decodeURIComponent(h.slice(4))); return "job"; } return h; };
+  window.addEventListener("hashchange", () => { const v = hashView(); if (v !== "job") showView(v); });
 
   function applyPreset(p) {
     const now = new Date(); let from = null, to = null;
@@ -1116,6 +1188,14 @@
     if (t) document.documentElement.setAttribute("data-theme", t); else document.documentElement.removeAttribute("data-theme");
     try { if (t) localStorage.setItem("theme", t); else localStorage.removeItem("theme"); } catch (_) { /* ignore */ }
   }
+  $("#vatBtn").addEventListener("click", () => {
+    state.vat = state.vat === "incl" ? "excl" : "incl";
+    try { localStorage.setItem("vat", state.vat); } catch (_) { /* ignore */ }
+    applyVatLabels();
+    toast(state.vat === "incl" ? "Showing every figure with VAT" : "Showing every figure before VAT", 3000);
+    refresh().then(() => { if ($("#view-companies").classList.contains("active")) loadCompanies(); });
+  });
+  applyVatLabels();
   $("#themeBtn").addEventListener("click", () => {
     const cur = document.documentElement.getAttribute("data-theme");
     const osDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -1127,13 +1207,14 @@
   // ------------------------------------------------------------ boot
   async function refresh() {
     state.config = await api("/api/config");
-    const p = new URLSearchParams();
+    const p = vatQuery(new URLSearchParams());
     if (state.range.from) p.set("from", state.range.from);
     if (state.range.to) p.set("to", state.range.to);
     state.summary = await api(`/api/summary?${p}`);
     renderAll();
     renderSetup();
     if ($("#view-documents").classList.contains("active")) loadDocs();
+    if ($("#view-job").classList.contains("active") && state.job) openJob(state.job);
   }
 
   async function init() {
@@ -1162,8 +1243,9 @@
     await refresh();
     renderSetup();
     const total = Object.values(state.config.counts || {}).reduce((a, b) => a + b, 0);
-    const wanted = linked ? "documents" : location.hash.slice(1);
-    if (wanted && VIEWS.includes(wanted)) showView(wanted);
+    const wanted = linked ? "documents" : hashView();
+    if (wanted === "job") { /* opened by hashView */ }
+    else if (wanted && VIEWS.includes(wanted)) showView(wanted);
     else if (!total) showView("sync");
     pollSync();
   }

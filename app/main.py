@@ -369,13 +369,24 @@ def meta() -> dict[str, Any]:
 
 
 @app.get("/api/summary", dependencies=[Depends(require_login)])
-def summary(date_from: str | None = Query(None, alias="from"), date_to: str | None = Query(None, alias="to")) -> dict[str, Any]:
-    return analytics.compute(db.all_done_documents(), date_from or None, date_to or None)
+def summary(date_from: str | None = Query(None, alias="from"), date_to: str | None = Query(None, alias="to"),
+            vat: str = Query("excl", pattern="^(excl|incl)$")) -> dict[str, Any]:
+    return analytics.compute(db.all_done_documents(), date_from or None, date_to or None, vat=vat)
+
+
+@app.get("/api/jobs", dependencies=[Depends(require_login)])
+def job_page(name: str = Query(..., min_length=1, max_length=300), date_from: str | None = Query(None, alias="from"),
+             date_to: str | None = Query(None, alias="to"), vat: str = Query("excl", pattern="^(excl|incl)$")) -> dict[str, Any]:
+    """One job: the workbook's figures for it and, for the period, its revenue, costs and every document behind them."""
+    out = analytics.job_detail(db.all_done_documents(), name, date_from or None, date_to or None, vat=vat)
+    if out is None:
+        raise HTTPException(404, "no such job")
+    return out
 
 
 @app.get("/api/companies", dependencies=[Depends(require_login)])
-def companies() -> list[dict[str, Any]]:
-    return analytics.companies(db.all_done_documents())
+def companies(vat: str = Query("excl", pattern="^(excl|incl)$")) -> list[dict[str, Any]]:
+    return analytics.companies(db.all_done_documents(), vat=vat)
 
 
 @app.get("/api/documents", dependencies=[Depends(require_login)])

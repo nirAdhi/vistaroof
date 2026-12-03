@@ -74,6 +74,22 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert de["revenue"] == 20000 and de["materials"] == 4000 and de["contract"] == 177000 and de["quoted_margin"] == 30
     assert jobs_["(no project stated)"]["other_costs"] == 500 and s["totals"]["expenses"] == 25500  # the statement counts nothing
     assert "Oak Drive" not in jobs_
+    # the job's own page: the workbook's figures, the split, the months and every document behind the costs
+    jp = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31"}).json()
+    assert jp["client"] == "Glenveagh" and jp["contract"] == 184000 and jp["quoted_margin"] == 28 and jp["vat"] == "excl"
+    assert (jp["revenue"], jp["materials"], jp["labour"], jp["profit"], jp["margin"]) == (80000, 1000, 20000, 59000, 73.75)
+    assert jp["record"]["valuations_to_date"] == 80000 and jp["record"]["paid_to_date"] == 80000 and jp["record"]["retention_due"] == 0 and jp["record"]["sheet"] == "Retention"
+    assert [(m["month"], m["revenue"], m["costs"]) for m in jp["months"]] == [("2026-01", 50000, 0), ("2026-02", 30000, 0), ("2026-03", 0, 21000)]
+    groups = {(d["name"], d["group"]) for d in jp["documents"]}
+    assert ("C274 Fixfast inv 4471.pdf", "materials") in groups and ("labour.pdf", "labour") in groups and len(jp["documents"]) == 4
+    assert admin.get("/api/jobs", params={"name": "No Such Job"}).status_code == 404
+    # the header switch: every figure with VAT instead
+    jv = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31", "vat": "incl"}).json()
+    assert jv["materials"] == 1230 and jv["labour"] == 20000 and jv["revenue"] == 80000 and jv["vat"] == "incl"  # the turnover rows carry no VAT
+    sv = admin.get("/api/summary?from=2026-01-01&to=2026-12-31&vat=incl").json()["totals"]
+    assert sv["expenses"] == 25500 + 230 + 115 + 920 and sv["expenses_net"] == 25500 and sv["vat"] == "incl"
+    assert admin.get("/api/summary?vat=gross").status_code == 422
+    assert {c["name"]: c["expenses"] for c in admin.get("/api/companies?vat=incl").json() if c["name"] == "HSS Hire"} == {"HSS Hire": 615}
     # a hand correction of the project is kept through the next refresh
     fid = docs["C274 Fixfast inv 4471.pdf"]["id"]
     assert admin.patch(f"/api/documents/{fid}", json={"project": "Cherrywood T3 (job 274) - snagging"}).status_code == 200

@@ -302,6 +302,12 @@ tr.selected td { background: var(--gold-soft); }
 .eye:hover { background: var(--surface-2); color: var(--ink); }
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
 .link-btn:hover { text-decoration: underline; }
+.kvs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 16px; }
+.kv { display: flex; flex-direction: column; gap: 2px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-btn { border: 1px solid var(--border); background: var(--card); color: var(--text); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.chip-btn.active { background: var(--accent-fill); color: #111; border-color: var(--accent-fill); }
+.vat-btn.on { background: var(--accent-fill); color: #111; border-color: var(--accent-fill); }
 
 /* ---------- upload ---------- */
 .modal.upload { width: min(760px, calc(100% - 24px)); }

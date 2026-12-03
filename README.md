@@ -144,7 +144,18 @@ before VAT: client, contract (final), quoted margin, revenue, materials (materia
 (subcontractors and wages), other costs (hire, scaffolding, waste, fuel, …), gross profit and the real
 margin with its gap to the quoted one. Every invoice is a cost whatever its payment status.
 
-**Before VAT, always.** The figures on every tab are net of VAT. When a reader gives only a gross total,
+**The Jobs tab is the home page and every job has its own page.** Cormac wants a project tracker, not
+accountancy software: the Jobs tab opens first, and clicking a job opens its page (`/api/jobs?name=`):
+contract (final) and quoted margin, valued / paid / due / retention from the Retention sheet, revenue,
+costs split materials / labour / other, gross profit and the real margin against the quoted one, the
+month-by-month figures and every document behind the costs (click a group chip to see only the materials
+or only the labour; the eye opens the file).
+
+**Before VAT, by default; one switch for the whole app.** The "Before VAT" button in the header flips every
+figure on every tab (summary, jobs, companies) to "With VAT" and back; the choice is remembered in the
+browser and sent as `vat=incl` on the API calls. Before VAT is the default because VAT is the accountant's
+business: the client is billed under reverse charge, supplier VAT is reclaimed, and figures only compare
+from supplier to supplier and job to job without it. When a reader gives only a gross total,
 the net and VAT are taken from the document's own text (`textract.vat_breakdown`: the subtotal and VAT
 lines when they add up to the total, else the one VAT rate the document states, else a reverse-charge
 document is all net); a document where that fails is flagged `vat_unknown` so it can be corrected by hand.

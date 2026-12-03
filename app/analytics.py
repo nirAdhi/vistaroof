@@ -21,6 +21,17 @@ from typing import Any
 from . import jobs, settings
 
 OPEN_STATUSES = {"unpaid", "partial", "overdue", "unknown"}
+VAT_MODES = ("excl", "incl")  # the one switch in the header: every figure before VAT (Cormac's default) or with VAT
+
+
+def with_vat(docs: list[dict[str, Any]], vat: str) -> list[dict[str, Any]]:
+    """The documents as the analytics should sum them: before VAT as stored (``net_amount``), or with VAT — the gross
+    total where the document has one — when the header switch says so. ``net_excl`` keeps the before-VAT figure."""
+    if vat not in VAT_MODES:
+        raise ValueError("vat must be excl or incl")
+    if vat == "excl":
+        return docs
+    return [{**d, "net_excl": d.get("net_amount"), "net_amount": d["total"] if d.get("total") is not None else d.get("net_amount")} for d in docs]
 OUTLIER_FLOOR = 50_000.0   # below this an amount is never called an outlier (a roofing job can cost that)
 OUTLIER_FACTOR = 10.0      # ... above it, when it is also 10× the period's median document amount
 
@@ -53,8 +64,9 @@ def _outstanding(d: dict[str, Any]) -> float:
     return max(total - paid, 0.0)
 
 
-def companies(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def companies(docs: list[dict[str, Any]], vat: str = "excl") -> list[dict[str, Any]]:
     """Every customer / supplier / employee with totals across all time."""
+    docs = with_vat(docs, vat)
     agg: dict[str, dict[str, Any]] = {}
     for d in docs:
         name = (d.get("counterparty") or "").strip()
@@ -90,7 +102,68 @@ def companies(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, today: date | None = None) -> dict[str, Any]:
+def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, date_to: str | None, vat: str = "excl") -> dict[str, Any] | None:
+    """One job's page: what the turnover workbook says about it (client, contract, quoted margin, valued / paid / due /
+    retention from the Retention sheet) and, for the period, its revenue, its costs split materials / labour / other,
+    the real margin, the month-by-month figures and every document behind them. None when nothing is known."""
+    docs = with_vat(docs, vat)
+    job_dir = jobs.directory(docs)
+    j = next((x for x in job_dir.values() if x["name"] == name), None)
+    linked = jobs.link(docs, job_dir)
+    mine = [d for d in docs if not d.get("duplicate_of") and (linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT) == name]
+    if not mine and not j:
+        return None
+    record: dict[str, Any] | None = None
+    for d in mine:  # the Retention sheet's row (no year) first, else any job record
+        raw = d.get("raw") if isinstance(d.get("raw"), dict) else {}
+        if d.get("model") in jobs.SHEET_MODELS and d.get("doc_type") == "other" and (record is None or not raw.get("year")):
+            record = {"id": d["id"], "sheet": raw.get("sheet"), "note": raw.get("note"),
+                      **{k: raw.get(k) for k in ("valuations_to_date", "paid_to_date", "current_due", "overdue", "retention_due", "contract_value", "contract_total")}}
+    money_docs = [d for d in mine if d.get("treatment") in ("revenue", "expense", "pipeline", "commitment")]
+    out: dict[str, Any] = {"name": name, "client": (j or {}).get("client"), "contract": (j or {}).get("contract"), "quoted_margin": (j or {}).get("quoted_margin"),
+                           "record": record, "all_time": {"revenue": 0.0, "expenses": 0.0}, "vat": vat}
+    for d in money_docs:
+        amt = (d.get("net_amount") or 0) * (d.get("sign") or 0)
+        if d["treatment"] == "revenue":
+            out["all_time"]["revenue"] += amt
+        elif d["treatment"] == "expense":
+            out["all_time"]["expenses"] += amt
+    rows, months = [], {}
+    totals = {"revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0}
+    for d in money_docs:
+        ed = _eff_date(d)
+        if (date_from and (ed or "") < date_from) or (date_to and ed and ed > date_to):
+            continue
+        amt = (d.get("net_amount") or 0) * (d.get("sign") or 0)
+        group = None
+        if d["treatment"] == "revenue":
+            totals["revenue"] += amt; group = "revenue"
+        elif d["treatment"] == "expense":
+            totals["expenses"] += amt; group = jobs.cost_group(d.get("category")); totals[group] += amt
+        else:
+            totals["pipeline"] += amt; group = "quotes"
+        if ed and group in ("revenue", "materials", "labour", "other_costs"):
+            m = months.setdefault(ed[:7], {"month": ed[:7], "revenue": 0.0, "costs": 0.0})
+            m["revenue" if group == "revenue" else "costs"] += amt
+        rows.append({"id": d["id"], "name": d["name"], "date": ed, "undated": not d.get("issue_date"), "doc_type": d.get("doc_type"), "treatment": d["treatment"],
+                     "group": group, "counterparty": d.get("counterparty"), "document_number": d.get("document_number"), "category": d.get("category"),
+                     "net_amount": d.get("net_amount"), "total": d.get("total"), "payment_status": d.get("payment_status"), "web_link": d.get("web_link"),
+                     "flags": d.get("flags") or [], "confidence": d.get("confidence")})
+    rows.sort(key=lambda r: (r["date"] or "", r["id"]), reverse=True)
+    for k in totals:
+        totals[k] = _r(totals[k])
+    out["all_time"] = {k: _r(v) for k, v in out["all_time"].items()}
+    out.update(totals)
+    out["profit"] = _r(totals["revenue"] - totals["expenses"])
+    out["margin"] = _r(out["profit"] / totals["revenue"] * 100) if totals["revenue"] else None
+    out["months"] = [{**m, "revenue": _r(m["revenue"]), "costs": _r(m["costs"])} for m in sorted(months.values(), key=lambda m: m["month"])]
+    out["documents"] = rows
+    out["docs"] = len(rows)
+    return out
+
+
+def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, today: date | None = None, vat: str = "excl") -> dict[str, Any]:
+    docs = with_vat(docs, vat)
     today = today or date.today()
     today_s = today.isoformat()
 
@@ -122,6 +195,8 @@ def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
     expenses = s(exp_docs)
     revenue_gross = s(rev_docs, "total")
     expenses_gross = s(exp_docs, "total")
+    net_key = "net_excl" if vat == "incl" else "net_amount"
+    revenue_net, expenses_net = s(rev_docs, net_key), s(exp_docs, net_key)  # the before-VAT figures whatever the switch says
     vat_out = s(rev_docs, "vat_amount")  # VAT charged on sales
     vat_in = s(exp_docs, "vat_amount")   # VAT paid on purchases
 
@@ -233,7 +308,7 @@ def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         "totals": {
             "revenue": revenue, "expenses": expenses, "profit": _r(revenue - expenses),
             "margin_pct": _r((revenue - expenses) / revenue * 100) if revenue else None,
-            "revenue_gross": revenue_gross, "expenses_gross": expenses_gross,
+            "revenue_gross": revenue_gross, "expenses_gross": expenses_gross, "revenue_net": revenue_net, "expenses_net": expenses_net, "vat": vat,
             "vat_on_sales": vat_out, "vat_on_purchases": vat_in, "vat_position": _r(vat_out - vat_in),
             "receivables": receivables, "receivables_count": len(receivable_docs),
             "overdue_receivables": _r(sum(_outstanding(d) for d in overdue_recv)), "overdue_receivables_count": len(overdue_recv),

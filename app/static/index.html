@@ -20,10 +20,10 @@
     </div>
   </div>
   <nav class="tabs" id="tabs">
-    <button data-view="overview" class="active">Overview</button>
+    <button data-view="projects" class="active">Jobs</button>
+    <button data-view="overview">Overview</button>
     <button data-view="money-in">Money in</button>
     <button data-view="money-out">Money out</button>
-    <button data-view="projects">Jobs</button>
     <button data-view="companies">Companies</button>
     <button data-view="documents">Documents</button>
     <button data-view="ask">Ask</button>
@@ -108,16 +108,18 @@
   <input type="date" id="fromDate" aria-label="From date">
   <span class="muted">to</span>
   <input type="date" id="toDate" aria-label="To date">
+  <span class="muted small">Figures</span>
+  <button class="btn sm vat-btn" id="vatBtn" title="Every figure in the app before VAT (the default: VAT is the accountant's business) or with VAT. Click to switch.">Before VAT</button>
   <span class="muted small" id="periodNote"></span>
 </div>
 
 <main>
   <!-- ===================== OVERVIEW ===================== -->
-  <section class="view active" id="view-overview">
+  <section class="view" id="view-overview">
     <div class="grid tiles" id="tiles"></div>
     <div class="grid two">
       <div class="card span2">
-        <div class="card-head"><div><h2>Revenue vs costs by month</h2><div class="sub">Net of VAT, by document date</div></div><div class="view-toggle" data-chart="monthly"><button class="active" data-mode="chart">Chart</button><button data-mode="table">Table</button></div></div>
+        <div class="card-head"><div><h2>Revenue vs costs by month</h2><div class="sub"><span data-vat="u">Net of VAT</span>, by document date</div></div><div class="view-toggle" data-chart="monthly"><button class="active" data-mode="chart">Chart</button><button data-mode="table">Table</button></div></div>
         <div id="chart-monthly"></div>
       </div>
       <div class="card span2">
@@ -130,7 +132,7 @@
         <div id="chart-cumulative"></div>
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>Where the money goes</h2><div class="sub">Costs by category, net of VAT</div></div><div class="view-toggle" data-chart="expcat"><button class="active" data-mode="chart">Bars</button><button data-mode="pie">Pie</button><button data-mode="table">Table</button></div></div>
+        <div class="card-head"><div><h2>Where the money goes</h2><div class="sub">Costs by category, <span data-vat>net of VAT</span></div></div><div class="view-toggle" data-chart="expcat"><button class="active" data-mode="chart">Bars</button><button data-mode="pie">Pie</button><button data-mode="table">Table</button></div></div>
         <div id="chart-expcat"></div>
       </div>
       <div class="card">
@@ -153,7 +155,7 @@
         <div id="chart-customers"></div>
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>Revenue by type of work</h2><div class="sub">Net of VAT</div></div><div class="view-toggle" data-chart="revcat"><button class="active" data-mode="chart">Bars</button><button data-mode="pie">Pie</button><button data-mode="table">Table</button></div></div>
+        <div class="card-head"><div><h2>Revenue by type of work</h2><div class="sub"><span data-vat="u">Net of VAT</span></div></div><div class="view-toggle" data-chart="revcat"><button class="active" data-mode="chart">Bars</button><button data-mode="pie">Pie</button><button data-mode="table">Table</button></div></div>
         <div id="chart-revcat"></div>
       </div>
       <div class="card span2">
@@ -172,11 +174,11 @@
     <div class="grid tiles" id="tiles-out"></div>
     <div class="grid two">
       <div class="card">
-        <div class="card-head"><div><h2>Spend by supplier</h2><div class="sub">Bills, receipts and payslips, net of VAT</div></div><div class="view-toggle" data-chart="suppliers"><button class="active" data-mode="chart">Bars</button><button data-mode="pie">Pie</button><button data-mode="table">Table</button></div></div>
+        <div class="card-head"><div><h2>Spend by supplier</h2><div class="sub">Bills, receipts and payslips, <span data-vat>net of VAT</span></div></div><div class="view-toggle" data-chart="suppliers"><button class="active" data-mode="chart">Bars</button><button data-mode="pie">Pie</button><button data-mode="table">Table</button></div></div>
         <div id="chart-suppliers"></div>
       </div>
       <div class="card">
-        <div class="card-head"><div><h2>Spend by category</h2><div class="sub">Net of VAT</div></div><div class="view-toggle" data-chart="expcat2"><button class="active" data-mode="chart">Bars</button><button data-mode="pie">Pie</button><button data-mode="table">Table</button></div></div>
+        <div class="card-head"><div><h2>Spend by category</h2><div class="sub"><span data-vat="u">Net of VAT</span></div></div><div class="view-toggle" data-chart="expcat2"><button class="active" data-mode="chart">Bars</button><button data-mode="pie">Pie</button><button data-mode="table">Table</button></div></div>
         <div id="chart-expcat2"></div>
       </div>
       <div class="card span2">
@@ -187,11 +189,16 @@
   </section>
 
   <!-- ===================== PROJECTS ===================== -->
-  <section class="view" id="view-projects">
+  <section class="view active" id="view-projects">
     <div class="card">
-      <div class="card-head"><div><h2>Jobs &amp; sites</h2><div class="sub">Revenue, costs and margin per job, from the project reference on each document</div></div></div>
+      <div class="card-head"><div><h2>Jobs &amp; sites</h2><div class="sub">Per job, <span data-vat>net of VAT</span>: contract and quoted margin from the turnover workbook, costs from the supplier documents that name the job. Click a job for its page.</div></div></div>
       <div id="projects"></div>
     </div>
+  </section>
+
+  <!-- ===================== ONE JOB ===================== -->
+  <section class="view" id="view-job">
+    <div id="job"></div>
   </section>
 
   <!-- ===================== COMPANIES ===================== -->
