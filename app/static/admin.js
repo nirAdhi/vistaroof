@@ -440,7 +440,7 @@
     api("/api/config").then((c) => { $("#fullDashboard").checked = !!c.full_dashboard; }).catch(() => {});
     $("#clearPreviews").style.display = p.files ? "" : "none";
   }
-  $("#fullDashboard").addEventListener("change", (e) => run(api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ full_dashboard: e.target.checked }) }), e.target.checked ? "Full dashboard on" : "Project tracker only"));
+  $("#fullDashboard").addEventListener("change", (e) => run(api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ full_dashboard: e.target.checked }) }), e.target.checked ? "Full dashboard on" : "Project tracker only (Jobs)"));
   $("#cachePreviews").addEventListener("change", (e) => run(api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ cache_previews: e.target.checked }) }), e.target.checked ? "Copies will be kept from now on" : "Copies disabled and deleted"));
   $("#clearPreviews").addEventListener("click", () => run(api("/api/admin/previews/clear", { method: "POST" }), "Stored copies deleted"));
   $("#demoLoad").addEventListener("click", () => run(api("/api/admin/demo/load", { method: "POST" }), "Demo data loaded"));

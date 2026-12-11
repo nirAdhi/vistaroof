@@ -29,7 +29,7 @@
   const vatWord = (upper) => { const w = state.vat === "incl" ? "incl. VAT" : "net of VAT"; return upper ? w[0].toUpperCase() + w.slice(1) : w; };
   const vatQuery = (p) => { if (state.vat === "incl") p.set("vat", "incl"); return p; };
   const full = () => !!(state.config && state.config.full_dashboard);  // Admin → Dashboard → "Show the full dashboard"
-  const HIDDEN_WHEN_SIMPLE = ["money-in", "companies", "ask"];
+  const SIMPLE_VIEWS = ["projects", "job"];  // the project tracker: the job list and a job's page, nothing else
   function applyMode() { document.body.classList.toggle("simple", !full()); }
   function applyVatLabels() {
     $("#vatBtn").textContent = state.vat === "incl" ? "With VAT" : "Before VAT";
@@ -708,7 +708,7 @@
       { key: "profit", label: "Gross profit", num: true, render: (r) => `<b class="${r.profit < 0 ? "neg" : ""}">${money(r.profit)}</b>` },
       { key: "margin", label: "Margin", num: true, render: marginCell },
       { key: "docs", label: "Docs", num: true },
-    ], s.projects, { rowAttr: (r) => `class="row-link" data-project="${esc(r.name)}"` })}</div>
+    ], s.projects, { rowAttr: (r) => `class="row-link" data-project="${esc(r.name)}"`, empty: state.config && state.config.sources && state.config.sources.length ? "No jobs in this period — try All time, or run Sync now" : "No sources connected yet — Admin → Sources" })}</div>
     <p class="muted small" style="margin:10px 0 0">All figures ${vatWord()} (the switch in the header changes that). Revenue, contract and quoted margin come from the turnover workbook. A cost lands on a job when the supplier document carries the job number (C274) in its text, file name or folder; materials bought without a job reference show under “(no project stated)”. Materials = materials categories, labour = subcontractors and wages, other = hire, scaffolding, waste, fuel and the rest.</p>`;
     $$("#projects [data-project]").forEach((tr) => tr.addEventListener("click", () => openJob(tr.dataset.project)));
   }
@@ -1157,7 +1157,7 @@
   function showView(name) {
     if (!VIEWS.includes(name)) name = "projects";
     if (name === "job" && !state.job) name = "projects";
-    if (!full() && HIDDEN_WHEN_SIMPLE.includes(name)) name = "projects";
+    if (!full() && !SIMPLE_VIEWS.includes(name)) name = "projects";
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
     $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === (name === "job" ? "projects" : name)));
     const hash = name === "job" ? `#job=${encodeURIComponent(state.job)}` : `#${name}`;
@@ -1256,7 +1256,7 @@
     const wanted = linked ? "documents" : hashView();
     if (wanted === "job") { /* opened by hashView */ }
     else if (wanted && VIEWS.includes(wanted)) showView(wanted);
-    else if (!total) showView("sync");
+    else if (!total && full()) showView("sync");
     pollSync();
   }
   init().catch((err) => { console.error(err); if (!/sign in/i.test(err.message)) toast("Failed to load: " + err.message, 8000); });

@@ -144,11 +144,12 @@ before VAT: client, contract (final), quoted margin, revenue, materials (materia
 (subcontractors and wages), other costs (hire, scaffolding, waste, fuel, …), gross profit and the real
 margin with its gap to the quoted one. Every invoice is a cost whatever its payment status.
 
-**Simple by default: a project tracker, not accountancy software.** The dashboard shows four tabs —
-Jobs, Costs, Overview, Documents — and nothing about payment status, VAT periods, pipeline or cash owed:
-every invoice is a cost, paid or not, and VAT is the accountant's business. Admin → Settings → Dashboard →
-"Show the full dashboard" brings back Money in, Companies, Ask, the unpaid / overdue / VAT position /
-pipeline figures and the VAT-period presets; nothing is deleted, only hidden.
+**Simple by default: a project tracker, nothing else.** The dashboard is the Jobs list and each job's
+page, with the period presets and the before / with VAT switch — nothing about payment status, VAT
+periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's
+business. Sync still runs (the Sync now button and Admin → Sources show its progress). Admin → Settings →
+Dashboard → "Show the full dashboard" brings back Overview, Costs, Documents, Money in, Companies, Ask,
+Sync & setup, Upload and the extra figures as they are asked for; nothing is deleted, only hidden.
 
 **The Jobs tab is the home page and every job has its own page.** Cormac wants a project tracker, not
 accountancy software: the Jobs tab opens first, and clicking a job opens its page (`/api/jobs?name=`):

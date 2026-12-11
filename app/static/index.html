@@ -21,17 +21,17 @@
   </div>
   <nav class="tabs" id="tabs">
     <button data-view="projects" class="active">Jobs</button>
-    <button data-view="money-out">Costs</button>
-    <button data-view="overview">Overview</button>
-    <button data-view="documents">Documents</button>
+    <button data-view="money-out" data-full>Costs</button>
+    <button data-view="overview" data-full>Overview</button>
+    <button data-view="documents" data-full>Documents</button>
     <button data-view="money-in" data-full>Money in</button>
     <button data-view="companies" data-full>Companies</button>
     <button data-view="ask" data-full>Ask</button>
-    <button data-view="sync">Sync &amp; setup</button>
+    <button data-view="sync" data-full>Sync &amp; setup</button>
   </nav>
   <div class="spacer"></div>
   <span class="ai-badge" id="aiBadge" title="Which AI reads the documents, and whether it can be reached right now">AI: checking…</span>
-  <button class="btn primary" id="uploadBtn" title="Upload invoices or receipts into Google Drive and the ledger">⬆ Upload</button>
+  <button class="btn primary" id="uploadBtn" data-full title="Upload invoices or receipts into Google Drive and the ledger">⬆ Upload</button>
   <button class="btn" id="syncBtn" title="Scan every connected source for new or changed documents">Sync now</button>
   <a class="btn" href="/admin" id="adminLink" title="API keys, sources, users, settings">Admin</a>
   <button class="btn" id="accountBtn" title="Your account">Account</button>
@@ -191,7 +191,7 @@
   <!-- ===================== PROJECTS ===================== -->
   <section class="view active" id="view-projects">
     <div class="card">
-      <div class="card-head"><div><h2>Jobs &amp; sites</h2><div class="sub">Per job, <span data-vat>net of VAT</span>: contract and quoted margin from the turnover workbook, costs from the supplier documents that name the job. Click a job for its page.</div></div></div>
+      <div class="card-head"><div><h2>Jobs &amp; sites</h2><div class="sub">Per job, <span data-vat>net of VAT</span>: contract and quoted margin from the turnover workbook, costs from the supplier documents that name the job. Click a job for its page; "(no project stated)" holds the costs no job number was found for.</div></div></div>
       <div id="projects"></div>
     </div>
   </section>
