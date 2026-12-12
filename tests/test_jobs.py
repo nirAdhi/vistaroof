@@ -25,6 +25,8 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert jobs.ref_from("INV-C2741", "Sec 274", "phone 01 2740000", "ref 1274", "C27") is None
     assert jobs.normalise("C101") == "101" and jobs.normalise("118-2") == "118.2" and jobs.normalise("102.a") == "102.A"
     assert jobs.cost_group("subcontractor") == "labour" and jobs.cost_group("materials_roofing") == "materials" and jobs.cost_group("equipment_hire") == "other_costs"
+    from app import jobsheet
+    assert jobsheet._date("3/16/3036") is None and jobsheet._date("3036-03-16 00:00:00") is None and jobsheet._date("3/16/2026") == "2026-03-16"  # a mistyped year is no date
 
 
 def _turnover_book(path) -> None:
@@ -195,5 +197,5 @@ def test_the_dashboard_is_the_project_tracker_unless_the_admin_wants_everything(
     assert admin.put("/api/admin/settings", json={"full_dashboard": False}).status_code == 200
     assert admin.get("/api/config").json()["full_dashboard"] is False
     page = admin.get("/").text
-    assert 'data-view="clients" class="active">Clients<' in page and 'data-view="projects">Jobs<' in page and 'data-view="money-out" data-full' in page and 'data-view="ask" data-full' in page
+    assert 'data-view="clients" class="active">Clients<' in page and 'data-view="projects" data-full' in page and 'data-view="money-out" data-full' in page and 'data-view="ask" data-full' in page
     assert 'data-view="documents" data-full' in page and 'data-view="sync" data-full' in page and 'id="uploadBtn" data-full' in page

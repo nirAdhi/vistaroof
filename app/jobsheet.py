@@ -65,11 +65,13 @@ def _date(cell: str) -> str | None:
         return None
     m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", s)
     if m:
-        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
+        return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if 2000 <= int(m.group(1)) <= 2099 else None  # a mistyped year (3036) is no date
     m = re.match(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2}|\d{4})$", s)
     if m:
         a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
         y = y + 2000 if y < 100 else y  # a typed "10/19/26"
+        if not 2000 <= y <= 2099:
+            return None  # a mistyped year is no date
         month, day = (a, b) if a <= 12 else (b, a)  # m/d/yyyy as the workbook shows; d/m when the first part cannot be a month
         try:
             return datetime(y, month, day).date().isoformat()

@@ -206,11 +206,10 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
 
 
 def years(docs: list[dict[str, Any]]) -> list[int]:
-    """The years the turnover workbook has a sheet for, plus any year with turnover figures, newest first."""
+    """The years the turnover workbook has a "Turnover and WIH" sheet for, newest first (never a year from a mistyped
+    date on a document)."""
     job_dir = jobs.directory(docs)
-    out = {y for j in job_dir.values() for y in j.get("sheets", {})}
-    out |= {int(d["issue_date"][:4]) for d in docs if d.get("treatment") == "revenue" and d.get("model") in jobs.SHEET_MODELS and d.get("issue_date")}
-    return sorted(out, reverse=True)
+    return sorted({y for j in job_dir.values() for y in j.get("sheets", {}) if 2000 <= y <= 2099}, reverse=True)
 
 
 def year_table(docs: list[dict[str, Any]], year: int, vat: str = "excl") -> dict[str, Any]:

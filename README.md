@@ -159,7 +159,9 @@ the company's standing — contracts, turnover in the period (and how much of it
 months to come), work in hand, costs, gross profit — and ends with the actual / projected turnover by
 month per client, like the bottom line of the sheet.
 
-**A year at a click.** The period bar lists the years the workbook has a sheet for (`/api/years`);
+**A year at a click.** The period bar lists the years the workbook has a sheet for (`/api/years`: only
+years with a "Turnover and WIH" sheet, never a year from a mistyped date on a document, which the
+job-sheet date parser now also rejects);
 clicking one sets the period to that year and opens the year's table (`/api/year?year=`, hash `#year=`):
 the "Turnover and WIH <year>" sheet with every column it has — job, description, budget margin, client,
 total contract, variations, total, the twelve months (months after the current one marked projected),
@@ -168,8 +170,12 @@ plus work in hand, the costs on the job from the documents and the real margin, 
 line (actual / projected turnover by month, total contracts, work in hand, GP and margin for the year).
 A project opens its page, a client its tree.
 
-**Simple by default: a project tracker, nothing else.** The dashboard is the Clients and Jobs tabs and
-their pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
+**Simple by default: a project tracker, nothing else.** The dashboard is one tree — Clients → a
+client's projects (one row each with the sheet's own columns: budget margin, contract, variations, total,
+the months, turnover, GP, carry over, work in hand, valued / paid / retention) → a project's page and its
+documents — plus the year buttons. No costs, profits or computed margins are shown for now: the figures
+are the sheet's and the documents behind them, so the tracker can be read against the workbook; those
+views come back as they are asked for. The dashboard is the Clients tab and its pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
 periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's
 business. Sync still runs (the Sync now button and Admin → Sources show its progress). Admin → Settings →
 Dashboard → "Show the full dashboard" brings back Overview, Costs, Documents, Money in, Companies, Ask,
