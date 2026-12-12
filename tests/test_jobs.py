@@ -49,9 +49,11 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     (folder / "C274 Fixfast inv 4471.pdf").write_bytes(b"%PDF-1.4 fixfast")       # job number in the file name, reader says "Oak Drive"
     (folder / "labour.pdf").write_bytes(b"%PDF-1.4 labour")                       # job number in the reader's project text
     (folder / "hire.pdf").write_bytes(b"%PDF-1.4 hire")                           # no job number anywhere
+    (folder / "old-labour.pdf").write_bytes(b"%PDF-1.4 old")                      # a 2025 cost on a project of the 2026 sheet
     sub = folder / "C266 Dutch Embassy"; sub.mkdir(); (sub / "roofer.pdf").write_bytes(b"%PDF-1.4 roofer")  # job number in the folder
     (folder / "Chadwicks statement March.pdf").write_bytes(b"%PDF-1.4 statement")  # the reader calls it an invoice; the name says statement
     fake_claude.by_name["labour.pdf"] = {**BILL, "counterparty": "Joe Bloggs Roofing", "document_number": "JB-7", "category": "subcontractor", "project": "Job No. 274", "subtotal": 20000, "vat_amount": 0, "total": 20000}
+    fake_claude.by_name["old-labour.pdf"] = {**BILL, "counterparty": "Joe Bloggs Roofing", "document_number": "JB-1", "category": "subcontractor", "project": "C274", "issue_date": "2025-06-01", "due_date": None, "subtotal": 500, "vat_amount": 0, "total": 500}
     fake_claude.by_name["hire.pdf"] = {**BILL, "counterparty": "HSS Hire", "document_number": "H-1", "category": "equipment_hire", "project": None, "subtotal": 500, "vat_amount": 115, "total": 615}
     fake_claude.by_name["roofer.pdf"] = {**BILL, "counterparty": "Slate Co", "document_number": "S-1", "category": "materials_roofing", "project": "Dutch Embassy roof", "subtotal": 4000, "vat_amount": 920, "total": 4920}
     fake_claude.by_name["Chadwicks statement March.pdf"] = {**BILL, "document_number": "STMT", "subtotal": 9000, "vat_amount": 2070, "total": 11070}
@@ -102,7 +104,9 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert pj["retention"]["valuations_to_date"] == 80000 and pj["retention"]["sheet"] == "Retention" and "documents" not in pj
     assert pj["wih"] == 104000 and pj["turnover_to_date"] == 80000 and g["wih"] == 104000 and g["variations"] == 13000  # contract 184,000 less 80,000 turned over
     assert [(m["month"], m["revenue"]) for m in g["months"]] == [("2026-01", 50000), ("2026-02", 30000), ("2026-03", 0)]
-    assert admin.get("/api/clients?from=2025-01-01&to=2025-12-31").json() == []  # 2026 projects do not show for 2025
+    assert admin.get("/api/clients?from=2025-01-01&to=2025-12-31").json() == []  # 2026 projects do not show for 2025, a 2025 cost alone does not list one
+    allc = {c["name"]: c for c in admin.get("/api/clients").json()}
+    assert allc["Glenveagh"]["jobs"][0]["labour"] == 20500 and allc["Glenveagh"]["jobs"][0]["sheet_year"] == 2026  # all time: the 2025 cost counts
     assert {c["name"] for c in admin.get("/api/clients").json()} == {"Glenveagh", "Clonlough", "(no client)"}  # all time
     assert cl["Clonlough"]["jobs"][0]["materials"] == 4000 and cl["(no client)"]["jobs"][0]["name"] == "(no project stated)"
     assert list(cl)[-1] == "(no client)"

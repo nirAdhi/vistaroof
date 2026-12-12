@@ -763,7 +763,7 @@
     docs.sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.id - a.id);
     const projectCols = [
       { key: "job_no", label: "Job", render: (pj) => esc(pj.job_no || "") },
-      { key: "name", label: "Project", render: (pj) => `<a href="#" data-job="${esc(pj.name)}">${esc(pj.name)}</a>` },
+      { key: "name", label: "Project", render: (pj) => `<a href="#" data-job="${esc(pj.name)}">${esc(pj.name)}</a>${state.year && pj.sheet_year && pj.sheet_year !== state.year ? ` <span class="muted small" title="Listed because it has turnover dated ${state.year}">(on the ${pj.sheet_year} sheet)</span>` : ""}` },
       { key: "contract", label: "Budget", num: true, render: (pj) => pj.contract ? money(pj.contract) : "—" },
       { key: "quoted_margin", label: "Budget margin", num: true, render: (pj) => pj.quoted_margin == null ? "—" : `${pj.quoted_margin}%` },
       { key: "revenue", label: "Turned over in the period", num: true, render: (pj) => money(pj.revenue) },
@@ -1231,7 +1231,13 @@
     state.range = { from, to, preset: p };
     $("#fromDate").value = from || ""; $("#toDate").value = to || "";
     $$("#presets button").forEach((b) => b.classList.toggle("active", b.dataset.range === p));
+    leaveYear();
+  }
+  /** A preset or a typed date ends the year view: the year button goes quiet and the year's table gives way to the clients. */
+  function leaveYear() {
+    state.year = null;
     $$("#years button").forEach((b) => b.classList.remove("active"));
+    if ($("#view-year").classList.contains("active")) showView("clients");
   }
 
   // ------------------------------------------------------------ a year's sheet, straight away
@@ -1295,7 +1301,7 @@
   $$("#presets button").forEach((b) => b.addEventListener("click", () => { applyPreset(b.dataset.range); refresh(); }));
   ["fromDate", "toDate"].forEach((id) => $("#" + id).addEventListener("change", () => {
     state.range = { from: $("#fromDate").value || null, to: $("#toDate").value || null, preset: null };
-    $$("#presets button").forEach((b) => b.classList.remove("active")); refresh();
+    $$("#presets button").forEach((b) => b.classList.remove("active")); leaveYear(); refresh();
   }));
 
   function applyTheme(t) {

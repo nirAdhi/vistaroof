@@ -158,8 +158,9 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
     quoted margin and the latest year sheet's figures; revenue, costs and margin for the period; turnover by month;
     work in hand = contract less everything turned over so far), and with ``documents`` every document behind each
     project. A project is listed for a period when it has documents in it or sits on that year's "Turnover and WIH"
-    sheet — a 2025-only project does not show for 2026. Costs with no job go under "(no project stated)" for
-    "(no client)"."""
+    sheet — a 2025-only project does not show for 2026; within one calendar year only that year's sheet or turnover
+    dated that year lists a project, a cost invoice alone does not. Costs with no job go under "(no project
+    stated)" for "(no client)"."""
     docs = with_vat(docs, vat)
     job_dir, per_job = _docs_by_job(docs)
     by_name = {j["name"]: j for j in job_dir.values()}
@@ -170,8 +171,14 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         client = j.get("client") or jobs.NO_CLIENT
         totals, months, rows = _money(per_job.get(name, []), date_from, date_to)
         sheet = j.get("sheet") or {}
-        if not rows and not (sheet.get("year") in years or (not sheet.get("year") and j and not (date_from or date_to))):
-            continue  # a project is in the period when it has documents in it or sits on that year's sheet
+        on_sheet = any(y in years for y in (j.get("sheets") or {}))  # on a "Turnover and WIH" sheet of one of the period's years
+        single_year = bool(date_from and date_to and date_from[:4] == date_to[:4])
+        if single_year:
+            listed = on_sheet or bool(totals["revenue"]) or (name == jobs.NO_PROJECT and bool(rows))  # that year's sheet or turnover that year lists a project (a cost alone does not); the catch-all always shows
+        else:
+            listed = bool(rows) or on_sheet or (not sheet.get("year") and bool(j) and not (date_from or date_to))
+        if not listed:
+            continue
         all_time, _, _ = _money(per_job.get(name, []), None, None)
         contract = j.get("contract")
         job_row = _with_margin({"name": name, "job_no": j.get("job_no"), "client": client, "contract": contract, "quoted_margin": j.get("quoted_margin"),
