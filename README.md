@@ -170,10 +170,13 @@ plus work in hand, the costs on the job from the documents and the real margin, 
 line (actual / projected turnover by month, total contracts, work in hand, GP and margin for the year).
 A project opens its page, a client its tree.
 
-**Simple by default: a project tracker, nothing else.** The dashboard is one tree — Clients → a
-client's projects (one row each with the sheet's own columns: budget margin, contract, variations, total,
-the months, turnover, GP, carry over, work in hand, valued / paid / retention) → a project's page and its
-documents — plus the year buttons. No costs, profits or computed margins are shown for now: the figures
+**Simple by default: a project tracker, nothing else.** The dashboard is one tree. The Clients page is
+one table for the period: client, projects, budget (the total contract, variations included), turned
+over in the period, progress to date (turned over so far against the budget), remaining, invoices. A
+client's page is the same table per project, then every invoice and document linked with the client. A
+project's page is its figures from the workbook (budget, variations, budget margin, turned over, progress,
+remaining, GP, carry over, valued / paid / retention, turnover by month) and its invoices. The year
+buttons open that year's sheet in full. No costs, profits or computed margins are shown for now: the figures
 are the sheet's and the documents behind them, so the tracker can be read against the workbook; those
 views come back as they are asked for. The dashboard is the Clients tab and its pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
 periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's
