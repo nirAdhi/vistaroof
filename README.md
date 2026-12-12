@@ -151,11 +151,13 @@ materials, labour, gross profit and margin for the period. A client's page (`/ap
 variations, total, revenue, costs, gross profit, margin against the quoted one, carry over — the turnover
 by month per project (by year when the period spans more than 14 months), the Retention sheet's valued /
 paid / due / retention figures, and every invoice and cost linked with the client so far. A project opens
-its own page (the Jobs tab lists them all). Costs with no job number sit under "(no client)". A project
-is listed for a period when it sits on that year's sheet or has turnover dated in it; within one calendar
-year a cost invoice alone does not list a project (it still counts on the project's page and for All
-time), and a project listed by its turnover but kept on another year's sheet says so next to its name.
-A 2025-only project does not show for 2026. Picking a period preset or typing a date leaves the year
+its own page (the Jobs tab lists them all). Costs with no job number sit under "(no client)". Within one
+calendar year the list is exactly that year's sheet — as many projects per client as the sheet has — plus
+the "(no project stated)" catch-all; for other periods a project is listed when it sits on a sheet of one
+of the period's years or has documents in the period. Turnover is always the workbook's figures: a sales
+invoice document on a job is listed with the job (as "Invoice") but adds nothing to its turnover, so a
+2026 invoice for an old job never makes a 2026 project. Every tracker table sorts by any column on a
+click of its heading, like a sheet. Picking a period preset or typing a date leaves the year
 view and its button. **Work in hand** = the project's final contract less everything turned over so
 far (every year's figures), per project, per client and for the company; the Clients page opens with
 the company's standing — contracts, turnover in the period (and how much of it the sheet projects for

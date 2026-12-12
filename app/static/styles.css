@@ -303,6 +303,10 @@ tr.selected td { background: var(--gold-soft); }
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
 .link-btn:hover { text-decoration: underline; }
 tr.total-row td { font-weight: 600; border-top: 2px solid var(--border); }
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { color: var(--text); }
+th.sortable[data-dir="asc"]::after { content: " ▲"; font-size: 10px; }
+th.sortable[data-dir="desc"]::after { content: " ▼"; font-size: 10px; }
 .progress { position: relative; min-width: 110px; height: 18px; border-radius: 9px; background: var(--border); overflow: hidden; }
 .progress i { position: absolute; inset: 0 auto 0 0; background: var(--accent-fill); border-radius: 9px; }
 .progress span { position: relative; display: block; text-align: center; font-size: 12px; line-height: 18px; }

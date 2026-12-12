@@ -117,7 +117,9 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
         if (date_from and (ed or "") < date_from) or (date_to and ed and ed > date_to):
             continue
         amt = (d.get("net_amount") or 0) * (d.get("sign") or 0)
-        if d["treatment"] == "revenue":
+        if d["treatment"] == "revenue" and d.get("model") not in jobs.SHEET_MODELS:
+            group = "invoice"  # an invoice document to the client: evidence, listed with the job, but the workbook carries the turnover
+        elif d["treatment"] == "revenue":
             totals["revenue"] += amt; group = "revenue"
         elif d["treatment"] == "expense":
             totals["expenses"] += amt; group = jobs.cost_group(d.get("category")); totals[group] += amt
@@ -158,9 +160,10 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
     quoted margin and the latest year sheet's figures; revenue, costs and margin for the period; turnover by month;
     work in hand = contract less everything turned over so far), and with ``documents`` every document behind each
     project. A project is listed for a period when it has documents in it or sits on that year's "Turnover and WIH"
-    sheet — a 2025-only project does not show for 2026; within one calendar year only that year's sheet or turnover
-    dated that year lists a project, a cost invoice alone does not. Costs with no job go under "(no project
-    stated)" for "(no client)"."""
+    sheet — a 2025-only project does not show for 2026; within one calendar year the list is exactly that year's
+    sheet (as many projects per client as the sheet has) plus the catch-all. Turnover is the workbook's figures;
+    a sales invoice document on a job is listed with the job but adds nothing to its turnover. Costs with no job
+    go under "(no project stated)" for "(no client)"."""
     docs = with_vat(docs, vat)
     job_dir, per_job = _docs_by_job(docs)
     by_name = {j["name"]: j for j in job_dir.values()}
@@ -174,7 +177,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         on_sheet = any(y in years for y in (j.get("sheets") or {}))  # on a "Turnover and WIH" sheet of one of the period's years
         single_year = bool(date_from and date_to and date_from[:4] == date_to[:4])
         if single_year:
-            listed = on_sheet or bool(totals["revenue"]) or (name == jobs.NO_PROJECT and bool(rows))  # that year's sheet or turnover that year lists a project (a cost alone does not); the catch-all always shows
+            listed = on_sheet or (name == jobs.NO_PROJECT and bool(rows))  # exactly that year's sheet, as many projects as it has; plus the catch-all
         else:
             listed = bool(rows) or on_sheet or (not sheet.get("year") and bool(j) and not (date_from or date_to))
         if not listed:

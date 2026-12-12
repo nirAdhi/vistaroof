@@ -363,6 +363,30 @@
     const body = rows.map((r) => `<tr ${opts.rowAttr ? opts.rowAttr(r) : ""}>${cols.map((c) => `<td class="${c.num ? "num" : ""}">${c.render ? c.render(r) : esc(r[c.key])}</td>`).join("")}</tr>`).join("");
     return `<table><thead><tr>${th}</tr></thead><tbody>${body}</tbody></table>`;
   }
+  /** Click a column heading to sort the table by it (again for the other way); a totals row stays at the bottom. */
+  function makeSortable(root) {
+    $$("table", root).forEach((table) => {
+      const ths = $$("thead th", table);
+      ths.forEach((th, i) => {
+        if (!th.textContent.trim()) return;
+        th.classList.add("sortable"); th.title = "Sort by this column";
+        th.addEventListener("click", () => {
+          const dir = th.dataset.dir === "asc" ? "desc" : "asc";
+          ths.forEach((x) => { delete x.dataset.dir; }); th.dataset.dir = dir;
+          const tbody = $("tbody", table), rows = $$("tr", tbody);
+          const total = rows.filter((r) => r.classList.contains("total-row")), data = rows.filter((r) => !r.classList.contains("total-row"));
+          const val = (tr) => { const t = ((tr.children[i] || {}).innerText || "").trim(); if (!t || t === "—") return null; const n = Number(t.replace(/[€,%\s]/g, "")); return isNaN(n) ? t.toLowerCase() : n; };
+          data.sort((a, b) => {
+            const x = val(a), y = val(b);
+            if (x == null && y == null) return 0; if (x == null) return 1; if (y == null) return -1;
+            const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+            return dir === "asc" ? c : -c;
+          });
+          data.concat(total).forEach((r) => tbody.appendChild(r));
+        });
+      });
+    });
+  }
 
   /** Chart card with a chart/table toggle. renderChart(el) and tableRows() supplied by caller. */
   function chartCard(id, renderChart, tableCols, tableRows, renderPie) {
@@ -717,7 +741,7 @@
 
   // ------------------------------------------------------------ the project tree: clients → projects → invoices
   const thisMonth = () => new Date().toISOString().slice(0, 7);
-  const GROUPS = { revenue: "Turnover", materials: "Materials", labour: "Labour", other_costs: "Other costs", quotes: "Quotes" };
+  const GROUPS = { revenue: "Turnover", invoice: "Invoice", materials: "Materials", labour: "Labour", other_costs: "Other costs", quotes: "Quotes" };
   const progressOf = (turned, budget) => budget ? Math.min(100, Math.max(0, turned / budget * 100)) : null;
   const progressCell = (turned, budget) => {
     const p = progressOf(turned, budget);
@@ -740,6 +764,7 @@
     ], rows, { rowAttr: (c) => `class="row-link" data-client="${esc(c.name)}"`, empty: state.config && state.config.sources && state.config.sources.length ? "No projects in this period — pick a year or All time, or run Sync now" : "No sources connected yet — Admin → Sources" })}</div>
     <p class="muted small" style="margin:10px 0 0">Budget = the project's total contract (variations included) on the turnover workbook. Progress = turned over so far against that budget. Remaining = what is still to turn over. Click a client to see its projects, a project to see its invoices.</p>`;
     $$("#clients [data-client]").forEach((tr) => tr.addEventListener("click", () => openClient(tr.dataset.client)));
+    makeSortable($("#clients"));
   }
 
   const docCols = (withProject) => [
@@ -781,6 +806,7 @@
     $$("#client [data-job]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJob(el.dataset.job); }));
     $$("#client tr[data-id]").forEach((tr) => tr.addEventListener("click", () => openDoc(+tr.dataset.id)));
     bindDocLinks($("#client")); bindPreviews($("#client"), docs); bindCompanies($("#client"));
+    makeSortable($("#client"));
     showView("client");
   }
 
@@ -1297,6 +1323,7 @@
     $("#yearBack").addEventListener("click", () => showView("clients"));
     $$("#year [data-job]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJob(el.dataset.job); }));
     $$("#year a[data-client]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openClient(el.dataset.client); }));
+    makeSortable($("#year"));
   }
   $$("#presets button").forEach((b) => b.addEventListener("click", () => { applyPreset(b.dataset.range); refresh(); }));
   ["fromDate", "toDate"].forEach((id) => $("#" + id).addEventListener("change", () => {
