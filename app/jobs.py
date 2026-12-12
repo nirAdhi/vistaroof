@@ -76,12 +76,16 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         raw = d.get("raw") if isinstance(d.get("raw"), dict) else {}
         year = raw.get("year") or 0
         j = jobs.setdefault(key, {"key": key, "job_no": None, "name": d["project"], "client": None, "contract": None, "quoted_margin": None,
-                                  "sheet": {}, "retention": {}, "_named": False, "_contract_year": -1, "_margin_year": -1, "_sheet_year": -1})
+                                  "sheet": {}, "sheets": {}, "retention": {}, "_named": False, "_contract_year": -1, "_margin_year": -1, "_sheet_year": -1})
         if raw.get("job_no") and (j["job_no"] is None or year):  # the year sheet's spelling ("C274") over Retention's ("274")
             j["job_no"] = str(raw["job_no"])
-        if year and year >= j["_sheet_year"]:  # the latest year sheet's row: contract, variations, total, gross profit, carry over
-            j["sheet"] = {"year": year, "sheet": raw.get("sheet"), **{k: raw.get(k) for k in SHEET_FIGURES if raw.get(k) is not None}}
-            j["_sheet_year"] = year
+        if year:  # each year sheet's row: contract, variations, total, gross profit, carry over, and any column the app does not know
+            row = {"year": year, "sheet": raw.get("sheet"), **{k: raw.get(k) for k in SHEET_FIGURES if raw.get(k) is not None}}
+            if raw.get("other"):
+                row["other"] = raw["other"]
+            j["sheets"][year] = row
+            if year >= j["_sheet_year"]:  # the latest one speaks for the job
+                j["sheet"], j["_sheet_year"] = row, year
         elif not year and d.get("doc_type") == "other" and raw:  # the Retention sheet's row
             j["retention"] = {"sheet": raw.get("sheet"), "note": raw.get("note"), **{k: raw.get(k) for k in RETENTION_FIGURES if raw.get(k) is not None}}
         if not j["_named"] and d.get("doc_type") == "other" and not year:  # the Retention sheet (or a job sheet) names the job

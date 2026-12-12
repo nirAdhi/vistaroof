@@ -159,6 +159,15 @@ the company's standing — contracts, turnover in the period (and how much of it
 months to come), work in hand, costs, gross profit — and ends with the actual / projected turnover by
 month per client, like the bottom line of the sheet.
 
+**A year at a click.** The period bar lists the years the workbook has a sheet for (`/api/years`);
+clicking one sets the period to that year and opens the year's table (`/api/year?year=`, hash `#year=`):
+the "Turnover and WIH <year>" sheet with every column it has — job, description, budget margin, client,
+total contract, variations, total, the twelve months (months after the current one marked projected),
+value, gross profit, carry over to the next year, any column the app does not know under its own header —
+plus work in hand, the costs on the job from the documents and the real margin, and the sheet's bottom
+line (actual / projected turnover by month, total contracts, work in hand, GP and margin for the year).
+A project opens its page, a client its tree.
+
 **Simple by default: a project tracker, nothing else.** The dashboard is the Clients and Jobs tabs and
 their pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
 periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's

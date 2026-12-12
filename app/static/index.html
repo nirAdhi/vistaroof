@@ -106,6 +106,8 @@
     <button data-range="vatprev" data-full title="The previous bi-monthly VAT period">Last VAT period</button>
     <button data-range="all">All time</button>
   </div>
+  <span class="muted small" id="yearsLabel" hidden>Year</span>
+  <div class="presets" id="years" hidden></div>
   <input type="date" id="fromDate" aria-label="From date">
   <span class="muted">to</span>
   <input type="date" id="toDate" aria-label="To date">
@@ -195,6 +197,11 @@
       <div class="card-head"><div><h2>Clients</h2><div class="sub">Every client with their projects underneath: contract, variations, total and quoted margin from the turnover workbook; revenue, costs and margin for the period, <span data-vat>net of VAT</span>. Click a client for its tree.</div></div></div>
       <div id="clients"></div>
     </div>
+  </section>
+
+  <!-- ===================== ONE YEAR'S SHEET ===================== -->
+  <section class="view" id="view-year">
+    <div id="year"></div>
   </section>
 
   <!-- ===================== ONE CLIENT ===================== -->

@@ -303,6 +303,7 @@ tr.selected td { background: var(--gold-soft); }
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
 .link-btn:hover { text-decoration: underline; }
 tr.total-row td { font-weight: 600; border-top: 2px solid var(--border); }
+#year td, #year th { white-space: nowrap; }  /* a year's sheet reads across, like the sheet */
 .kvs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 16px; }
 .kv { display: flex; flex-direction: column; gap: 2px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }

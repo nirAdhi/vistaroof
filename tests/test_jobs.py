@@ -108,6 +108,22 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert page["vat"] == "excl" and {d["name"] for d in page["jobs"][0]["documents"]} >= {"C274 Fixfast inv 4471.pdf", "labour.pdf"} and page["other_documents"] == []
     assert admin.get("/api/clients", params={"name": "Nobody"}).status_code == 404
     assert admin.get("/api/clients?from=2026-01-01&to=2026-12-31&vat=incl").json()[0]["materials"] in (1230, 4920)
+    # a year's sheet straight away: every column, the months, the bottom lines
+    assert admin.get("/api/years").json() == {"years": [2026]}
+    yt = admin.get("/api/year?year=2026").json()
+    assert yt["sheet"] == "Turnover and WIH 2026" and yt["months"][0] == "2026-01" and yt["months"][-1] == "2026-12" and yt["other_columns"] == []
+    r = {row["name"]: row for row in yt["rows"]}
+    cw = r["Cherrywood T3 (job 274)"]
+    assert (cw["job_no"], cw["client"], cw["budget_margin"], cw["contract_value"], cw["variations"], cw["contract"]) == ("C274", "Glenveagh", 28, 171000, 13000, 184000)
+    assert cw["months"] == {"2026-01": 50000, "2026-02": 30000} and cw["value"] == 80000 and cw["sheet_value"] == 80000
+    assert (cw["gross_profit"], cw["carry_over"], cw["wih"], cw["expenses"], cw["materials"], cw["labour"]) == (22400, 104000, 104000, 21000, 1000, 20000)
+    assert cw["other"] == {} and cw["on_sheet"] is True and cw["margin"] == 73.75
+    t = yt["totals"]
+    assert t["by_month"]["2026-01"] == 50000 and t["by_month"]["2026-02"] == 50000 and t["by_month"]["2026-12"] == 0
+    assert (t["value"], t["contract"], t["variations"], t["gross_profit"], t["carry_over"], t["wih"]) == (100000, 361000, 13000, 28400, 261000, 261000)
+    assert t["sheet_margin"] == 28.4 and t["expenses"] == 25000 and t["profit"] == 75000
+    assert admin.get("/api/year?year=2025").json()["rows"] == [] and admin.get("/api/year?year=1999").status_code == 422
+    assert admin.get("/api/year?year=2026&vat=incl").json()["rows"][0]["expenses"] in (21230, 4920)
     # a hand correction of the project is kept through the next refresh
     fid = docs["C274 Fixfast inv 4471.pdf"]["id"]
     assert admin.patch(f"/api/documents/{fid}", json={"project": "Cherrywood T3 (job 274) - snagging"}).status_code == 200

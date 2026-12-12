@@ -29,7 +29,7 @@
   const vatWord = (upper) => { const w = state.vat === "incl" ? "incl. VAT" : "net of VAT"; return upper ? w[0].toUpperCase() + w.slice(1) : w; };
   const vatQuery = (p) => { if (state.vat === "incl") p.set("vat", "incl"); return p; };
   const full = () => !!(state.config && state.config.full_dashboard);  // Admin → Dashboard → "Show the full dashboard"
-  const SIMPLE_VIEWS = ["clients", "client", "projects", "job"];  // the project tracker: clients → projects → documents, nothing else
+  const SIMPLE_VIEWS = ["clients", "client", "projects", "job", "year"];  // the project tracker: clients → projects → documents, and a year's sheet
   function applyMode() { document.body.classList.toggle("simple", !full()); }
   function applyVatLabels() {
     $("#vatBtn").textContent = state.vat === "incl" ? "With VAT" : "Before VAT";
@@ -1289,15 +1289,16 @@
   $$(".suggestions button").forEach((b) => b.addEventListener("click", () => { $("#askInput").value = b.textContent; askQuestion(); }));
 
   // ------------------------------------------------------------ navigation, period, theme
-  const VIEWS = ["clients", "client", "projects", "overview", "money-in", "money-out", "job", "companies", "documents", "ask", "sync"];
+  const VIEWS = ["clients", "client", "projects", "year", "overview", "money-in", "money-out", "job", "companies", "documents", "ask", "sync"];
   function showView(name) {
     if (!VIEWS.includes(name)) name = "clients";
     if (name === "job" && !state.job) name = "projects";
     if (name === "client" && !state.client) name = "clients";
+    if (name === "year" && !state.year) name = "clients";
     if (!full() && !SIMPLE_VIEWS.includes(name)) name = "clients";
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
     $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === (name === "job" ? "projects" : name === "client" ? "clients" : name)));
-    const hash = name === "job" ? `#job=${encodeURIComponent(state.job)}` : name === "client" ? `#client=${encodeURIComponent(state.client)}` : `#${name}`;
+    const hash = name === "job" ? `#job=${encodeURIComponent(state.job)}` : name === "client" ? `#client=${encodeURIComponent(state.client)}` : name === "year" ? `#year=${state.year}` : `#${name}`;
     if (location.hash !== hash) history.replaceState(null, "", hash);
     if (name === "documents") loadDocs();
     if (name === "companies") loadCompanies();
@@ -1309,9 +1310,10 @@
     const h = location.hash.slice(1);
     if (h.startsWith("job=")) { openJob(decodeURIComponent(h.slice(4))); return "job"; }
     if (h.startsWith("client=")) { openClient(decodeURIComponent(h.slice(7))); return "client"; }
+    if (h.startsWith("year=")) { openYear(+h.slice(5)); return "year"; }
     return h;
   };
-  window.addEventListener("hashchange", () => { const v = hashView(); if (v !== "job" && v !== "client") showView(v); });
+  window.addEventListener("hashchange", () => { const v = hashView(); if (v !== "job" && v !== "client" && v !== "year") showView(v); });
 
   function applyPreset(p) {
     const now = new Date(); let from = null, to = null;
@@ -1327,6 +1329,68 @@
     state.range = { from, to, preset: p };
     $("#fromDate").value = from || ""; $("#toDate").value = to || "";
     $$("#presets button").forEach((b) => b.classList.toggle("active", b.dataset.range === p));
+    $$("#years button").forEach((b) => b.classList.remove("active"));
+  }
+
+  // ------------------------------------------------------------ a year's sheet, straight away
+  function renderYearButtons(years) {
+    $("#years").innerHTML = (years || []).map((y) => `<button data-year="${y}">${y}</button>`).join("");
+    $("#yearsLabel").hidden = $("#years").hidden = !(years || []).length;
+    $$("#years button").forEach((b) => b.addEventListener("click", () => openYear(+b.dataset.year)));
+  }
+  async function openYear(y) {
+    state.year = y;
+    state.range = { from: `${y}-01-01`, to: `${y}-12-31`, preset: null };  // the whole app follows the year
+    $("#fromDate").value = state.range.from; $("#toDate").value = state.range.to;
+    $$("#presets button").forEach((b) => b.classList.remove("active"));
+    $$("#years button").forEach((b) => b.classList.toggle("active", +b.dataset.year === y));
+    showView("year");
+    await refresh();  // renders the year table too (and the clients / jobs for that year behind it)
+  }
+  async function renderYear() {
+    const y = state.year;
+    let t;
+    try { t = await api(`/api/year?${vatQuery(new URLSearchParams({ year: y }))}`); } catch (err) { toast(err.message, 6000); return; }
+    const now = thisMonth();
+    const tot = t.totals;
+    const monthCols = t.months.map((m) => ({ key: m, label: `${monthLabel(m)}${m > now ? "<br><span class=\"muted small\">projected</span>" : ""}`, num: true,
+      render: (r) => { const v = r._total ? tot.by_month[m] : r.months[m]; return v ? `<span class="${m > now ? "muted" : ""}">${money(v, false)}</span>` : ""; } }));
+    const cols = [
+      { key: "job_no", label: "Job", render: (r) => r._total ? "" : esc(r.job_no || "") },
+      { key: "name", label: "Description", render: (r) => r._total ? `<b>${esc(r.name)}</b>` : `<a href="#" data-job="${esc(r.name)}">${esc(r.name)}</a>${r.on_sheet ? "" : ` <span class="muted small" title="Not on this year's sheet; turnover documents dated in the year">(documents)</span>`}` },
+      { key: "budget_margin", label: "Budget margin", num: true, render: (r) => r.budget_margin == null ? "" : `${r.budget_margin}%` },
+      { key: "client", label: "Client", render: (r) => r._total ? "" : (r.client ? `<a href="#" data-client="${esc(r.client)}">${esc(r.client)}</a>` : "") },
+      { key: "contract_value", label: "Total contract", num: true, render: (r) => r.contract_value ? money(r.contract_value, false) : "" },
+      { key: "variations", label: "Variations", num: true, render: (r) => r.variations ? money(r.variations, false) : "" },
+      { key: "contract", label: "Total", num: true, render: (r) => r.contract ? money(r.contract, false) : "" },
+      ...monthCols,
+      { key: "value", label: `Value ${y}`, num: true, render: (r) => `<b>${r.value ? money(r.value, false) : ""}</b>${!r._total && r.sheet_value != null && Math.abs(r.sheet_value - r.value) > 1 ? `<div class="muted small" title="The sheet's own Value column">sheet ${money(r.sheet_value, false)}</div>` : ""}` },
+      { key: "gross_profit", label: "Gross profit", num: true, render: (r) => r.gross_profit ? money(r.gross_profit, false) : "" },
+      { key: "carry_over", label: `Carry over to ${y + 1}`, num: true, render: (r) => r.carry_over ? money(r.carry_over, false) : "" },
+      ...t.other_columns.map((k) => ({ key: `other:${k}`, label: esc(k), num: true, render: (r) => r._total ? "" : (r.other[k] != null ? money(r.other[k], false) : "") })),
+      { key: "wih", label: "Work in hand", num: true, render: (r) => r.wih ? money(r.wih, false) : "" },
+      { key: "expenses", label: "Costs (documents)", num: true, render: (r) => r.expenses ? money(r.expenses, false) : "" },
+      { key: "margin", label: "Real margin", num: true, render: (r) => r.margin == null || !r.expenses ? "" : `<b class="${r.margin < 0 ? "neg" : ""}">${r.margin.toFixed(1)}%</b>` },
+    ];
+    const rows = [...t.rows, { name: "Actual / projected turnover by month", months: {}, value: tot.value, contract_value: tot.contract_value, variations: tot.variations, contract: tot.contract,
+                               gross_profit: tot.gross_profit, carry_over: tot.carry_over, wih: tot.wih, expenses: tot.expenses, margin: tot.margin, other: {}, _total: true }];
+    const future = t.months.filter((m) => m > now).reduce((a, m) => a + (tot.by_month[m] || 0), 0);
+    $("#year").innerHTML = `
+      <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="yearBack">← Clients</button><h2 style="margin-top:4px">Turnover &amp; work in hand ${y}</h2>
+        <div class="sub">${t.sheet ? `The “${esc(t.sheet)}” sheet, every column, ` : ""}${t.rows.length} projects · all figures ${vatWord()} · months after this one are what the sheet projects</div></div></div></div>
+      <div class="grid tiles">
+        ${tile({ label: `Value ${y} (turnover)`, value: tot.value, sub: future ? `of which ${money(future, false)} projected` : "", cls: "hero" })}
+        ${tile({ label: "Total contracts", value: tot.contract, sub: `contracts ${money(tot.contract_value, false)} + variations ${money(tot.variations, false)}` })}
+        ${tile({ label: "Work in hand", value: tot.wih, sub: "contracts not yet turned over" })}
+        ${tile({ label: `GP ${y} (sheet)`, value: tot.gross_profit, sub: tot.sheet_margin == null ? "" : `margin ${tot.sheet_margin.toFixed(2)}%` })}
+        ${tile({ label: `Carry over to ${y + 1}`, value: tot.carry_over })}
+        ${tile({ label: "Costs (documents)", value: tot.expenses, sub: tot.margin == null ? "" : `real margin ${tot.margin.toFixed(1)}%` })}
+      </div>
+      <div class="card"><div class="table-scroll">${tableHtml(cols, rows, { rowAttr: (r) => r._total ? `class="total-row"` : `class="row-link" data-job="${esc(r.name)}"`, empty: `No turnover sheet or figures for ${y}` })}</div>
+      <p class="muted small" style="margin:10px 0 0">Job, description, budget margin, client, contract, variations, total, the months, value, gross profit and carry over are the sheet's own columns${t.other_columns.length ? ` (so are ${t.other_columns.map(esc).join(", ")})` : ""}. Work in hand = total less everything turned over so far. Costs and the real margin come from the supplier documents on the job. Click a project for its page, a client for its tree.</p></div>`;
+    $("#yearBack").addEventListener("click", () => showView("clients"));
+    $$("#year [data-job]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJob(el.dataset.job); }));
+    $$("#year a[data-client]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openClient(el.dataset.client); }));
   }
   $$("#presets button").forEach((b) => b.addEventListener("click", () => { applyPreset(b.dataset.range); refresh(); }));
   ["fromDate", "toDate"].forEach((id) => $("#" + id).addEventListener("change", () => {
@@ -1363,12 +1427,14 @@
     if (state.range.to) p.set("to", state.range.to);
     state.summary = await api(`/api/summary?${p}`);
     state.clients = await api(`/api/clients?${p}`);
+    if (!state.years) { state.years = (await api("/api/years")).years; renderYearButtons(state.years); }
     renderAll();
     renderClients();
     renderSetup();
     if ($("#view-documents").classList.contains("active")) loadDocs();
     if ($("#view-job").classList.contains("active") && state.job) openJob(state.job);
     if ($("#view-client").classList.contains("active") && state.client) openClient(state.client);
+    if ($("#view-year").classList.contains("active") && state.year) renderYear();
   }
 
   async function init() {
@@ -1399,7 +1465,7 @@
     renderSetup();
     const total = Object.values(state.config.counts || {}).reduce((a, b) => a + b, 0);
     const wanted = linked ? "documents" : hashView();
-    if (wanted === "job" || wanted === "client") { /* opened by hashView */ }
+    if (wanted === "job" || wanted === "client" || wanted === "year") { /* opened by hashView */ }
     else if (wanted && VIEWS.includes(wanted)) showView(wanted);
     else if (!total && full()) showView("sync");
     pollSync();

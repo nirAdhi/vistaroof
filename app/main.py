@@ -375,6 +375,17 @@ def summary(date_from: str | None = Query(None, alias="from"), date_to: str | No
     return analytics.compute(db.all_done_documents(), date_from or None, date_to or None, vat=vat)
 
 
+@app.get("/api/years", dependencies=[Depends(require_login)])
+def years_on_offer() -> dict[str, Any]:
+    return {"years": analytics.years(db.all_done_documents())}
+
+
+@app.get("/api/year", dependencies=[Depends(require_login)])
+def year_page(year: int = Query(..., ge=2000, le=2100), vat: str = Query("excl", pattern="^(excl|incl)$")) -> dict[str, Any]:
+    """One year's "Turnover and WIH" sheet as a table, every column of it (see analytics.year_table)."""
+    return analytics.year_table(db.all_done_documents(), year, vat=vat)
+
+
 @app.get("/api/clients", dependencies=[Depends(require_login)])
 def client_pages(name: str | None = Query(None, min_length=1, max_length=300), date_from: str | None = Query(None, alias="from"),
                  date_to: str | None = Query(None, alias="to"), vat: str = Query("excl", pattern="^(excl|incl)$")) -> Any:

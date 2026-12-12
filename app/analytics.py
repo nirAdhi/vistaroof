@@ -205,6 +205,51 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
     return rows
 
 
+def years(docs: list[dict[str, Any]]) -> list[int]:
+    """The years the turnover workbook has a sheet for, plus any year with turnover figures, newest first."""
+    job_dir = jobs.directory(docs)
+    out = {y for j in job_dir.values() for y in j.get("sheets", {})}
+    out |= {int(d["issue_date"][:4]) for d in docs if d.get("treatment") == "revenue" and d.get("model") in jobs.SHEET_MODELS and d.get("issue_date")}
+    return sorted(out, reverse=True)
+
+
+def year_table(docs: list[dict[str, Any]], year: int, vat: str = "excl") -> dict[str, Any]:
+    """One "Turnover and WIH <year>" sheet as a table, every column of it: per project the job, description, client,
+    budget margin, contract, variations, total, the twelve months, the year's value, the sheet's gross profit and
+    carry over, any column the app does not know (kept under its own header), work in hand, and the year's costs
+    and real margin from the documents; with the sheet's bottom lines (actual / projected turnover by month, secured
+    value, work in hand, GP and margin for the year)."""
+    docs = with_vat(docs, vat)
+    job_dir, per_job = _docs_by_job(docs)
+    months = [f"{year}-{m:02d}" for m in range(1, 13)]
+    rows: list[dict[str, Any]] = []
+    sheet_name = None
+    for j in job_dir.values():
+        sheet = (j.get("sheets") or {}).get(year)
+        totals, by_month, docrows = _money(per_job.get(j["name"], []), f"{year}-01-01", f"{year}-12-31")
+        if not sheet and not totals["revenue"]:
+            continue  # not on that year's sheet and nothing turned over that year
+        sheet = sheet or {}
+        sheet_name = sheet_name or sheet.get("sheet")
+        all_time, _, _ = _money(per_job.get(j["name"], []), None, None)
+        contract = sheet.get("contract_total") or sheet.get("contract_value") or j.get("contract")
+        rows.append(_with_margin({"name": j["name"], "job_no": j.get("job_no"), "client": j.get("client"), "budget_margin": sheet.get("budget_margin"),
+                                  "contract_value": sheet.get("contract_value"), "variations": sheet.get("variations"), "contract": contract,
+                                  "months": {m["month"]: m["revenue"] for m in by_month if m["revenue"]}, "value": totals["revenue"],
+                                  "sheet_value": sheet.get("turnover"), "gross_profit": sheet.get("gross_profit"), "carry_over": sheet.get("carry_over"),
+                                  "other": sheet.get("other") or {}, "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,
+                                  "on_sheet": bool(sheet), **totals, "docs": len(docrows)}))
+    rows.sort(key=lambda r: (r["job_no"] or "", r["name"]))
+    other_columns = sorted({k for r in rows for k in r["other"]})
+    t: dict[str, Any] = {"by_month": {m: _r(sum(r["months"].get(m, 0.0) for r in rows)) for m in months}}
+    for k in ("contract_value", "variations", "contract", "value", "gross_profit", "carry_over", "wih", "expenses", "materials", "labour", "other_costs"):
+        t[k] = _r(sum(r[k] or 0 for r in rows))
+    t["sheet_margin"] = _r(t["gross_profit"] / t["value"] * 100) if t["value"] else None  # the sheet's GP over its value, like its bottom line
+    t["profit"] = _r(t["value"] - t["expenses"])
+    t["margin"] = _r(t["profit"] / t["value"] * 100) if t["value"] else None
+    return {"year": year, "sheet": sheet_name, "months": months, "other_columns": other_columns, "rows": rows, "totals": t, "vat": vat}
+
+
 def client_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, date_to: str | None, vat: str = "excl") -> dict[str, Any] | None:
     """One client's page: the tree above for that client, plus the documents that name the client but sit on none of
     its projects (an invoice to the client with no job number, say)."""
