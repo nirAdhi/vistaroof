@@ -155,38 +155,51 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
 
 def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, vat: str = "excl", documents: bool = False) -> list[dict[str, Any]]:
     """The tree Cormac reads the workbook by: every client, under it their projects (contract, variations, total,
-    quoted margin and the latest year sheet's figures; revenue, costs and margin for the period; turnover by month),
-    and with ``documents`` every document behind each project. Costs with no job go under "(no project stated)"
-    for "(no client)"."""
+    quoted margin and the latest year sheet's figures; revenue, costs and margin for the period; turnover by month;
+    work in hand = contract less everything turned over so far), and with ``documents`` every document behind each
+    project. A project is listed for a period when it has documents in it or sits on that year's "Turnover and WIH"
+    sheet — a 2025-only project does not show for 2026. Costs with no job go under "(no project stated)" for
+    "(no client)"."""
     docs = with_vat(docs, vat)
     job_dir, per_job = _docs_by_job(docs)
     by_name = {j["name"]: j for j in job_dir.values()}
+    years = range(int(date_from[:4]) if date_from else 0, int(date_to[:4]) + 1 if date_to else 9999)  # the period's years
     out: dict[str, dict[str, Any]] = {}
     for name in set(per_job) | set(by_name):
         j = by_name.get(name) or {}
         client = j.get("client") or jobs.NO_CLIENT
         totals, months, rows = _money(per_job.get(name, []), date_from, date_to)
-        if not j and not rows:
-            continue  # nothing in the period and the workbook does not know the job
         sheet = j.get("sheet") or {}
-        job_row = _with_margin({"name": name, "job_no": j.get("job_no"), "client": client, "contract": j.get("contract"), "quoted_margin": j.get("quoted_margin"),
+        if not rows and not (sheet.get("year") in years or (not sheet.get("year") and j and not (date_from or date_to))):
+            continue  # a project is in the period when it has documents in it or sits on that year's sheet
+        all_time, _, _ = _money(per_job.get(name, []), None, None)
+        contract = j.get("contract")
+        job_row = _with_margin({"name": name, "job_no": j.get("job_no"), "client": client, "contract": contract, "quoted_margin": j.get("quoted_margin"),
                                 "contract_value": sheet.get("contract_value") or (j.get("retention") or {}).get("contract_value"),
                                 "variations": sheet.get("variations"), "contract_total": sheet.get("contract_total"), "sheet_gross_profit": sheet.get("gross_profit"),
                                 "carry_over": sheet.get("carry_over"), "sheet_year": sheet.get("year"), "retention": j.get("retention") or {},
+                                "turnover_to_date": all_time["revenue"],  # every year's figures for the job
+                                "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
                                 **totals, "months": months, "docs": len(rows)})
         if documents:
             job_row["documents"] = rows
-        c = out.setdefault(client, {"name": client, "jobs": [], "contract": 0.0, "revenue": 0.0, "expenses": 0.0, "materials": 0.0,
-                                    "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0, "docs": 0})
+        c = out.setdefault(client, {"name": client, "jobs": [], "contract": 0.0, "variations": 0.0, "wih": 0.0, "turnover_to_date": 0.0, "revenue": 0.0,
+                                    "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0, "docs": 0, "_months": {}})
         c["jobs"].append(job_row)
-        c["contract"] += job_row["contract"] or 0
-        for k in ("revenue", "expenses", "materials", "labour", "other_costs", "pipeline", "docs"):
+        c["contract"] += contract or 0
+        c["variations"] += job_row["variations"] or 0
+        c["wih"] += job_row["wih"] or 0
+        for k in ("turnover_to_date", "revenue", "expenses", "materials", "labour", "other_costs", "pipeline", "docs"):
             c[k] += job_row[k]
+        for m in months:
+            cm = c["_months"].setdefault(m["month"], {"month": m["month"], "revenue": 0.0, "costs": 0.0})
+            cm["revenue"] += m["revenue"]; cm["costs"] += m["costs"]
     rows = []
     for c in out.values():
         c["jobs"].sort(key=lambda p: (p["job_no"] or "", p["name"]), reverse=True)
-        for k in ("contract", "revenue", "expenses", "materials", "labour", "other_costs", "pipeline"):
+        for k in ("contract", "variations", "wih", "turnover_to_date", "revenue", "expenses", "materials", "labour", "other_costs", "pipeline"):
             c[k] = _r(c[k])
+        c["months"] = [{**m, "revenue": _r(m["revenue"]), "costs": _r(m["costs"])} for m in sorted(c.pop("_months").values(), key=lambda m: m["month"])]
         rows.append(_with_margin(c))
     rows.sort(key=lambda c: (c["name"] == jobs.NO_CLIENT, -(c["revenue"] + c["expenses"]), c["name"]))
     return rows
@@ -226,6 +239,7 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
                            "sheet": (j or {}).get("sheet") or {}, "record": record, "vat": vat}
     all_time, _, _ = _money(mine, None, None)
     out["all_time"] = {"revenue": all_time["revenue"], "expenses": all_time["expenses"]}
+    out["wih"] = _r(max(out["contract"] - all_time["revenue"], 0.0)) if out["contract"] else None
     totals, months, rows = _money(mine, date_from, date_to)
     out.update(totals)
     _with_margin(out)
@@ -334,6 +348,11 @@ def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
             p["pipeline"] += amt
         p["docs"] += 1
     by_name = {j["name"]: j for j in job_dir.values()}
+    all_linked = jobs.link(docs, job_dir)
+    turned_over: dict[str, float] = defaultdict(float)  # every year's revenue per job, for work in hand
+    for d in docs:
+        if d.get("treatment") == "revenue" and not d.get("duplicate_of"):
+            turned_over[all_linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT] += (d.get("net_amount") or 0) * (d.get("sign") or 0)
     project_rows = []
     for p in projects.values():
         for k in ("revenue", "expenses", "materials", "labour", "other_costs", "pipeline"):
@@ -342,6 +361,8 @@ def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         p["margin"] = _r(p["profit"] / p["revenue"] * 100) if p["revenue"] else None
         j = by_name.get(p["name"]) or {}
         p["client"], p["contract"], p["quoted_margin"] = j.get("client"), j.get("contract"), j.get("quoted_margin")
+        p["variations"] = (j.get("sheet") or {}).get("variations")
+        p["wih"] = _r(max(p["contract"] - turned_over.get(p["name"], 0.0), 0.0)) if p["contract"] else None
         project_rows.append(p)
     project_rows.sort(key=lambda p: -(p["revenue"] + p["expenses"]))
 

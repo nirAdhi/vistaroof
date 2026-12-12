@@ -151,7 +151,13 @@ materials, labour, gross profit and margin for the period. A client's page (`/ap
 variations, total, revenue, costs, gross profit, margin against the quoted one, carry over — the turnover
 by month per project (by year when the period spans more than 14 months), the Retention sheet's valued /
 paid / due / retention figures, and every invoice and cost linked with the client so far. A project opens
-its own page (the Jobs tab lists them all). Costs with no job number sit under "(no client)".
+its own page (the Jobs tab lists them all). Costs with no job number sit under "(no client)". A project
+is listed for a period when it has documents in it or sits on that year's sheet, so a 2025-only project
+does not show for 2026. **Work in hand** = the project's final contract less everything turned over so
+far (every year's figures), per project, per client and for the company; the Clients page opens with
+the company's standing — contracts, turnover in the period (and how much of it the sheet projects for
+months to come), work in hand, costs, gross profit — and ends with the actual / projected turnover by
+month per client, like the bottom line of the sheet.
 
 **Simple by default: a project tracker, nothing else.** The dashboard is the Clients and Jobs tabs and
 their pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT

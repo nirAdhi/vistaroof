@@ -67,7 +67,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     s = admin.get("/api/summary?from=2026-01-01&to=2026-12-31").json()
     jobs_ = {p["name"]: p for p in s["projects"]}
     cw = jobs_["Cherrywood T3 (job 274)"]
-    assert cw["client"] == "Glenveagh" and cw["contract"] == 184000 and cw["quoted_margin"] == 28
+    assert cw["client"] == "Glenveagh" and cw["contract"] == 184000 and cw["quoted_margin"] == 28 and cw["variations"] == 13000 and cw["wih"] == 104000
     assert cw["revenue"] == 80000 and cw["materials"] == 1000 and cw["labour"] == 20000 and cw["other_costs"] == 0 and cw["expenses"] == 21000
     assert cw["profit"] == 59000 and cw["margin"] == 73.75
     de = jobs_["Dutch Embassy (job 266)"]
@@ -76,7 +76,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert "Oak Drive" not in jobs_
     # the job's own page: the workbook's figures, the split, the months and every document behind the costs
     jp = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31"}).json()
-    assert jp["client"] == "Glenveagh" and jp["contract"] == 184000 and jp["quoted_margin"] == 28 and jp["vat"] == "excl"
+    assert jp["client"] == "Glenveagh" and jp["contract"] == 184000 and jp["quoted_margin"] == 28 and jp["vat"] == "excl" and jp["wih"] == 104000
     assert (jp["revenue"], jp["materials"], jp["labour"], jp["profit"], jp["margin"]) == (80000, 1000, 20000, 59000, 73.75)
     assert jp["record"]["valuations_to_date"] == 80000 and jp["record"]["paid_to_date"] == 80000 and jp["record"]["retention_due"] == 0 and jp["record"]["sheet"] == "Retention"
     assert [(m["month"], m["revenue"], m["costs"]) for m in jp["months"]] == [("2026-01", 50000, 0), ("2026-02", 30000, 0), ("2026-03", 0, 21000)]
@@ -98,6 +98,10 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert (pj["job_no"], pj["contract_value"], pj["variations"], pj["contract"], pj["quoted_margin"], pj["carry_over"]) == ("C274", 171000, 13000, 184000, 28, 104000)
     assert [(m["month"], m["revenue"]) for m in pj["months"]] == [("2026-01", 50000), ("2026-02", 30000), ("2026-03", 0)]
     assert pj["retention"]["valuations_to_date"] == 80000 and pj["retention"]["sheet"] == "Retention" and "documents" not in pj
+    assert pj["wih"] == 104000 and pj["turnover_to_date"] == 80000 and g["wih"] == 104000 and g["variations"] == 13000  # contract 184,000 less 80,000 turned over
+    assert [(m["month"], m["revenue"]) for m in g["months"]] == [("2026-01", 50000), ("2026-02", 30000), ("2026-03", 0)]
+    assert admin.get("/api/clients?from=2025-01-01&to=2025-12-31").json() == []  # 2026 projects do not show for 2025
+    assert {c["name"] for c in admin.get("/api/clients").json()} == {"Glenveagh", "Clonlough", "(no client)"}  # all time
     assert cl["Clonlough"]["jobs"][0]["materials"] == 4000 and cl["(no client)"]["jobs"][0]["name"] == "(no project stated)"
     assert list(cl)[-1] == "(no client)"
     page = admin.get("/api/clients", params={"name": "Glenveagh", "from": "2026-01-01", "to": "2026-12-31"}).json()
