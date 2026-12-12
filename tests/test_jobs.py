@@ -90,6 +90,20 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert sv["expenses"] == 25500 + 230 + 115 + 920 and sv["expenses_net"] == 25500 and sv["vat"] == "incl"
     assert admin.get("/api/summary?vat=gross").status_code == 422
     assert {c["name"]: c["expenses"] for c in admin.get("/api/companies?vat=incl").json() if c["name"] == "HSS Hire"} == {"HSS Hire": 615}
+    # the client tree: every client, their projects with the sheet's figures and the month-by-month turnover, the documents
+    cl = {c["name"]: c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json()}
+    g = cl["Glenveagh"]
+    assert [pj["name"] for pj in g["jobs"]] == ["Cherrywood T3 (job 274)"] and g["contract"] == 184000 and g["revenue"] == 80000 and g["expenses"] == 21000
+    pj = g["jobs"][0]
+    assert (pj["job_no"], pj["contract_value"], pj["variations"], pj["contract"], pj["quoted_margin"], pj["carry_over"]) == ("C274", 171000, 13000, 184000, 28, 104000)
+    assert [(m["month"], m["revenue"]) for m in pj["months"]] == [("2026-01", 50000), ("2026-02", 30000), ("2026-03", 0)]
+    assert pj["retention"]["valuations_to_date"] == 80000 and pj["retention"]["sheet"] == "Retention" and "documents" not in pj
+    assert cl["Clonlough"]["jobs"][0]["materials"] == 4000 and cl["(no client)"]["jobs"][0]["name"] == "(no project stated)"
+    assert list(cl)[-1] == "(no client)"
+    page = admin.get("/api/clients", params={"name": "Glenveagh", "from": "2026-01-01", "to": "2026-12-31"}).json()
+    assert page["vat"] == "excl" and {d["name"] for d in page["jobs"][0]["documents"]} >= {"C274 Fixfast inv 4471.pdf", "labour.pdf"} and page["other_documents"] == []
+    assert admin.get("/api/clients", params={"name": "Nobody"}).status_code == 404
+    assert admin.get("/api/clients?from=2026-01-01&to=2026-12-31&vat=incl").json()[0]["materials"] in (1230, 4920)
     # a hand correction of the project is kept through the next refresh
     fid = docs["C274 Fixfast inv 4471.pdf"]["id"]
     assert admin.patch(f"/api/documents/{fid}", json={"project": "Cherrywood T3 (job 274) - snagging"}).status_code == 200
@@ -161,5 +175,5 @@ def test_the_dashboard_is_the_project_tracker_unless_the_admin_wants_everything(
     assert admin.put("/api/admin/settings", json={"full_dashboard": False}).status_code == 200
     assert admin.get("/api/config").json()["full_dashboard"] is False
     page = admin.get("/").text
-    assert 'data-view="projects" class="active">Jobs<' in page and 'data-view="money-out" data-full' in page and 'data-view="ask" data-full' in page
+    assert 'data-view="clients" class="active">Clients<' in page and 'data-view="projects">Jobs<' in page and 'data-view="money-out" data-full' in page and 'data-view="ask" data-full' in page
     assert 'data-view="documents" data-full' in page and 'data-view="sync" data-full' in page and 'id="uploadBtn" data-full' in page

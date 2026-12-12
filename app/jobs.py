@@ -29,6 +29,9 @@ SHEET_MODELS = (jobtable.MODEL, jobsheet.MODEL)
 JOB_REF = re.compile(r"(?<![A-Za-z0-9])(?:C\s?|job\s*(?:n[or]\.?|number|#)?\s*:?\s*[A-Z]?)(\d{3})(?:[.\-]([A-Za-z0-9]{1,3})(?![A-Za-z0-9]))?(?![0-9])", re.I)
 NO_PROJECT = "(no project stated)"
 LABOUR = {"subcontractor", "labour_wages"}
+SHEET_FIGURES = ("contract_value", "variations", "contract_total", "budget_margin", "turnover", "gross_profit", "carry_over", "wih")
+RETENTION_FIGURES = ("contract_value", "valuations_to_date", "paid_to_date", "current_due", "overdue", "retention_due")
+NO_CLIENT = "(no client)"
 MATERIALS = {"materials_roofing", "materials_general"}
 
 
@@ -72,8 +75,15 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             continue
         raw = d.get("raw") if isinstance(d.get("raw"), dict) else {}
         year = raw.get("year") or 0
-        j = jobs.setdefault(key, {"key": key, "name": d["project"], "client": None, "contract": None, "quoted_margin": None,
-                                  "_named": False, "_contract_year": -1, "_margin_year": -1})
+        j = jobs.setdefault(key, {"key": key, "job_no": None, "name": d["project"], "client": None, "contract": None, "quoted_margin": None,
+                                  "sheet": {}, "retention": {}, "_named": False, "_contract_year": -1, "_margin_year": -1, "_sheet_year": -1})
+        if raw.get("job_no") and (j["job_no"] is None or year):  # the year sheet's spelling ("C274") over Retention's ("274")
+            j["job_no"] = str(raw["job_no"])
+        if year and year >= j["_sheet_year"]:  # the latest year sheet's row: contract, variations, total, gross profit, carry over
+            j["sheet"] = {"year": year, "sheet": raw.get("sheet"), **{k: raw.get(k) for k in SHEET_FIGURES if raw.get(k) is not None}}
+            j["_sheet_year"] = year
+        elif not year and d.get("doc_type") == "other" and raw:  # the Retention sheet's row
+            j["retention"] = {"sheet": raw.get("sheet"), "note": raw.get("note"), **{k: raw.get(k) for k in RETENTION_FIGURES if raw.get(k) is not None}}
         if not j["_named"] and d.get("doc_type") == "other" and not year:  # the Retention sheet (or a job sheet) names the job
             j["name"], j["_named"] = d["project"], True
         if d.get("counterparty_role") == "customer" and d.get("counterparty") and (not j["client"] or not year):
@@ -84,7 +94,7 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         if raw.get("budget_margin") is not None and year >= j["_margin_year"]:
             j["quoted_margin"], j["_margin_year"] = raw["budget_margin"], year
     for j in jobs.values():
-        for k in ("_named", "_contract_year", "_margin_year"):
+        for k in ("_named", "_contract_year", "_margin_year", "_sheet_year"):
             j.pop(k)
     return jobs
 

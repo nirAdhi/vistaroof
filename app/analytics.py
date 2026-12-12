@@ -102,6 +102,109 @@ def companies(docs: list[dict[str, Any]], vat: str = "excl") -> list[dict[str, A
     return out
 
 
+MONEY_TREATMENTS = ("revenue", "expense", "pipeline", "commitment")
+
+
+def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | None) -> tuple[dict[str, float], list[dict[str, Any]], list[dict[str, Any]]]:
+    """(totals, months, document rows) for the money documents of one job within the period: revenue, costs split
+    materials / labour / other, quotes; revenue and costs by month; one row per document, newest first."""
+    rows, months = [], {}
+    totals = {"revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0}
+    for d in mine:
+        if d.get("treatment") not in MONEY_TREATMENTS:
+            continue
+        ed = _eff_date(d)
+        if (date_from and (ed or "") < date_from) or (date_to and ed and ed > date_to):
+            continue
+        amt = (d.get("net_amount") or 0) * (d.get("sign") or 0)
+        if d["treatment"] == "revenue":
+            totals["revenue"] += amt; group = "revenue"
+        elif d["treatment"] == "expense":
+            totals["expenses"] += amt; group = jobs.cost_group(d.get("category")); totals[group] += amt
+        else:
+            totals["pipeline"] += amt; group = "quotes"
+        if ed and group in ("revenue", "materials", "labour", "other_costs"):
+            m = months.setdefault(ed[:7], {"month": ed[:7], "revenue": 0.0, "costs": 0.0})
+            m["revenue" if group == "revenue" else "costs"] += amt
+        rows.append({"id": d["id"], "name": d["name"], "date": ed, "undated": not d.get("issue_date"), "doc_type": d.get("doc_type"), "treatment": d["treatment"],
+                     "group": group, "counterparty": d.get("counterparty"), "document_number": d.get("document_number"), "category": d.get("category"),
+                     "net_amount": d.get("net_amount"), "total": d.get("total"), "payment_status": d.get("payment_status"), "web_link": d.get("web_link"),
+                     "flags": d.get("flags") or [], "confidence": d.get("confidence")})
+    rows.sort(key=lambda r: (r["date"] or "", r["id"]), reverse=True)
+    totals = {k: _r(v) for k, v in totals.items()}
+    month_rows = [{**m, "revenue": _r(m["revenue"]), "costs": _r(m["costs"])} for m in sorted(months.values(), key=lambda m: m["month"])]
+    return totals, month_rows, rows
+
+
+def _with_margin(p: dict[str, Any]) -> dict[str, Any]:
+    p["profit"] = _r(p["revenue"] - p["expenses"])
+    p["margin"] = _r(p["profit"] / p["revenue"] * 100) if p["revenue"] else None
+    return p
+
+
+def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
+    """(job directory, {job name: its documents}) with every cost put on its job and duplicates dropped."""
+    job_dir = jobs.directory(docs)
+    linked = jobs.link(docs, job_dir)
+    per_job: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for d in docs:
+        if not d.get("duplicate_of"):
+            per_job[linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT].append(d)
+    return job_dir, per_job
+
+
+def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, vat: str = "excl", documents: bool = False) -> list[dict[str, Any]]:
+    """The tree Cormac reads the workbook by: every client, under it their projects (contract, variations, total,
+    quoted margin and the latest year sheet's figures; revenue, costs and margin for the period; turnover by month),
+    and with ``documents`` every document behind each project. Costs with no job go under "(no project stated)"
+    for "(no client)"."""
+    docs = with_vat(docs, vat)
+    job_dir, per_job = _docs_by_job(docs)
+    by_name = {j["name"]: j for j in job_dir.values()}
+    out: dict[str, dict[str, Any]] = {}
+    for name in set(per_job) | set(by_name):
+        j = by_name.get(name) or {}
+        client = j.get("client") or jobs.NO_CLIENT
+        totals, months, rows = _money(per_job.get(name, []), date_from, date_to)
+        if not j and not rows:
+            continue  # nothing in the period and the workbook does not know the job
+        sheet = j.get("sheet") or {}
+        job_row = _with_margin({"name": name, "job_no": j.get("job_no"), "client": client, "contract": j.get("contract"), "quoted_margin": j.get("quoted_margin"),
+                                "contract_value": sheet.get("contract_value") or (j.get("retention") or {}).get("contract_value"),
+                                "variations": sheet.get("variations"), "contract_total": sheet.get("contract_total"), "sheet_gross_profit": sheet.get("gross_profit"),
+                                "carry_over": sheet.get("carry_over"), "sheet_year": sheet.get("year"), "retention": j.get("retention") or {},
+                                **totals, "months": months, "docs": len(rows)})
+        if documents:
+            job_row["documents"] = rows
+        c = out.setdefault(client, {"name": client, "jobs": [], "contract": 0.0, "revenue": 0.0, "expenses": 0.0, "materials": 0.0,
+                                    "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0, "docs": 0})
+        c["jobs"].append(job_row)
+        c["contract"] += job_row["contract"] or 0
+        for k in ("revenue", "expenses", "materials", "labour", "other_costs", "pipeline", "docs"):
+            c[k] += job_row[k]
+    rows = []
+    for c in out.values():
+        c["jobs"].sort(key=lambda p: (p["job_no"] or "", p["name"]), reverse=True)
+        for k in ("contract", "revenue", "expenses", "materials", "labour", "other_costs", "pipeline"):
+            c[k] = _r(c[k])
+        rows.append(_with_margin(c))
+    rows.sort(key=lambda c: (c["name"] == jobs.NO_CLIENT, -(c["revenue"] + c["expenses"]), c["name"]))
+    return rows
+
+
+def client_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, date_to: str | None, vat: str = "excl") -> dict[str, Any] | None:
+    """One client's page: the tree above for that client, plus the documents that name the client but sit on none of
+    its projects (an invoice to the client with no job number, say)."""
+    c = next((x for x in clients(docs, date_from, date_to, vat, documents=True) if x["name"] == name), None)
+    if c is None:
+        return None
+    on_jobs = {d["id"] for p in c["jobs"] for d in p["documents"]}
+    others = [d for d in with_vat(docs, vat) if (d.get("counterparty") or "") == name and d["id"] not in on_jobs and not d.get("duplicate_of")]
+    _, _, c["other_documents"] = _money(others, date_from, date_to)
+    c["vat"] = vat
+    return c
+
+
 def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, date_to: str | None, vat: str = "excl") -> dict[str, Any] | None:
     """One job's page: what the turnover workbook says about it (client, contract, quoted margin, valued / paid / due /
     retention from the Retention sheet) and, for the period, its revenue, its costs split materials / labour / other,
@@ -119,46 +222,14 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
         if d.get("model") in jobs.SHEET_MODELS and d.get("doc_type") == "other" and (record is None or not raw.get("year")):
             record = {"id": d["id"], "sheet": raw.get("sheet"), "note": raw.get("note"),
                       **{k: raw.get(k) for k in ("valuations_to_date", "paid_to_date", "current_due", "overdue", "retention_due", "contract_value", "contract_total")}}
-    money_docs = [d for d in mine if d.get("treatment") in ("revenue", "expense", "pipeline", "commitment")]
     out: dict[str, Any] = {"name": name, "client": (j or {}).get("client"), "contract": (j or {}).get("contract"), "quoted_margin": (j or {}).get("quoted_margin"),
-                           "record": record, "all_time": {"revenue": 0.0, "expenses": 0.0}, "vat": vat}
-    for d in money_docs:
-        amt = (d.get("net_amount") or 0) * (d.get("sign") or 0)
-        if d["treatment"] == "revenue":
-            out["all_time"]["revenue"] += amt
-        elif d["treatment"] == "expense":
-            out["all_time"]["expenses"] += amt
-    rows, months = [], {}
-    totals = {"revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0}
-    for d in money_docs:
-        ed = _eff_date(d)
-        if (date_from and (ed or "") < date_from) or (date_to and ed and ed > date_to):
-            continue
-        amt = (d.get("net_amount") or 0) * (d.get("sign") or 0)
-        group = None
-        if d["treatment"] == "revenue":
-            totals["revenue"] += amt; group = "revenue"
-        elif d["treatment"] == "expense":
-            totals["expenses"] += amt; group = jobs.cost_group(d.get("category")); totals[group] += amt
-        else:
-            totals["pipeline"] += amt; group = "quotes"
-        if ed and group in ("revenue", "materials", "labour", "other_costs"):
-            m = months.setdefault(ed[:7], {"month": ed[:7], "revenue": 0.0, "costs": 0.0})
-            m["revenue" if group == "revenue" else "costs"] += amt
-        rows.append({"id": d["id"], "name": d["name"], "date": ed, "undated": not d.get("issue_date"), "doc_type": d.get("doc_type"), "treatment": d["treatment"],
-                     "group": group, "counterparty": d.get("counterparty"), "document_number": d.get("document_number"), "category": d.get("category"),
-                     "net_amount": d.get("net_amount"), "total": d.get("total"), "payment_status": d.get("payment_status"), "web_link": d.get("web_link"),
-                     "flags": d.get("flags") or [], "confidence": d.get("confidence")})
-    rows.sort(key=lambda r: (r["date"] or "", r["id"]), reverse=True)
-    for k in totals:
-        totals[k] = _r(totals[k])
-    out["all_time"] = {k: _r(v) for k, v in out["all_time"].items()}
+                           "sheet": (j or {}).get("sheet") or {}, "record": record, "vat": vat}
+    all_time, _, _ = _money(mine, None, None)
+    out["all_time"] = {"revenue": all_time["revenue"], "expenses": all_time["expenses"]}
+    totals, months, rows = _money(mine, date_from, date_to)
     out.update(totals)
-    out["profit"] = _r(totals["revenue"] - totals["expenses"])
-    out["margin"] = _r(out["profit"] / totals["revenue"] * 100) if totals["revenue"] else None
-    out["months"] = [{**m, "revenue": _r(m["revenue"]), "costs": _r(m["costs"])} for m in sorted(months.values(), key=lambda m: m["month"])]
-    out["documents"] = rows
-    out["docs"] = len(rows)
+    _with_margin(out)
+    out["months"], out["documents"], out["docs"] = months, rows, len(rows)
     return out
 
 

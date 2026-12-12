@@ -29,7 +29,7 @@
   const vatWord = (upper) => { const w = state.vat === "incl" ? "incl. VAT" : "net of VAT"; return upper ? w[0].toUpperCase() + w.slice(1) : w; };
   const vatQuery = (p) => { if (state.vat === "incl") p.set("vat", "incl"); return p; };
   const full = () => !!(state.config && state.config.full_dashboard);  // Admin → Dashboard → "Show the full dashboard"
-  const SIMPLE_VIEWS = ["projects", "job"];  // the project tracker: the job list and a job's page, nothing else
+  const SIMPLE_VIEWS = ["clients", "client", "projects", "job"];  // the project tracker: clients → projects → documents, nothing else
   function applyMode() { document.body.classList.toggle("simple", !full()); }
   function applyVatLabels() {
     $("#vatBtn").textContent = state.vat === "incl" ? "With VAT" : "Before VAT";
@@ -713,6 +713,116 @@
     $$("#projects [data-project]").forEach((tr) => tr.addEventListener("click", () => openJob(tr.dataset.project)));
   }
 
+  // ------------------------------------------------------------ clients → projects → documents (the project tracker)
+  const pct = (v) => v == null ? "—" : `${(+v).toFixed(1)}%`;
+  const marginVsQuoted = (r) => {
+    if (r.margin == null) return "—";
+    const real = `<b class="${r.margin < 0 ? "neg" : ""}">${r.margin.toFixed(1)}%</b>`;
+    if (r.quoted_margin == null) return real;
+    const gap = r.margin - r.quoted_margin;
+    return `${real} <span class="small ${gap < 0 ? "neg" : "muted"}" title="quoted ${r.quoted_margin}%">${gap >= 0 ? "+" : ""}${gap.toFixed(1)} vs quoted</span>`;
+  };
+  function renderClients() {
+    const rows = state.clients || [];
+    $("#clients").innerHTML = `<div class="table-scroll">${tableHtml([
+      { key: "name", label: "Client" },
+      { key: "jobs", label: "Projects", num: true, render: (c) => String(c.jobs.length) },
+      { key: "contract", label: "Contracts", num: true, render: (c) => c.contract ? money(c.contract) : "—" },
+      { key: "revenue", label: "Revenue", num: true, render: (c) => money(c.revenue) },
+      { key: "materials", label: "Materials", num: true, render: (c) => c.materials ? money(c.materials) : "—" },
+      { key: "labour", label: "Labour", num: true, render: (c) => c.labour ? money(c.labour) : "—" },
+      { key: "other_costs", label: "Other costs", num: true, render: (c) => c.other_costs ? money(c.other_costs) : "—" },
+      { key: "profit", label: "Gross profit", num: true, render: (c) => `<b class="${c.profit < 0 ? "neg" : ""}">${money(c.profit)}</b>` },
+      { key: "margin", label: "Margin", num: true, render: (c) => pct(c.margin) },
+      { key: "docs", label: "Docs", num: true },
+    ], rows, { rowAttr: (c) => `class="row-link" data-client="${esc(c.name)}"`, empty: state.config && state.config.sources && state.config.sources.length ? "No clients in this period — try All time, or run Sync now" : "No sources connected yet — Admin → Sources" })}</div>
+    <p class="muted small" style="margin:10px 0 0">The client is the Client column of the turnover workbook; each project under it is a row of that workbook. “(no client)” holds the costs no job number was found for. All figures ${vatWord()}.</p>`;
+    $$("#clients [data-client]").forEach((tr) => tr.addEventListener("click", () => openClient(tr.dataset.client)));
+  }
+
+  /** The month (or year) columns a client's projects have figures in, like the sheet's Jan … Dec. */
+  function periodColumns(projects) {
+    const months = new Set();
+    projects.forEach((p) => (p.months || []).forEach((m) => months.add(m.month)));
+    let cols = [...months].sort();
+    if (cols.length > 14) cols = [...new Set(cols.map((m) => m.slice(0, 4)))];  // many months: one column per year
+    return cols;
+  }
+  async function openClient(name) {
+    state.client = name;
+    const p = vatQuery(new URLSearchParams({ name }));
+    if (state.range.from) p.set("from", state.range.from);
+    if (state.range.to) p.set("to", state.range.to);
+    let c;
+    try { c = await api(`/api/clients?${p}`); } catch (err) { toast(err.message, 6000); return; }
+    const cols = periodColumns(c.jobs);
+    const byCol = (pj, col) => (pj.months || []).filter((m) => m.month.startsWith(col)).reduce((a, m) => a + m.revenue, 0);
+    const colTotal = (col) => c.jobs.reduce((a, pj) => a + byCol(pj, col), 0);
+    const projectCols = [
+      { key: "job_no", label: "Job", render: (pj) => esc(pj.job_no || "") },
+      { key: "name", label: "Description", render: (pj) => `<a href="#" data-job="${esc(pj.name)}">${esc(pj.name)}</a>` },
+      { key: "quoted_margin", label: "Budget margin", num: true, render: (pj) => pj.quoted_margin == null ? "—" : `${pj.quoted_margin}%` },
+      { key: "contract_value", label: "Contract", num: true, render: (pj) => pj.contract_value != null ? money(pj.contract_value) : "—" },
+      { key: "variations", label: "Variations", num: true, render: (pj) => pj.variations ? money(pj.variations) : "—" },
+      { key: "contract", label: "Total", num: true, render: (pj) => pj.contract != null ? money(pj.contract) : "—" },
+      { key: "revenue", label: "Revenue", num: true, render: (pj) => money(pj.revenue) },
+      { key: "expenses", label: "Costs", num: true, render: (pj) => pj.expenses ? money(pj.expenses) : "—" },
+      { key: "profit", label: "Gross profit", num: true, render: (pj) => `<b class="${pj.profit < 0 ? "neg" : ""}">${money(pj.profit)}</b>` },
+      { key: "margin", label: "Margin", num: true, render: marginVsQuoted },
+      { key: "carry_over", label: "Carry over", num: true, render: (pj) => pj.carry_over ? money(pj.carry_over) : "—" },
+      { key: "docs", label: "Docs", num: true },
+    ];
+    const monthCols = [{ key: "name", label: "Project", render: (pj) => esc(pj.name) },
+      ...cols.map((col) => ({ key: col, label: col.length === 7 ? monthLabel(col) : col, num: true, render: (pj) => { const v = pj._total ? colTotal(col) : byCol(pj, col); return v ? money(v, false) : ""; } })),
+      { key: "revenue", label: "Total", num: true, render: (pj) => `<b>${money(pj.revenue, false)}</b>` }];
+    const monthRows = [...c.jobs, { name: "Actual turnover by month", months: [], revenue: c.revenue, _total: true }];
+    const docCols = [
+      { key: "date", label: "Date", render: (d) => d.date ? (d.undated ? `<span class="muted" title="No date on the document; placed by the file's date">~${fmtDate(d.date)}</span>` : fmtDate(d.date)) : "—" },
+      { key: "job", label: "Project", render: (d) => d.job ? `<a href="#" data-job="${esc(d.job)}">${esc(d.job)}</a>` : "" },
+      { key: "group", label: "Counted as", render: (d) => `<span class="chip ${d.group === "revenue" ? "in" : d.group === "quotes" ? "pipe" : "out"}">${GROUPS[d.group] || label(d.group)}</span>` },
+      { key: "counterparty", label: "Who", render: (d) => d.counterparty ? companyLink(d.counterparty) : "" },
+      { key: "name", label: "Document", render: (d) => `${docLink(d)}${d.document_number ? `<div class="muted small">${esc(d.document_number)}</div>` : ""}` },
+      { key: "net_amount", label: "Net", num: true, render: (d) => d.net_amount != null ? money(d.net_amount) : "" },
+      { key: "total", label: "Total", num: true, render: (d) => d.total != null ? money(d.total) : "" },
+      { key: "id", label: "", render: (d) => previewBtn(d) },
+    ];
+    const docs = c.jobs.flatMap((pj) => (pj.documents || []).map((d) => ({ ...d, job: pj.name }))).concat((c.other_documents || []).map((d) => ({ ...d, job: "" })));
+    docs.sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.id - a.id);
+    const retention = c.jobs.filter((pj) => pj.retention && Object.keys(pj.retention).length > 2);
+    const retentionCols = [
+      { key: "name", label: "Project", render: (pj) => esc(pj.name) },
+      { key: "contract_value", label: "Contract value", num: true, render: (pj) => money(pj.retention.contract_value) },
+      { key: "valuations_to_date", label: "Valued to date", num: true, render: (pj) => money(pj.retention.valuations_to_date) },
+      { key: "paid_to_date", label: "Paid to date", num: true, render: (pj) => money(pj.retention.paid_to_date) },
+      { key: "current_due", label: "Current due", num: true, render: (pj) => money(pj.retention.current_due) },
+      { key: "retention_due", label: "Retention due", num: true, render: (pj) => money(pj.retention.retention_due) },
+      { key: "note", label: "Note", render: (pj) => esc(pj.retention.note || "") },
+    ];
+    $("#client").innerHTML = `
+      <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="clientBack">← All clients</button><h2 style="margin-top:4px">${esc(c.name)}</h2>
+        <div class="sub">${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"} · ${docs.length} documents in the period · all figures ${vatWord()}</div></div></div></div>
+      <div class="grid tiles">
+        ${tile({ label: "Contracts (final)", value: c.contract || "—" })}
+        ${tile({ label: "Revenue", value: c.revenue })}
+        ${tile({ label: "Costs", value: c.expenses, sub: `materials ${money(c.materials, false)} · labour ${money(c.labour, false)} · other ${money(c.other_costs, false)}` })}
+        ${tile({ label: "Gross profit", value: c.profit, cls: "hero" })}
+        ${tile({ label: "Margin", value: pct(c.margin) })}
+      </div>
+      <div class="card" style="margin-bottom:14px"><div class="card-head"><div><h2>Projects</h2><div class="sub">One row per project of the turnover workbook. Click a project for its own page.</div></div></div>
+        <div class="table-scroll">${tableHtml(projectCols, c.jobs, { rowAttr: (pj) => `class="row-link" data-job="${esc(pj.name)}"`, empty: "No projects" })}</div></div>
+      ${cols.length ? `<div class="card" style="margin-bottom:14px"><div class="card-head"><div><h2>Turnover by ${cols[0].length === 7 ? "month" : "year"}</h2><div class="sub">Revenue per project as on the “Turnover and WIH” sheet, for the period</div></div></div>
+        <div class="table-scroll">${tableHtml(monthCols, monthRows, { rowAttr: (pj) => pj._total ? `class="total-row"` : "" })}</div></div>` : ""}
+      ${retention.length ? `<div class="card" style="margin-bottom:14px"><div class="card-head"><div><h2>Valued, paid and retention</h2><div class="sub">From the Retention sheet</div></div></div>
+        <div class="table-scroll">${tableHtml(retentionCols, retention)}</div></div>` : ""}
+      <div class="card"><div class="card-head"><div><h2>Documents</h2><div class="sub">Every invoice and cost linked with this client so far, newest first. Click one for its figures, or the eye for the file.</div></div></div>
+        <div class="table-scroll">${tableHtml(docCols, docs, { rowAttr: (d) => `class="row-link" data-id="${d.id}"`, empty: "No documents on this client's projects in the period" })}</div></div>`;
+    $("#clientBack").addEventListener("click", () => showView("clients"));
+    $$("#client [data-job]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJob(el.dataset.job); }));
+    $$("#client tr[data-id]").forEach((tr) => tr.addEventListener("click", () => openDoc(+tr.dataset.id)));
+    bindDocLinks($("#client")); bindPreviews($("#client"), docs); bindCompanies($("#client"));
+    showView("client");
+  }
+
   // ------------------------------------------------------------ one job's page (the project tracker)
   const GROUPS = { revenue: "Revenue", materials: "Materials", labour: "Labour", other_costs: "Other costs", quotes: "Quotes" };
   async function openJob(name) {
@@ -747,7 +857,7 @@
     const groupSummary = ["materials", "labour", "other_costs"].map((g) => `<button class="chip-btn ${state.jobGroup === g ? "active" : ""}" data-group="${g}">${GROUPS[g]} ${money(j[g], false)}</button>`).join("");
     const shown = state.jobGroup ? j.documents.filter((d) => d.group === state.jobGroup) : j.documents;
     $("#job").innerHTML = `
-      <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="jobBack">← All jobs</button><h2 style="margin-top:4px">${esc(j.name)}</h2>
+      <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="jobBack">← ${state.client && j.client === state.client ? esc(state.client) : "All jobs"}</button><h2 style="margin-top:4px">${esc(j.name)}</h2>
         <div class="sub">${j.client ? `Client ${esc(j.client)} · ` : ""}${j.docs} documents in the period · all figures ${vatWord()}${j.all_time.revenue !== j.revenue || j.all_time.expenses !== j.expenses ? ` · all time: revenue ${money(j.all_time.revenue, false)}, costs ${money(j.all_time.expenses, false)}` : ""}</div></div></div></div>
       <div class="grid tiles">
         ${tile({ label: "Contract (final)", value: j.contract ?? "—" })}
@@ -764,7 +874,7 @@
       </div>
       <div class="card" style="margin-top:14px"><div class="card-head"><div><h2>Where the money went</h2><div class="sub">Every document on this job in the period. Click one for its figures, or the eye for the file.</div></div><div class="chips">${groupSummary}${state.jobGroup ? `<button class="chip-btn" data-group="">Show all</button>` : ""}</div></div>
         <div class="table-scroll">${tableHtml(docCols, shown, { rowAttr: (d) => `class="row-link" data-id="${d.id}"`, empty: "No documents on this job in the period" })}</div></div>`;
-    $("#jobBack").addEventListener("click", () => showView("projects"));
+    $("#jobBack").addEventListener("click", () => (state.client && j.client === state.client ? showView("client") : showView("projects")));
     $$("#job [data-group]").forEach((b) => b.addEventListener("click", () => { state.jobGroup = b.dataset.group || null; openJob(name); }));
     $$("#job tr[data-id]").forEach((tr) => tr.addEventListener("click", () => openDoc(+tr.dataset.id)));
     bindDocLinks($("#job")); bindPreviews($("#job"), j.documents); bindCompanies($("#job"));
@@ -1153,14 +1263,15 @@
   $$(".suggestions button").forEach((b) => b.addEventListener("click", () => { $("#askInput").value = b.textContent; askQuestion(); }));
 
   // ------------------------------------------------------------ navigation, period, theme
-  const VIEWS = ["projects", "overview", "money-in", "money-out", "job", "companies", "documents", "ask", "sync"];
+  const VIEWS = ["clients", "client", "projects", "overview", "money-in", "money-out", "job", "companies", "documents", "ask", "sync"];
   function showView(name) {
-    if (!VIEWS.includes(name)) name = "projects";
+    if (!VIEWS.includes(name)) name = "clients";
     if (name === "job" && !state.job) name = "projects";
-    if (!full() && !SIMPLE_VIEWS.includes(name)) name = "projects";
+    if (name === "client" && !state.client) name = "clients";
+    if (!full() && !SIMPLE_VIEWS.includes(name)) name = "clients";
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
-    $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === (name === "job" ? "projects" : name)));
-    const hash = name === "job" ? `#job=${encodeURIComponent(state.job)}` : `#${name}`;
+    $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === (name === "job" ? "projects" : name === "client" ? "clients" : name)));
+    const hash = name === "job" ? `#job=${encodeURIComponent(state.job)}` : name === "client" ? `#client=${encodeURIComponent(state.client)}` : `#${name}`;
     if (location.hash !== hash) history.replaceState(null, "", hash);
     if (name === "documents") loadDocs();
     if (name === "companies") loadCompanies();
@@ -1168,8 +1279,13 @@
     window.scrollTo({ top: 0 });
   }
   $$("#tabs button").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
-  const hashView = () => { const h = location.hash.slice(1); if (h.startsWith("job=")) { openJob(decodeURIComponent(h.slice(4))); return "job"; } return h; };
-  window.addEventListener("hashchange", () => { const v = hashView(); if (v !== "job") showView(v); });
+  const hashView = () => {
+    const h = location.hash.slice(1);
+    if (h.startsWith("job=")) { openJob(decodeURIComponent(h.slice(4))); return "job"; }
+    if (h.startsWith("client=")) { openClient(decodeURIComponent(h.slice(7))); return "client"; }
+    return h;
+  };
+  window.addEventListener("hashchange", () => { const v = hashView(); if (v !== "job" && v !== "client") showView(v); });
 
   function applyPreset(p) {
     const now = new Date(); let from = null, to = null;
@@ -1220,10 +1336,13 @@
     if (state.range.from) p.set("from", state.range.from);
     if (state.range.to) p.set("to", state.range.to);
     state.summary = await api(`/api/summary?${p}`);
+    state.clients = await api(`/api/clients?${p}`);
     renderAll();
+    renderClients();
     renderSetup();
     if ($("#view-documents").classList.contains("active")) loadDocs();
     if ($("#view-job").classList.contains("active") && state.job) openJob(state.job);
+    if ($("#view-client").classList.contains("active") && state.client) openClient(state.client);
   }
 
   async function init() {
@@ -1254,7 +1373,7 @@
     renderSetup();
     const total = Object.values(state.config.counts || {}).reduce((a, b) => a + b, 0);
     const wanted = linked ? "documents" : hashView();
-    if (wanted === "job") { /* opened by hashView */ }
+    if (wanted === "job" || wanted === "client") { /* opened by hashView */ }
     else if (wanted && VIEWS.includes(wanted)) showView(wanted);
     else if (!total && full()) showView("sync");
     pollSync();

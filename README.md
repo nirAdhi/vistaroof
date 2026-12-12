@@ -144,8 +144,17 @@ before VAT: client, contract (final), quoted margin, revenue, materials (materia
 (subcontractors and wages), other costs (hire, scaffolding, waste, fuel, …), gross profit and the real
 margin with its gap to the quoted one. Every invoice is a cost whatever its payment status.
 
-**Simple by default: a project tracker, nothing else.** The dashboard is the Jobs list and each job's
-page, with the period presets and the before / with VAT switch — nothing about payment status, VAT
+**The tree Cormac reads the workbook by: client → projects → documents.** The Clients tab (the home
+page, `/api/clients`) lists every client of the turnover workbook with their projects' contracts, revenue,
+materials, labour, gross profit and margin for the period. A client's page (`/api/clients?name=`, hash
+`#client=`) shows its projects one row each as on the sheet — job, description, budget margin, contract,
+variations, total, revenue, costs, gross profit, margin against the quoted one, carry over — the turnover
+by month per project (by year when the period spans more than 14 months), the Retention sheet's valued /
+paid / due / retention figures, and every invoice and cost linked with the client so far. A project opens
+its own page (the Jobs tab lists them all). Costs with no job number sit under "(no client)".
+
+**Simple by default: a project tracker, nothing else.** The dashboard is the Clients and Jobs tabs and
+their pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
 periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's
 business. Sync still runs (the Sync now button and Admin → Sources show its progress). Admin → Settings →
 Dashboard → "Show the full dashboard" brings back Overview, Costs, Documents, Money in, Companies, Ask,

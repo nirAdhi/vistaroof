@@ -375,6 +375,19 @@ def summary(date_from: str | None = Query(None, alias="from"), date_to: str | No
     return analytics.compute(db.all_done_documents(), date_from or None, date_to or None, vat=vat)
 
 
+@app.get("/api/clients", dependencies=[Depends(require_login)])
+def client_pages(name: str | None = Query(None, min_length=1, max_length=300), date_from: str | None = Query(None, alias="from"),
+                 date_to: str | None = Query(None, alias="to"), vat: str = Query("excl", pattern="^(excl|incl)$")) -> Any:
+    """The client tree: every client with their projects (no name), or one client's page with its documents (name=)."""
+    docs = db.all_done_documents()
+    if name is None:
+        return analytics.clients(docs, date_from or None, date_to or None, vat=vat)
+    out = analytics.client_detail(docs, name, date_from or None, date_to or None, vat=vat)
+    if out is None:
+        raise HTTPException(404, "no such client")
+    return out
+
+
 @app.get("/api/jobs", dependencies=[Depends(require_login)])
 def job_page(name: str = Query(..., min_length=1, max_length=300), date_from: str | None = Query(None, alias="from"),
              date_to: str | None = Query(None, alias="to"), vat: str = Query("excl", pattern="^(excl|incl)$")) -> dict[str, Any]:
