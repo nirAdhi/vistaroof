@@ -520,7 +520,12 @@ def _read_job_table(child: FileMeta, cid: int, parsed: dict, force: bool, revenu
             present.add(meta.source_id)
             rid = db.upsert_file_metadata(meta.as_dict())
             if db.needs_processing(rid, force=force):
-                db.save_extraction(rid, extract.derive(jobtable.job_fields(parsed, job)), jobtable.MODEL)
+                fields = jobtable.job_fields(parsed, job)
+                if parsed["has_turnover"] and not revenue:
+                    fields["summary"] += " Its turnover figures are not counted: the Job summary sheets layout is selected for this source (Admin → source card → Workbook layout)."
+                elif parsed["has_turnover"]:
+                    fields["summary"] += " No turnover figure on this row for the year."
+                db.save_extraction(rid, extract.derive(fields), jobtable.MODEL)
     return present
 
 

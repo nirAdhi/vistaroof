@@ -195,8 +195,10 @@ Over, Variation, Total, Value <year>, Gross Profit, Carry Over, then progress to
 invoices; a column the sheet has nothing in is left out), then every invoice and document linked with
 the client. A
 project's page is its figures from the workbook (budget, variations, budget margin, turned over, progress,
-remaining, GP, carry over, valued / paid / retention, turnover by month) and its invoices. The year
-buttons open that year's sheet in full. No costs, profits or computed margins are shown for now: the figures
+remaining, GP, carry over, valued / paid / retention, turnover by month) and its invoices; its list also
+carries every workbook row of the job that counts nothing ("Workbook row": the Retention row, or a year
+row with no turnover figure) with the row's summary saying why, so the page tells the job's story rather
+than showing an empty list. The year buttons open that year's sheet in full. No costs, profits or computed margins are shown for now: the figures
 are the sheet's and the documents behind them, so the tracker can be read against the workbook; those
 views come back as they are asked for. The dashboard is the Clients tab and its pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
 periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's

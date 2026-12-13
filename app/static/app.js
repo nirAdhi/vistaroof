@@ -741,7 +741,7 @@
 
   // ------------------------------------------------------------ the project tree: clients → projects → invoices
   const thisMonth = () => new Date().toISOString().slice(0, 7);
-  const GROUPS = { revenue: "Turnover", invoice: "Invoice", materials: "Materials", labour: "Labour", other_costs: "Other costs", quotes: "Quotes" };
+  const GROUPS = { revenue: "Turnover", invoice: "Invoice", record: "Workbook row", materials: "Materials", labour: "Labour", other_costs: "Other costs", quotes: "Quotes" };
   const progressOf = (turned, budget) => budget ? Math.min(100, Math.max(0, turned / budget * 100)) : null;
   const progressCell = (turned, budget) => {
     const p = progressOf(turned, budget);
@@ -770,9 +770,9 @@
   const docCols = (withProject) => [
     { key: "date", label: "Date", render: (d) => d.date ? (d.undated ? `<span class="muted" title="No date on the document; placed by the file's date">~${fmtDate(d.date)}</span>` : fmtDate(d.date)) : "—" },
     ...(withProject ? [{ key: "job", label: "Project", render: (d) => d.job ? `<a href="#" data-job="${esc(d.job)}">${esc(d.job)}</a>` : "" }] : []),
-    { key: "group", label: "What", render: (d) => `<span class="chip ${d.group === "revenue" ? "in" : d.group === "quotes" ? "pipe" : "out"}">${GROUPS[d.group] || label(d.group)}</span>` },
+    { key: "group", label: "What", render: (d) => `<span class="chip ${d.group === "revenue" ? "in" : d.group === "quotes" || d.group === "record" ? "pipe" : "out"}">${GROUPS[d.group] || label(d.group)}</span>` },
     { key: "counterparty", label: "Who", render: (d) => d.counterparty ? companyLink(d.counterparty) : "" },
-    { key: "name", label: "Document", render: (d) => `${docLink(d)}${d.document_number ? `<div class="muted small">${esc(d.document_number)}</div>` : ""}` },
+    { key: "name", label: "Document", render: (d) => `${docLink(d)}${d.document_number ? `<div class="muted small">${esc(d.document_number)}</div>` : ""}${d.summary ? `<div class="muted small">${esc(d.summary)}</div>` : ""}` },
     { key: "net_amount", label: "Net", num: true, render: (d) => d.net_amount != null ? money(d.net_amount) : "" },
     { key: "total", label: "Total", num: true, render: (d) => d.total != null ? money(d.total) : "" },
     { key: "id", label: "", render: (d) => ((d.flags || []).includes("vat_unknown") ? `<span class="flag" title="The reader found no VAT breakdown; this figure may include VAT">VAT?</span> ` : "") + previewBtn(d) },

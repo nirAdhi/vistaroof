@@ -93,7 +93,8 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert jp["record"]["valuations_to_date"] == 80000 and jp["record"]["paid_to_date"] == 80000 and jp["record"]["retention_due"] == 0 and jp["record"]["sheet"] == "Retention"
     assert [(m["month"], m["revenue"], m["costs"]) for m in jp["months"]] == [("2026-01", 50000, 0), ("2026-02", 30000, 0), ("2026-03", 0, 21000)]
     groups = {(d["name"], d["group"]) for d in jp["documents"]}
-    assert ("C274 Fixfast inv 4471.pdf", "materials") in groups and ("labour.pdf", "labour") in groups and len(jp["documents"]) == 4
+    assert ("C274 Fixfast inv 4471.pdf", "materials") in groups and ("labour.pdf", "labour") in groups and len(jp["documents"]) == 5 and jp["docs"] == 4
+    assert [d["name"] for d in jp["documents"] if d["group"] == "record"] == ["Vista Turnover.xlsx › Retention › 274 Cherrywood T3"]  # the Retention row, listed with its story
     assert admin.get("/api/jobs", params={"name": "No Such Job"}).status_code == 404
     # the header switch: every figure with VAT instead
     jv = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31", "vat": "incl"}).json()

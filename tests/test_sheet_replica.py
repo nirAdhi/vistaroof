@@ -53,6 +53,9 @@ def test_a_year_sheet_comes_out_row_by_row_as_on_the_sheet(admin, fresh_db, fake
     assert rows["C301"]["value"] == 200000 and rows["C301"]["contract"] == 300000 and rows["C301"]["sheet_value"] == 200000
     assert rows["C303"]["value"] == 300000 and rows["C303"]["variations"] == 100000 and rows["C303"]["contract"] == 350000.45
     assert rows["C304"]["value"] == 0 and rows["C304"]["carry_over"] == 180000
+    j4 = admin.get("/api/jobs", params={"name": "Athlone Site (job 304)", "from": "2026-01-01", "to": "2026-12-31"}).json()
+    rec = [d for d in j4["documents"] if d["group"] == "record"]  # a row with no month figure is still on the page, with its story
+    assert len(rec) == 1 and rec[0]["net_amount"] is None and "No turnover figure on this row for the year." in rec[0]["summary"] and j4["revenue"] == 0
     assert yt["totals"]["value"] == 600000 and yt["totals"]["by_month"]["2026-01"] == 65000
     cl = {c["name"]: c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-13").json()}
     a = cl["Alpha Builders"]
