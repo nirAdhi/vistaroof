@@ -280,6 +280,25 @@ def _scan_refs(src: dict[str, Any]) -> int:
     return done
 
 
+_auto_refs_done: set[tuple[int, str]] = set()
+
+
+def auto_refs() -> int | None:
+    """Start the job-reference search by itself, once per source after a start of the app, when the app is idle and
+    a source has read files whose text was never searched (a deploy that brought the search; a sync that was
+    stopped): nobody has to press the button. Returns the source id started, else None."""
+    if _state["running"]:
+        return None
+    for s in db.list_sources():
+        key = (s["id"], s.get("created_at") or "")
+        if s.get("enabled") and s.get("connected") and (s.get("refs_pending_count") or 0) and key not in _auto_refs_done:
+            _auto_refs_done.add(key)
+            if start_refs(s["id"]):
+                log.info("%s: searching %d read files for job references by itself", s["name"], s["refs_pending_count"])
+                return s["id"]
+    return None
+
+
 def start_refs(source_id: int) -> bool:
     """Only the job-reference search for one source (Admin → source card → "Find job references"): the files read
     before are fetched and searched, no reader involved. Returns False when a sync is running."""
@@ -773,6 +792,7 @@ def start_scheduler() -> None:
                 if time.monotonic() - last_llm >= LLM_STATUS_EVERY:
                     last_llm = time.monotonic()
                     llm.refresh_status()  # keeps the "Ollama connected / unreachable" badge current
+                auto_refs()  # no reader needed: files read before the text search existed get searched by themselves
                 if not settings.llm_ready() or not llm.status().get("ok", True):
                     continue  # nothing to read with; the watcher would only produce failed runs
                 watch_every = settings.get_int("watch_interval_seconds", 120)

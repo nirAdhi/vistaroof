@@ -228,7 +228,8 @@ Files read before this existed are searched at the end of the next sync without 
 fetched again and its text searched, cheap per file, until none is left (the sync's progress line says
 "Finding job references in N files read before"). A source card also says why its files could not be
 read, by reason ("Not read because: 1,200 × reader too slow …"), how many read files are not yet searched, and
-has a "Find job references" button that runs only that search. The site's name as the sheet spells it
+has a "Find job references" button that runs only that search; the search also starts by itself, once per
+source after the app starts, whenever the app is idle and a source has read files not yet searched. The site's name as the sheet spells it
 ("Alpha Barracks Town", two telling words or more, the job's alone) in the text names the job as well.
 Workbooks are read before the other files of a source, so the jobs they name are known when the
 invoices are read; a file read while no job is known yet is searched at the end of the sync instead. An

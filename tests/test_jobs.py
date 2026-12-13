@@ -99,6 +99,11 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
         conn.execute("UPDATE documents SET text_refs=NULL, project=NULL WHERE name='slates note.txt'")
     assert admin.post(f"/api/admin/sources/{src['id']}/refs").json()["started"] is True; wait_sync()  # the card's button: the search alone, no reader
     assert admin.get("/api/documents?limit=500&from=2000-01-01&q=slates").json()[0]["project"] == "Dutch Embassy (job 266)"
+    with _db.connect() as conn:
+        conn.execute("UPDATE documents SET text_refs=NULL, project=NULL WHERE name='slates note.txt'")
+    from app import sync as _sync
+    assert _sync.auto_refs() == src["id"]; wait_sync()  # and by itself, once per source, when the app is idle: no button needed after a deploy
+    assert admin.get("/api/documents?limit=500&from=2000-01-01&q=slates").json()[0]["project"] == "Dutch Embassy (job 266)" and _sync.auto_refs() is None
     # a file read before the app searched the text: the next sync finds its reference without the reader, and links it
     from app import db as _db
     with _db.connect() as conn:
