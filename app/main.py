@@ -336,6 +336,26 @@ def auth_change_own_password(body: PasswordChange, request: Request, response: R
 # ====================================================================== owner API
 
 
+def _code_updated() -> str:
+    """When the running code was last changed: the newest file under app/, as a date-time string. Shown in the
+    dashboard header so a deployment can be told from an older one at a glance."""
+    import os
+    from datetime import datetime, timezone
+    root = os.path.dirname(os.path.abspath(__file__))
+    newest = 0.0
+    for dirpath, _dirs, files in os.walk(root):
+        for f in files:
+            if f.endswith((".py", ".js", ".html", ".css")):
+                try:
+                    newest = max(newest, os.path.getmtime(os.path.join(dirpath, f)))
+                except OSError:
+                    pass
+    return datetime.fromtimestamp(newest, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if newest else ""
+
+
+CODE_UPDATED = _code_updated()
+
+
 @app.get("/api/config", dependencies=[Depends(require_login)])
 def get_config(request: Request) -> dict[str, Any]:
     srcs = db.list_sources(include_secrets=True)
@@ -349,7 +369,7 @@ def get_config(request: Request) -> dict[str, Any]:
         "sources": srcs, "counts": db.status_counts(), "demo_loaded": demo.count() > 0,
         "watch_interval_seconds": settings.get_int("watch_interval_seconds", 120),
         "auto_sync_minutes": settings.get_int("auto_sync_minutes", 0), "role": current_role(request), "version": db.ledger_version(),
-        "full_dashboard": settings.get("full_dashboard") == "1",
+        "full_dashboard": settings.get("full_dashboard") == "1", "code_updated": CODE_UPDATED,
         "user": current_identity(request).public(),  # type: ignore[union-attr]  (require_login guarantees a session)
     }
 

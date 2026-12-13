@@ -206,7 +206,7 @@ def textract_breakdown_examples() -> bool:
 
 
 def test_the_dashboard_is_the_project_tracker_unless_the_admin_wants_everything(admin, fresh_db):
-    assert admin.get("/api/config").json()["full_dashboard"] is False
+    assert admin.get("/api/config").json()["full_dashboard"] is False and admin.get("/api/config").json()["code_updated"].endswith("UTC")
     assert admin.put("/api/admin/settings", json={"full_dashboard": True}).status_code == 200
     assert admin.get("/api/config").json()["full_dashboard"] is True
     assert admin.put("/api/admin/settings", json={"full_dashboard": False}).status_code == 200

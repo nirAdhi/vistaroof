@@ -1393,9 +1393,10 @@
     renderAi(state.config.llm_status);
     const srcs = state.config.sources || [];
     const nDrive = srcs.filter((s) => s.kind === "drive").length, nMs = srcs.filter((s) => s.kind === "m365").length, nLocal = srcs.length - nDrive - nMs;
-    $("#sourceLine").textContent = srcs.length
+    $("#sourceLine").textContent = (srcs.length
       ? [nMs ? `${nMs} SharePoint/OneDrive` : "", nDrive ? `${nDrive} Google Drive${nDrive > 1 ? "s" : ""}` : "", nLocal ? `${nLocal} folder${nLocal > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")
-      : (state.config.demo_loaded ? "Demo data" : "No sources connected");
+      : (state.config.demo_loaded ? "Demo data" : "No sources connected")) + (state.config.code_updated ? ` · code ${state.config.code_updated}` : "");
+    $("#sourceLine").title = "The sources connected, and when the code running here was last updated";
     const fill = (id, list, allowBlank = true) => { const sel = $("#" + id); const first = sel.options[0].outerHTML; sel.innerHTML = first + list.map((v) => `<option value="${esc(v)}">${esc(label(v))}</option>`).join(""); };
     fill("docType", state.meta.doc_types); fill("docTreatment", Object.keys(state.meta.treatments)); fill("docPay", state.meta.payment_statuses);
     fillSources();
