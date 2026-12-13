@@ -121,8 +121,8 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
             group = "record"  # listed so the row's story (contract, retention, why nothing counted) can be read
         elif paper:
             group = "document"  # listed with its link, counts nothing
-        elif d["treatment"] == "revenue" and d.get("model") not in jobs.SHEET_MODELS:
-            group = "invoice"  # an invoice document to the client: evidence, listed with the job, but the workbook carries the turnover
+        elif d["treatment"] == "revenue" and (d.get("model") not in jobs.SHEET_MODELS or d.get("invoice_only")):
+            group = "invoice"  # an invoice to the client (a document, or a job summary sheet's column): evidence, listed with the job; the turnover workbook carries the turnover
         elif d["treatment"] == "revenue":
             totals["revenue"] += amt; group = "revenue"
         elif d["treatment"] == "expense":
@@ -157,7 +157,22 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
     for d in docs:
         if not d.get("duplicate_of") and d["id"] not in old:
             per_job[linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT].append(d)
+    only = invoice_only_ids(per_job)
+    for name, mine in per_job.items():
+        if any(d["id"] in only for d in mine):
+            per_job[name] = [{**d, "invoice_only": True} if d["id"] in only else d for d in mine]
     return job_dir, per_job
+
+
+def invoice_only_ids(per_job: dict[str, list[dict[str, Any]]]) -> set[int]:
+    """The turnover workbook carries the turnover. A job that has month figures from it, and that the old job-costing
+    workbook's JOB SUMMARY sheet still lists with its invoice columns, keeps those invoice rows as evidence only:
+    counted once, never on top of the turnover. Returns the ids of such invoice rows."""
+    out: set[int] = set()
+    for mine in per_job.values():
+        if any(d.get("model") == jobs.jobtable.MODEL and jobs.jobtable.COL_SEP in (d.get("source_id") or "") for d in mine):
+            out.update(d["id"] for d in mine if d.get("model") == jobs.jobsheet.MODEL and d.get("treatment") == "revenue")
+    return out
 
 
 def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, vat: str = "excl", documents: bool = False) -> list[dict[str, Any]]:
@@ -415,6 +430,8 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
 def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, today: date | None = None, vat: str = "excl") -> dict[str, Any]:
     old = jobs.superseded(docs)
     docs = with_vat([d for d in docs if d["id"] not in old], vat)  # an older copy of a workbook counts nowhere
+    only = invoice_only_ids(_docs_by_job(docs)[1])  # a job sheet's invoice columns on a job the turnover workbook already covers
+    docs = [{**d, "treatment": "none"} if d["id"] in only else d for d in docs]
     today = today or date.today()
     today_s = today.isoformat()
 

@@ -258,7 +258,13 @@ nothing to double count, so its turnover tables are counted whatever the selecto
 of a workbook count nowhere:** when two workbooks, in one source or in two, carry a sheet of the same
 name (a "Superseded copies" subfolder, a saved-as copy, the same workbook connected from two folders;
 "Turnover & WIH 2026" and "Turnover and WIH 2026" are the same name), only the most recently modified
-workbook's rows count; the others stay in the Documents list but in no figure. A project page names
+workbook's rows count; the others stay in the Documents list but in no figure. **A job sheet's invoices
+on a job the turnover workbook covers count nowhere either:** the old job-costing workbook's JOB SUMMARY
+sheets list the same jobs with their invoice columns; a job that has month figures from a "Turnover and
+WIH" sheet keeps those invoice rows as evidence ("Invoice", listed with the job, in no figure), so the
+job's value is the sheet's and not the sheet's plus what was invoiced. A job the turnover workbook has
+not got keeps its job sheet's invoices as its turnover. The Retention sheet's wording and Client column
+name a job and its client; a job sheet (whose "customer" is the site) only fills what they left empty. A project page names
 the workbook behind every month figure ("Book.xlsx › sheet › job › month"), so a figure that comes
 from the wrong file is seen at once. **One name per job:** a job spelt differently on
 different sheets ("XYZ051" on a year sheet, "XYZ 051" on the Retention sheet) is one job, named as the

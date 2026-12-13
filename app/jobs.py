@@ -181,7 +181,7 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         raw = d.get("raw") if isinstance(d.get("raw"), dict) else {}
         year = raw.get("year") or 0
         j = jobs.setdefault(key, {"key": key, "job_no": None, "name": d["project"], "client": None, "contract": None, "quoted_margin": None,
-                                  "sheet": {}, "sheets": {}, "retention": {}, "_named": False, "_contract_year": -1, "_margin_year": -1, "_sheet_year": -1})
+                                  "sheet": {}, "sheets": {}, "retention": {}, "_named": 0, "_client_rank": 0, "_contract_year": -1, "_margin_year": -1, "_sheet_year": -1})
         if raw.get("job_no") and (j["job_no"] is None or year):  # the year sheet's spelling ("C274") over Retention's ("274")
             j["job_no"] = str(raw["job_no"])
         if year:  # each year sheet's row: contract, variations, total, gross profit, carry over, and any column the app does not know
@@ -193,10 +193,11 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 j["sheet"], j["_sheet_year"] = row, year
         elif not year and d.get("doc_type") == "other" and raw:  # the Retention sheet's row
             j["retention"] = {"sheet": raw.get("sheet"), "note": raw.get("note"), **{k: raw.get(k) for k in RETENTION_FIGURES if raw.get(k) is not None}}
-        if not j["_named"] and d.get("doc_type") == "other" and not year:  # the Retention sheet (or a job sheet) names the job
-            j["name"], j["_named"] = d["project"], True
-        if d.get("counterparty_role") == "customer" and d.get("counterparty") and (not j["client"] or not year):
-            j["client"] = d["counterparty"]
+        rank = 2 if d.get("model") == jobtable.MODEL else 1  # the Retention sheet's wording and Client column over a job sheet's (whose "customer" is the site)
+        if d.get("doc_type") == "other" and not year and rank > j["_named"]:  # the Retention sheet (or, failing it, a job sheet) names the job
+            j["name"], j["_named"] = d["project"], rank
+        if d.get("counterparty_role") == "customer" and d.get("counterparty") and (not j["client"] or (not year and rank > j["_client_rank"])):
+            j["client"], j["_client_rank"] = d["counterparty"], rank
         contract = raw.get("contract_total") or raw.get("contract_value") or (d.get("total") if d.get("doc_type") == "other" else None)
         if contract and year >= j["_contract_year"]:
             j["contract"], j["_contract_year"] = contract, year
@@ -204,7 +205,7 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             j["quoted_margin"], j["_margin_year"] = raw["budget_margin"], year
     seen: dict[str, str | None] = {}  # site code → job key, None when two jobs share a code
     for j in jobs.values():
-        for k in ("_named", "_contract_year", "_margin_year", "_sheet_year"):
+        for k in ("_named", "_client_rank", "_contract_year", "_margin_year", "_sheet_year"):
             j.pop(k)
         description = j["name"].split(" (job ")[0]
         code = site_code(description)
