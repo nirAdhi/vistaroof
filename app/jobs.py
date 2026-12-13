@@ -149,19 +149,20 @@ def superseded(docs: list[dict[str, Any]]) -> set[int]:
     source or in two sources, carry a sheet of the same name (a "Superseded copies" folder, a saved-as copy, the
     same workbook connected twice), only the most recently modified workbook's rows count. Nothing is deleted; the
     rows are simply left out of every figure."""
-    newest: dict[str, tuple[str, int | None, str]] = {}  # sheet → (modified_at, source, file)
-    rows: list[tuple[int, str, tuple[str, int | None, str]]] = []
+    newest: dict[str, tuple[str, int, int | None, str]] = {}  # sheet → (modified_at, parser version, source, file)
+    rows: list[tuple[int, str, tuple[str, int, int | None, str]]] = []
     for d in docs:
         sid = d.get("source_id") or ""
         if d.get("model") != jobtable.MODEL or db.SHEET_SEP not in sid:
             continue
         file, _, rest = sid.partition(db.SHEET_SEP)
         sheet = sheet_key(rest.split("#", 1)[0])
-        copy = (d.get("modified_at") or "", d.get("source_ref"), file)
+        raw = d.get("raw") if isinstance(d.get("raw"), dict) else {}
+        copy = (d.get("modified_at") or "", raw.get("parser") or 0, d.get("source_ref"), file)
         rows.append((d["id"], sheet, copy))
         if sheet not in newest or copy > newest[sheet]:
             newest[sheet] = copy
-    return {i for i, sheet, copy in rows if newest[sheet][1:] != copy[1:]}
+    return {i for i, sheet, copy in rows if newest[sheet][2:] != copy[2:]}
 
 
 def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

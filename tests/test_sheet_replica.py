@@ -102,6 +102,7 @@ def test_a_row_whose_month_cells_are_text_still_counts_its_value_and_its_invoice
     assert docs["XYZ051 fixings.pdf"]["project"] == "XYZ 051 (job 265)"
     jp = admin.get("/api/jobs", params={"name": "XYZ 051 (job 265)", "from": "2026-01-01", "to": "2026-12-31"}).json()
     assert jp["revenue"] == 4100 and jp["sheet_value"] == 4100 and jp["sheet_mismatch"] is False and jp["sheet"]["cells"] == {"2026-03": "4,100"}
+    assert jp["revenue_by_file"] == [{"file": "Turnover.xlsx › Turnover and WIH 2026", "revenue": 4100, "rows": 1}]  # the figure says which workbook it comes from
     assert {d["name"] for d in jp["documents"]} == {"Turnover.xlsx › Turnover and WIH 2026 › C265 XYZ 051 › Mar 2026", "XYZ051 fixings.pdf"}
     jn = admin.get("/api/jobs", params={"name": "QRS060 x 72nr (job 266)", "from": "2026-01-01", "to": "2026-12-31"}).json()
     assert jn["revenue"] == 20000 and jn["sheet_mismatch"] is False and jn["sheet"]["cells"] == {"2026-05": "see valuation"}

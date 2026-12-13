@@ -397,6 +397,14 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     out["months"], out["documents"], out["docs"] = months, rows, sum(1 for r in rows if r["group"] in INVOICE_GROUPS)
     out["suppliers"] = sorted({r["counterparty"] for r in rows if r["group"] in INVOICE_GROUPS and r["counterparty"]})
     out["sheet_mismatch"] = out["sheet_value"] is not None and abs(out["sheet_value"] - out["revenue"]) > 1
+    by_file: dict[str, dict[str, Any]] = {}  # "Book.xlsx › Turnover and WIH 2026" → its subtotal: how the figure is made up, file by file
+    for r in rows:
+        if r["group"] == "revenue":
+            src = " › ".join(r["name"].split(" › ")[:2])
+            f = by_file.setdefault(src, {"file": src, "revenue": 0.0, "rows": 0})
+            f["revenue"] += r["net_amount"] or 0
+            f["rows"] += 1
+    out["revenue_by_file"] = [{**f, "revenue": _r(f["revenue"])} for f in sorted(by_file.values(), key=lambda f: -f["revenue"])]
     if unread:
         extra = unread_rows(unread, job_dir).get(name, [])
         out["documents"] = out["documents"] + extra
