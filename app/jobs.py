@@ -271,6 +271,9 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
     if not jobs:
         return out
     by_code = {j["code"]: k for k, j in jobs.items() if j.get("code")}
+    # The invoice copy that a job sheet's invoice column doubles (app/dedupe.py: same net to the cent, dates close)
+    # is that job's invoice: the sheet row names the job, the copy is linked through it.
+    twin = {d["duplicate_of"]: ref_from(d.get("project")) for d in docs if d.get("model") == jobsheet.MODEL and d.get("duplicate_of") and d.get("project")}
     for d in docs:
         if d.get("overridden"):
             continue
@@ -279,7 +282,7 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
             if key and key in jobs and d.get("project") != jobs[key]["name"]:
                 out[d["id"]] = jobs[key]["name"]
             continue
-        key = ref_from(d.get("project"), d.get("name"), d.get("folder"), d.get("text_refs"))  # text_refs: the document's own text
+        key = ref_from(d.get("project"), d.get("name"), d.get("folder"), d.get("text_refs")) or twin.get(d["id"])  # text_refs: the document's own text
         if not key and by_code:  # no job number: the site code the sheet's description uses ("XYZ051") is as good
             for t in (d.get("project"), d.get("name"), d.get("folder"), d.get("document_number"), d.get("summary"), d.get("text_refs")):
                 code = next((c for c in site_codes(t) if c in by_code), None)

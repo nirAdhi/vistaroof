@@ -144,7 +144,7 @@ def start(source_ids: list[int] | None = None, force: bool = False, wait: bool =
         _state.update({
             "running": True, "phase": "starting", "message": "Starting…", "trigger": trigger, "current_source": None,
             "current_file": None, "queue": [s["name"] for s in sources], "total": 0, "processed": 0, "skipped": 0, "errors": 0,
-            "removed": 0, "recent_errors": [], "stop_requested": False, "stop_reason": None, "current_source_id": None,
+            "removed": 0, "recent_errors": [], "stop_requested": False, "stop_reason": None, "current_source_id": None, "refs_outcome": None,
             "sources": {s["id"]: {"name": s["name"], "phase": "queued", "trigger": trigger, "total": 0, "checked": 0, "read": 0,
                                   "unchanged": 0, "skipped": 0, "errors": 0, "to_read": 0, "reading": [], "recent": [], "started_at": None}
                         for s in sources},
@@ -207,6 +207,8 @@ def _run_all(sources: list[dict[str, Any]], force: bool, trigger: str) -> None:
             _scan_refs(src)
         reason = _state["stop_reason"]
         message = "Sync complete" if not _state["stop_requested"] else "Sync stopped" if reason == ADMIN_STOP else f"Sync stopped: {reason}"
+        if _state.get("refs_outcome"):
+            message += " · " + _state["refs_outcome"]
         dedupe.refresh(); jobs.refresh()  # job-sheet invoices that double an invoice document are counted once
         _set(phase="done", message=message, current_source=None, current_file=None)
     except Exception as exc:  # pragma: no cover - defensive
@@ -249,7 +251,8 @@ def _scan_refs(src: dict[str, Any]) -> int:
     _set(phase="references", current_source=src["name"], current_source_id=src["id"],
          message=f"Finding job references in {len(todo)} files of {src['name']} read before…")
     _src_update(src["id"], phase="references")
-    done = found = 0
+    done = found = failed = 0
+    first_failure: str | None = None
     for i, row in enumerate(todo, 1):
         if _state["stop_requested"] and _state["stop_reason"] == ADMIN_STOP:  # a reader that went away does not stop this: no reader is used
             break
@@ -258,14 +261,22 @@ def _scan_refs(src: dict[str, Any]) -> int:
         _set(current_file=row["name"], message=f"Finding job references in files of {src['name']} read before: {i} of {len(todo)}")
         try:
             refs = jobs.refs_in_text(extract.plain_text(meta, textract.fetch_part(source, meta)), jobs=jd)
-        except Exception as exc:  # the file is gone or unreadable right now: nothing found, not an error of the file
-            log.info("%s: job references not searched (%s)", row["name"], exc)
-            refs = ""
+        except Exception as exc:  # the file could not be fetched right now: left unsearched for the next run
+            failed += 1
+            first_failure = first_failure or f"{row['name']}: {str(exc)[:200]}"
+            if failed == 1:
+                log.warning("%s: job references not searched (%s)", row["name"], exc)
+            continue
         db.set_text_refs(row["id"], refs)
         done += 1
         found += 1 if refs else 0
-    if done:
-        log.info("%s: job references searched in %d files read before, found in %d", src["name"], done, found)
+    outcome = f"job references searched in {done} files of {src['name']} read before, found in {found}"
+    if failed:
+        outcome += f"; {failed} could not be fetched ({first_failure})"
+    log.info(outcome)
+    _src_update(src["id"], refs_outcome=outcome)
+    with _lock:
+        _state["refs_outcome"] = outcome
     return done
 
 
@@ -278,15 +289,15 @@ def start_refs(source_id: int) -> bool:
     with _lock:
         if _state["running"]:
             return False
-        _state.update({"running": True, "phase": "references", "message": f"Finding job references in {src['name']}…", "trigger": "manual",
+        _state.update({"running": True, "phase": "references", "message": f"Finding job references in {src['name']}…", "trigger": "manual", "refs_outcome": None,
                        "current_source": src["name"], "current_source_id": src["id"], "current_file": None, "queue": [],
                        "stop_requested": False, "stop_reason": None, "recent_errors": [], "sources": {}})
 
     def run() -> None:
         try:
-            n = _scan_refs(src)
-            jobs.refresh()
-            _set(phase="done", message=f"Job references searched in {n} files of {src['name']}", current_source=None, current_file=None)
+            _scan_refs(src)
+            dedupe.refresh(); jobs.refresh()
+            _set(phase="done", message=(_state.get("refs_outcome") or f"Nothing to search in {src['name']}").capitalize(), current_source=None, current_file=None)
         except Exception as exc:  # pragma: no cover - defensive
             _set(phase="failed", message=f"Reference search failed: {exc}")
             log.exception("reference search failed")

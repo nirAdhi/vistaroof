@@ -174,13 +174,14 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
 
 
 def invoice_only_ids(per_job: dict[str, list[dict[str, Any]]]) -> set[int]:
-    """The turnover workbook carries the turnover. A job that has month figures from it, and that the old job-costing
-    workbook's JOB SUMMARY sheet still lists with its invoice columns, keeps those invoice rows as evidence only:
-    counted once, never on top of the turnover. Returns the ids of such invoice rows."""
+    """The turnover workbook carries the turnover. A job that has month figures from it keeps every other revenue
+    record of it (the old job-costing workbook's JOB SUMMARY invoice columns, the invoice copies in the Invoices
+    folder) as evidence only: listed with the job, never on top of the turnover, in the tree and in the summary
+    alike. Returns the ids of such records."""
     out: set[int] = set()
     for mine in per_job.values():
         if any(d.get("model") == jobs.jobtable.MODEL and jobs.jobtable.COL_SEP in (d.get("source_id") or "") for d in mine):
-            out.update(d["id"] for d in mine if d.get("model") == jobs.jobsheet.MODEL and d.get("treatment") == "revenue")
+            out.update(d["id"] for d in mine if d.get("treatment") == "revenue" and d.get("model") != jobs.jobtable.MODEL)  # a job sheet's column or an invoice copy
     return out
 
 

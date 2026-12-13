@@ -231,7 +231,11 @@ read, by reason ("Not read because: 1,200 × reader too slow …"), how many rea
 has a "Find job references" button that runs only that search. The site's name as the sheet spells it
 ("Alpha Barracks Town", two telling words or more, the job's alone) in the text names the job as well.
 Workbooks are read before the other files of a source, so the jobs they name are known when the
-invoices are read; a file read while no job is known yet is searched at the end of the sync instead. No costs, profits or computed margins are shown for now: the figures
+invoices are read; a file read while no job is known yet is searched at the end of the sync instead. An
+invoice copy that doubles a job sheet's invoice column (same net to the cent, dates close: app/dedupe.py)
+is that job's invoice too, linked through the sheet row even when the copy names the job nowhere. A file
+the search could not fetch stays unsearched for the next run, and the sync's closing message says how
+many files were searched, in how many a job was found, and how many could not be fetched. No costs, profits or computed margins are shown for now: the figures
 are the sheet's and the documents behind them, so the tracker can be read against the workbook; those
 views come back as they are asked for. The dashboard is the Clients tab and its pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
 periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's

@@ -9,7 +9,7 @@ from datetime import datetime
 import openpyxl
 
 from app import jobtable
-from conftest import wait_sync
+from conftest import CANNED, wait_sync
 from test_jobsheet import _job_sheet
 
 
@@ -126,6 +126,8 @@ def test_an_older_copy_of_the_workbook_counts_nowhere_and_a_job_spelt_two_ways_i
     _job_sheet(wb.create_sheet("301"), "XYZ 051", "301", [("Invoice 1", 2500.5, datetime(2026, 2, 10), "Y"), ("Invoice 2", 1599.5, datetime(2026, 4, 2), "N")])
     _job_sheet(wb.create_sheet("250"), "Old Depot", "250", [("Invoice 1", 7000, datetime(2024, 5, 1), "Y")])  # a job the turnover workbook has not got: its invoices are its turnover
     wb.save(folder / "Vista Job Summary.xlsx")
+    (folder / "Invoices").mkdir(); (folder / "Invoices" / "INV 2001.pdf").write_bytes(b"%PDF-1.4 inv2001")  # the copy of the job sheet's Invoice 1: same net, close date, no job named anywhere
+    fake_claude.by_name["INV 2001.pdf"] = {**CANNED["sales"], "counterparty": "Delta Air Systems", "document_number": "INV 2001", "issue_date": "2026-02-12", "due_date": "2026-03-12", "subtotal": 2500.5, "vat_amount": 0, "total": 2500.5, "project": None}
     # an older copy in a subfolder, with the same sheet and other figures
     wb = openpyxl.Workbook(); wb.remove(wb.active)
     old = ["C301", "XYZ051", 0.35, "Delta Air Systems", 4100, None, 4100, *m, 9999, 1435, 0]; old[7 + 3] = 9999
@@ -146,7 +148,7 @@ def test_an_older_copy_of_the_workbook_counts_nowhere_and_a_job_spelt_two_ways_i
     jp = admin.get("/api/jobs", params={"name": "XYZ 051 (job 301)", "from": "2026-01-01", "to": "2026-12-31"}).json()
     assert jp["revenue"] == 4100 and jp["sheet_value"] == 4100 and jp["sheet_mismatch"] is False and jp["all_time"]["revenue"] == 4100
     assert {d["name"] for d in jp["documents"] if d["group"] == "revenue"} == {"Turnover.xlsx › Turnover and WIH 2026 › C301 XYZ051 › Feb 2026"}
-    assert {d["name"] for d in jp["documents"] if d["group"] == "invoice"} == {"Vista Job Summary.xlsx › 301 › Invoice 1", "Vista Job Summary.xlsx › 301 › Invoice 2"}  # the job sheet's invoices: listed, not added (4,100 + 4,100 was the bug)
+    assert {d["name"] for d in jp["documents"] if d["group"] == "invoice"} == {"INV 2001.pdf", "Vista Job Summary.xlsx › 301 › Invoice 2"}  # the job sheet's invoices: listed, not added (4,100 + 4,100 was the bug); the copy stands for Invoice 1 and is on the job through it
     assert jp["docs"] == 2 and jp["revenue_by_file"] == [{"file": "Turnover.xlsx › Turnover and WIH 2026", "revenue": 4100, "rows": 1}]
     old_job = admin.get("/api/jobs", params={"name": "Old Depot (job 250)"}).json()
     assert old_job["revenue"] == 7000 and old_job["all_time"]["revenue"] == 7000  # no turnover workbook row: the job sheet's invoices are its turnover
