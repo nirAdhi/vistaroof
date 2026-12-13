@@ -142,6 +142,15 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
     return totals, month_rows, rows
 
 
+def _by_category(rows: list[dict[str, Any]]) -> dict[str, float]:
+    """{category: net amount} of the cost rows, largest first (fuel, insurance, hire … for the costs on no job)."""
+    out: dict[str, float] = defaultdict(float)
+    for r in rows:
+        if r["group"] in ("materials", "labour", "other_costs"):
+            out[r.get("category") or "uncategorised"] += r.get("net_amount") or 0
+    return {k: _r(v) for k, v in sorted(out.items(), key=lambda kv: -kv[1])}
+
+
 def _with_margin(p: dict[str, Any]) -> dict[str, Any]:
     p["profit"] = _r(p["revenue"] - p["expenses"])
     p["margin"] = _r(p["profit"] / p["revenue"] * 100) if p["revenue"] else None
@@ -219,6 +228,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "records": sum(1 for r in rows if r["group"] == "record"),
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
                                 **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in INVOICE_GROUPS),
+                                "categories": _by_category(rows),
                                 "suppliers": sorted({r["counterparty"] for r in rows if r["group"] in INVOICE_GROUPS and r["counterparty"]})})
         if documents:
             job_row["documents"] = rows

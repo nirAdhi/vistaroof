@@ -207,6 +207,14 @@ invoice or a cost with its figures, a delivery note or certificate ("Document", 
 the reader could not read yet ("Not read yet", with its status), each with a link that opens the file
 where it lives (SharePoint / Drive). The year buttons open that year's sheet in full.
 
+**The company's own costs.** Under the clients table sits one card for the invoices and payments that
+name no job (fuel, insurance, the office, hire with no job named): the company's running costs for the
+period, split materials / labour / other and summed by category, kept apart from the projects so the
+owner sees how the company is going without them muddying a job. Click it for the documents. The
+clients table shows the costs on each client's jobs; a project's row and page show the costs on that
+job (materials, labour, other), and every document row, read or not, has a preview (the PDF or image
+itself, with what was read beside it) and the link to the file where it lives.
+
 **Folders.** Under the clients table the Clients page lists every connected folder ("Invoices/2024",
 "Invoices/Invoice Jan - Feb 2026" …) with how many files it holds, how many are read, how many of those
 sit on a project and how many on none, and how many are not read yet. Click a folder for its files one by

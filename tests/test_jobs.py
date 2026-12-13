@@ -110,6 +110,8 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     de = jobs_["Dutch Embassy (job 266)"]
     assert de["revenue"] == 20000 and de["materials"] == 4000 and de["other_costs"] == 700 and de["contract"] == 177000 and de["quoted_margin"] == 30
     assert jobs_["(no project stated)"]["other_costs"] == 500 and s["totals"]["expenses"] == 26500  # the statement counts nothing
+    none = next(c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json() if c["name"] == "(no client)")  # the company's own costs, by category
+    assert none["expenses"] == 500 and [pj["categories"] for pj in none["jobs"] if pj["name"] == "(no project stated)"] == [{"equipment_hire": 500}]
     assert "Oak Drive" not in jobs_
     # the job's own page: the workbook's figures, the split, the months and every document behind the costs
     jp = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31"}).json()
