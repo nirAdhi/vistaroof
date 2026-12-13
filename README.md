@@ -202,7 +202,10 @@ project's page is its figures from the workbook (budget, variations, budget marg
 remaining, GP, carry over, valued / paid / retention, turnover by month) and its invoices; its list also
 carries every workbook row of the job that counts nothing ("Workbook row": the Retention row, or a year
 row with no turnover figure) with the row's summary saying why, so the page tells the job's story rather
-than showing an empty list. The year buttons open that year's sheet in full. No costs, profits or computed margins are shown for now: the figures
+than showing an empty list. Every other document that names the job is there too, whatever it is: an
+invoice or a cost with its figures, a delivery note or certificate ("Document", no figures), and a file
+the reader could not read yet ("Not read yet", with its status), each with a link that opens the file
+where it lives (SharePoint / Drive). The year buttons open that year's sheet in full. No costs, profits or computed margins are shown for now: the figures
 are the sheet's and the documents behind them, so the tracker can be read against the workbook; those
 views come back as they are asked for. The dashboard is the Clients tab and its pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
 periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's

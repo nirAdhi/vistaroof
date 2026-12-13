@@ -61,12 +61,16 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     (folder / "old-labour.pdf").write_bytes(b"%PDF-1.4 old")                      # a 2025 cost on a project of the 2026 sheet
     (folder / "INV-77.pdf").write_bytes(b"%PDF-1.4 inv")                          # a sales invoice document naming an old job: listed, never turnover
     (folder / "scaffold.pdf").write_bytes(b"%PDF-1.4 scaff")                      # no number, no code: the reader named the site
+    (folder / "C274 delivery note.pdf").write_bytes(b"%PDF-1.4 dn")               # no money in it: still on the job, with its link
+    (folder / "C274 site photo.jpg").write_bytes(b"\xff\xd8 photo")               # cannot be read by the fake reader: on the job as not read yet
     sub = folder / "C266 Dutch Embassy"; sub.mkdir(); (sub / "roofer.pdf").write_bytes(b"%PDF-1.4 roofer")  # job number in the folder
     (folder / "Chadwicks statement March.pdf").write_bytes(b"%PDF-1.4 statement")  # the reader calls it an invoice; the name says statement
     fake_claude.by_name["labour.pdf"] = {**BILL, "counterparty": "Joe Bloggs Roofing", "document_number": "JB-7", "category": "subcontractor", "project": "Job No. 274", "subtotal": 20000, "vat_amount": 0, "total": 20000}
     fake_claude.by_name["old-labour.pdf"] = {**BILL, "counterparty": "Joe Bloggs Roofing", "document_number": "JB-1", "category": "subcontractor", "project": "C274", "issue_date": "2025-06-01", "due_date": None, "subtotal": 500, "vat_amount": 0, "total": 500}
     fake_claude.by_name["INV-77.pdf"] = {**CANNED["sales"], "counterparty": "Glenveagh", "document_number": "INV-77", "project": "C199 Fargaristown", "subtotal": 9000, "vat_amount": 0, "total": 9000}
     fake_claude.by_name["scaffold.pdf"] = {**BILL, "counterparty": "Scaff Co", "document_number": "SC-9", "category": "scaffolding_access", "project": "Dutch Embassy, Dublin", "subtotal": 700, "vat_amount": 161, "total": 861}
+    fake_claude.by_name["C274 delivery note.pdf"] = {**CANNED["bank"], "doc_type": "delivery_note", "counterparty": "Fixfast", "counterparty_role": "supplier", "summary": "Delivery note for fixings.", "project": None}
+    fake_claude.fail_for.add("C274 site photo.jpg")
     fake_claude.by_name["hire.pdf"] = {**BILL, "counterparty": "HSS Hire", "document_number": "H-1", "category": "equipment_hire", "project": None, "subtotal": 500, "vat_amount": 115, "total": 615}
     fake_claude.by_name["roofer.pdf"] = {**BILL, "counterparty": "Slate Co", "document_number": "S-1", "category": "materials_roofing", "project": "Dutch Embassy roof", "subtotal": 4000, "vat_amount": 920, "total": 4920}
     fake_claude.by_name["Chadwicks statement March.pdf"] = {**BILL, "document_number": "STMT", "subtotal": 9000, "vat_amount": 2070, "total": 11070}
@@ -100,7 +104,12 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert jp["record"]["valuations_to_date"] == 80000 and jp["record"]["paid_to_date"] == 80000 and jp["record"]["retention_due"] == 0 and jp["record"]["sheet"] == "Retention"
     assert [(m["month"], m["revenue"], m["costs"]) for m in jp["months"]] == [("2026-01", 50000, 0), ("2026-02", 30000, 0), ("2026-03", 0, 21000)]
     groups = {(d["name"], d["group"]) for d in jp["documents"]}
-    assert ("C274 Fixfast inv 4471.pdf", "materials") in groups and ("labour.pdf", "labour") in groups and len(jp["documents"]) == 5 and jp["docs"] == 4
+    assert ("C274 Fixfast inv 4471.pdf", "materials") in groups and ("labour.pdf", "labour") in groups and jp["docs"] == 4
+    assert ("C274 delivery note.pdf", "document") in groups and ("C274 site photo.jpg", "unread") in groups and jp["unread"] == 1 and len(jp["documents"]) == 7
+    photo = next(d for d in jp["documents"] if d["group"] == "unread")
+    assert photo["status"] in ("error", "skipped") and photo["net_amount"] is None and docs["C274 delivery note.pdf"]["project"] == "Cherrywood T3 (job 274)"
+    page = admin.get("/api/clients", params={"name": "Glenveagh", "from": "2026-01-01", "to": "2026-12-31"}).json()
+    assert page["jobs"][0]["unread"] == 1 and any(d["group"] == "unread" for d in page["jobs"][0]["documents"])
     assert [d["name"] for d in jp["documents"] if d["group"] == "record"] == ["Vista Turnover.xlsx › Retention › 274 Cherrywood T3"]  # the Retention row, listed with its story
     assert admin.get("/api/jobs", params={"name": "No Such Job"}).status_code == 404
     # the header switch: every figure with VAT instead

@@ -112,14 +112,15 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
     totals = {"revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0}
     for d in mine:
         record = d.get("model") in jobs.SHEET_MODELS and d.get("treatment") not in MONEY_TREATMENTS and bool(d.get("project"))  # a job's workbook row that counts nothing
-        if d.get("treatment") not in MONEY_TREATMENTS and not record:
-            continue
+        paper = d.get("treatment") not in MONEY_TREATMENTS and not record  # a document with no money in it: a delivery note, a certificate, a note
         ed = _eff_date(d)
         if not record and ((date_from and (ed or "") < date_from) or (date_to and ed and ed > date_to)):
             continue
         amt = (d.get("net_amount") or 0) * (d.get("sign") or 0)
         if record:
             group = "record"  # listed so the row's story (contract, retention, why nothing counted) can be read
+        elif paper:
+            group = "document"  # listed with its link, counts nothing
         elif d["treatment"] == "revenue" and d.get("model") not in jobs.SHEET_MODELS:
             group = "invoice"  # an invoice document to the client: evidence, listed with the job, but the workbook carries the turnover
         elif d["treatment"] == "revenue":
@@ -133,8 +134,8 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
             m["revenue" if group == "revenue" else "costs"] += amt
         rows.append({"id": d["id"], "name": d["name"], "date": ed, "undated": not d.get("issue_date"), "doc_type": d.get("doc_type"), "treatment": d["treatment"],
                      "group": group, "counterparty": d.get("counterparty"), "document_number": d.get("document_number"), "category": d.get("category"),
-                     "net_amount": None if record else d.get("net_amount"), "total": None if record else d.get("total"), "payment_status": d.get("payment_status"),
-                     "web_link": d.get("web_link"), "flags": d.get("flags") or [], "confidence": d.get("confidence"), "summary": d.get("summary") if record else None})
+                     "net_amount": None if record or paper else d.get("net_amount"), "total": None if record or paper else d.get("total"), "payment_status": d.get("payment_status"),
+                     "web_link": d.get("web_link"), "flags": d.get("flags") or [], "confidence": d.get("confidence"), "summary": d.get("summary") if record or paper else None})
     rows.sort(key=lambda r: (r["group"] != "record", r["date"] or "", r["id"]), reverse=True)  # workbook rows first, then newest first
     totals = {k: _r(v) for k, v in totals.items()}
     month_rows = [{**m, "revenue": _r(m["revenue"]), "costs": _r(m["costs"])} for m in sorted(months.values(), key=lambda m: m["month"])]
@@ -180,7 +181,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         sheet = j.get("sheet") or {}
         on_sheet = any(y in years for y in (j.get("sheets") or {}))  # on a "Turnover and WIH" sheet of one of the period's years
         single_year = bool(date_from and date_to and date_from[:4] == date_to[:4])
-        money_rows = [r for r in rows if r["group"] != "record"]
+        money_rows = [r for r in rows if r["group"] not in ("record", "document")]
         if single_year:
             listed = on_sheet or (name == jobs.NO_PROJECT and bool(money_rows))  # exactly that year's sheet, as many projects as it has; plus the catch-all
         else:
@@ -202,7 +203,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "turnover_to_date": all_time["revenue"],  # every year's figures for the job
                                 "records": sum(1 for r in rows if r["group"] == "record"),
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
-                                **totals, "months": months, "docs": sum(1 for r in rows if r["group"] != "record")})
+                                **totals, "months": months, "docs": sum(1 for r in rows if r["group"] not in ("record", "document"))})
         if documents:
             job_row["documents"] = rows
         c = out.setdefault(client, {"name": client, "jobs": [], "contract": 0.0, "variations": 0.0, "wih": 0.0, "turnover_to_date": 0.0, "revenue": 0.0,
@@ -271,7 +272,22 @@ def year_table(docs: list[dict[str, Any]], year: int, vat: str = "excl") -> dict
     return {"year": year, "sheet": sheet_name, "months": months, "other_columns": other_columns, "rows": rows, "totals": t, "vat": vat}
 
 
-def client_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, date_to: str | None, vat: str = "excl") -> dict[str, Any] | None:
+def unread_rows(unread: list[dict[str, Any]], job_dir: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """{job name: rows} for the documents the reader has not read whose file name or folder names a job."""
+    out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for d in unread:
+        pass
+    for did, job in jobs.unread_on_job(unread, job_dir).items():
+        d = next(x for x in unread if x["id"] == did)
+        out[job].append({"id": d["id"], "name": d["name"], "date": (d.get("modified_at") or "")[:10] or None, "undated": True, "doc_type": None, "treatment": None,
+                         "group": "unread", "counterparty": None, "document_number": None, "category": None, "net_amount": None, "total": None,
+                         "payment_status": None, "web_link": d.get("web_link"), "flags": [], "confidence": None,
+                         "summary": f"{d['status']}: {d['error']}" if d.get("error") else d["status"], "status": d["status"]})
+    return out
+
+
+def client_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, date_to: str | None, vat: str = "excl",
+                  unread: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """One client's page: the tree above for that client, plus the documents that name the client but sit on none of
     its projects (an invoice to the client with no job number, say)."""
     c = next((x for x in clients(docs, date_from, date_to, vat, documents=True) if x["name"] == name), None)
@@ -280,11 +296,17 @@ def client_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, 
     on_jobs = {d["id"] for p in c["jobs"] for d in p["documents"]}
     others = [d for d in with_vat(docs, vat) if (d.get("counterparty") or "") == name and d["id"] not in on_jobs and not d.get("duplicate_of")]
     _, _, c["other_documents"] = _money(others, date_from, date_to)
+    if unread:
+        by_job = unread_rows(unread, jobs.directory(docs))
+        for pj in c["jobs"]:
+            pj["documents"] = pj.get("documents", []) + by_job.get(pj["name"], [])
+            pj["unread"] = len(by_job.get(pj["name"], []))
     c["vat"] = vat
     return c
 
 
-def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, date_to: str | None, vat: str = "excl") -> dict[str, Any] | None:
+def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, date_to: str | None, vat: str = "excl",
+               unread: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """One job's page: what the turnover workbook says about it (client, contract, quoted margin, valued / paid / due /
     retention from the Retention sheet) and, for the period, its revenue, its costs split materials / labour / other,
     the real margin, the month-by-month figures and every document behind them. None when nothing is known."""
@@ -313,8 +335,12 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     totals, months, rows = _money(mine, date_from, date_to)
     out.update(totals)
     _with_margin(out)
-    out["months"], out["documents"], out["docs"] = months, rows, sum(1 for r in rows if r["group"] != "record")
+    out["months"], out["documents"], out["docs"] = months, rows, sum(1 for r in rows if r["group"] not in ("record", "document"))
     out["sheet_mismatch"] = out["sheet_value"] is not None and abs(out["sheet_value"] - out["revenue"]) > 1
+    if unread:
+        extra = unread_rows(unread, job_dir).get(name, [])
+        out["documents"] = out["documents"] + extra
+        out["unread"] = len(extra)
     return out
 
 

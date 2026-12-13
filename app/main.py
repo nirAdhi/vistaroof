@@ -413,7 +413,7 @@ def client_pages(name: str | None = Query(None, min_length=1, max_length=300), d
     docs = db.all_done_documents()
     if name is None:
         return analytics.clients(docs, date_from or None, date_to or None, vat=vat)
-    out = analytics.client_detail(docs, name, date_from or None, date_to or None, vat=vat)
+    out = analytics.client_detail(docs, name, date_from or None, date_to or None, vat=vat, unread=db.unread_documents())
     if out is None:
         raise HTTPException(404, "no such client")
     return out
@@ -423,7 +423,7 @@ def client_pages(name: str | None = Query(None, min_length=1, max_length=300), d
 def job_page(name: str = Query(..., min_length=1, max_length=300), date_from: str | None = Query(None, alias="from"),
              date_to: str | None = Query(None, alias="to"), vat: str = Query("excl", pattern="^(excl|incl)$")) -> dict[str, Any]:
     """One job: the workbook's figures for it and, for the period, its revenue, costs and every document behind them."""
-    out = analytics.job_detail(db.all_done_documents(), name, date_from or None, date_to or None, vat=vat)
+    out = analytics.job_detail(db.all_done_documents(), name, date_from or None, date_to or None, vat=vat, unread=db.unread_documents())
     if out is None:
         raise HTTPException(404, "no such job")
     return out

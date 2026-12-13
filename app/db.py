@@ -733,6 +733,17 @@ def list_documents(filters: dict[str, Any]) -> list[dict[str, Any]]:
         return [row_to_dict(r) for r in conn.execute(sql, vals).fetchall()]  # nosec B608 - WHERE built from fixed fragments + bound values
 
 
+def unread_documents() -> list[dict[str, Any]]:
+    """Documents the reader has not read (error, skipped, waiting), with what the tree needs to place them on a job."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, source_ref, name, folder, web_link, status, error, modified_at FROM documents "
+            "WHERE status IN ('error', 'skipped', 'pending', 'processing') AND source != 'demo' AND source_id NOT LIKE ?",
+            ("%" + SHEET_SEP + "%",),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def all_done_documents() -> list[dict[str, Any]]:
     """Everything the analytics need, for successfully read documents only."""
     with connect() as conn:

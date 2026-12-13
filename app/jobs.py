@@ -192,8 +192,6 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
             if key and key in jobs and d.get("project") != jobs[key]["name"]:
                 out[d["id"]] = jobs[key]["name"]
             continue
-        if d.get("direction") == "none":
-            continue
         key = ref_from(d.get("project"), d.get("name"), d.get("folder"))
         if not key and by_code:  # no job number: the site code the sheet's description uses ("XYZ051") is as good
             for t in (d.get("project"), d.get("name"), d.get("folder"), d.get("document_number"), d.get("summary")):
@@ -211,8 +209,31 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
     return out
 
 
+def unread_on_job(unread: list[dict[str, Any]], jobs: dict[str, dict[str, Any]]) -> dict[int, str]:
+    """{document id: job name} for documents the reader has not read (error, skipped, waiting) whose file name or
+    folder names a job: they belong on the job's page too, with their link, even before they can be read."""
+    out: dict[int, str] = {}
+    by_code = {j["code"]: k for k, j in jobs.items() if j.get("code")}
+    for d in unread:
+        key = ref_from(d.get("name"), d.get("folder"))
+        if not key:
+            for t in (d.get("name"), d.get("folder")):
+                code = site_code(t)
+                if code and code in by_code:
+                    key = by_code[code]
+                    break
+        if not key:
+            for t in (d.get("name"), d.get("folder")):
+                key = by_site_name(t, jobs)
+                if key:
+                    break
+        if key and key in jobs:
+            out[d["id"]] = jobs[key]["name"]
+    return out
+
+
 def refresh() -> int:
-    """Put every cost (and quote) document that names a known job on that job. Returns how many changed."""
+    """Put every document that names a known job on that job. Returns how many changed."""
     docs = db.all_done_documents()
     changes = link(docs)
     if changes:

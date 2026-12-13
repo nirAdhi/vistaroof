@@ -741,7 +741,7 @@
 
   // ------------------------------------------------------------ the project tree: clients → projects → invoices
   const thisMonth = () => new Date().toISOString().slice(0, 7);
-  const GROUPS = { revenue: "Turnover", invoice: "Invoice", record: "Workbook row", materials: "Materials", labour: "Labour", other_costs: "Other costs", quotes: "Quotes" };
+  const GROUPS = { revenue: "Turnover", invoice: "Invoice", record: "Workbook row", document: "Document", unread: "Not read yet", materials: "Materials", labour: "Labour", other_costs: "Other costs", quotes: "Quotes" };
   const progressOf = (turned, budget) => budget ? Math.min(100, Math.max(0, turned / budget * 100)) : null;
   const progressCell = (turned, budget) => {
     const p = progressOf(turned, budget);
@@ -772,12 +772,13 @@
   const docCols = (withProject) => [
     { key: "date", label: "Date", render: (d) => d.date ? (d.undated ? `<span class="muted" title="No date on the document; placed by the file's date">~${fmtDate(d.date)}</span>` : fmtDate(d.date)) : "—" },
     ...(withProject ? [{ key: "job", label: "Project", render: (d) => d.job ? `<a href="#" data-job="${esc(d.job)}">${esc(d.job)}</a>` : "" }] : []),
-    { key: "group", label: "What", render: (d) => `<span class="chip ${d.group === "revenue" ? "in" : d.group === "quotes" || d.group === "record" ? "pipe" : "out"}">${GROUPS[d.group] || label(d.group)}</span>` },
+    { key: "group", label: "What", render: (d) => `<span class="chip ${d.group === "revenue" ? "in" : d.group === "unread" ? "warn" : d.group === "quotes" || d.group === "record" || d.group === "document" ? "pipe" : "out"}">${GROUPS[d.group] || label(d.group)}</span>` },
     { key: "counterparty", label: "Who", render: (d) => d.counterparty ? companyLink(d.counterparty) : "" },
-    { key: "name", label: "Document", render: (d) => `${docLink(d)}${d.document_number ? `<div class="muted small">${esc(d.document_number)}</div>` : ""}${d.summary ? `<div class="muted small">${esc(d.summary)}</div>` : ""}` },
+    { key: "name", label: "Document", render: (d) => `${d.group === "unread" ? esc(d.name) : docLink(d)}${d.document_number ? `<div class="muted small">${esc(d.document_number)}</div>` : ""}${d.summary ? `<div class="muted small">${esc(d.summary)}</div>` : ""}` },
+    { key: "web_link", label: "Link", render: (d) => d.web_link ? `<a href="${esc(d.web_link)}" target="_blank" rel="noopener" title="Open the file where it lives (SharePoint / Drive)">Open ↗</a>` : "" },
     { key: "net_amount", label: "Net", num: true, render: (d) => d.net_amount != null ? money(d.net_amount) : "" },
     { key: "total", label: "Total", num: true, render: (d) => d.total != null ? money(d.total) : "" },
-    { key: "id", label: "", render: (d) => ((d.flags || []).includes("vat_unknown") ? `<span class="flag" title="The reader found no VAT breakdown; this figure may include VAT">VAT?</span> ` : "") + previewBtn(d) },
+    { key: "id", label: "", render: (d) => ((d.flags || []).includes("vat_unknown") ? `<span class="flag" title="The reader found no VAT breakdown; this figure may include VAT">VAT?</span> ` : "") + (d.group === "unread" ? "" : previewBtn(d)) },
   ];
   async function openClient(name) {
     state.client = name;
@@ -809,10 +810,10 @@
         <div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"}${c.contract ? ` · total contract ${money(c.contract, false)}` : ""} · value ${money(c.revenue, false)} in the period · ${docs.length} invoices and documents · ${vatWord()} · the columns are the sheet's own</div></div></div>
         <div class="table-scroll">${tableHtml(projectCols, c.jobs, { rowAttr: (pj) => `class="row-link" data-job="${esc(pj.name)}"`, empty: "No projects in this period" })}</div></div>
       <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">Everything linked with this client in the period, newest first. Click one for its figures, or the eye for the file.</div></div></div>
-        <div class="table-scroll">${tableHtml(docCols(true), docs, { rowAttr: (d) => `class="row-link" data-id="${d.id}"`, empty: "Nothing linked with this client in the period" })}</div></div>`;
+        <div class="table-scroll">${tableHtml(docCols(true), docs, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing linked with this client in the period" })}</div></div>`;
     $("#clientBack").addEventListener("click", () => showView("clients"));
     $$("#client [data-job]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJob(el.dataset.job); }));
-    $$("#client tr[data-id]").forEach((tr) => tr.addEventListener("click", () => openDoc(+tr.dataset.id)));
+    $$("#client tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; openDoc(+tr.dataset.id); }));
     bindDocLinks($("#client")); bindPreviews($("#client"), docs); bindCompanies($("#client"));
     makeSortable($("#client"));
     showView("client");
@@ -837,9 +838,9 @@
         ${months.length ? `<div class="muted small" style="margin-top:12px">Turnover by month: ${months.map((m) => `${esc(monthLabel(m.month))} ${money(m.revenue, false)}${m.month > thisMonth() ? " (projected)" : ""}`).join(" · ")}</div>` : ""}
         ${j.sheet_mismatch && sh.cells ? `<div class="small" style="margin-top:8px">Month cells as read from the sheet: ${Object.entries(sh.cells).map(([k, v]) => `${esc(k.length === 7 ? monthLabel(k) : k)} “${esc(v)}”`).join(" · ")}</div>` : ""}</div>
       <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">Everything on this project in the period: the turnover figures from the workbook and the invoices behind the costs. Click one for its figures, or the eye for the file.</div></div></div>
-        <div class="table-scroll">${tableHtml(docCols(false), j.documents, { rowAttr: (d) => `class="row-link" data-id="${d.id}"`, empty: "Nothing on this project in the period" })}</div></div>`;
+        <div class="table-scroll">${tableHtml(docCols(false), j.documents, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing on this project in the period" })}</div></div>`;
     $("#jobBack").addEventListener("click", () => (state.client && j.client === state.client ? showView("client") : showView("clients")));
-    $$("#job tr[data-id]").forEach((tr) => tr.addEventListener("click", () => openDoc(+tr.dataset.id)));
+    $$("#job tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; openDoc(+tr.dataset.id); }));
     bindDocLinks($("#job")); bindPreviews($("#job"), j.documents); bindCompanies($("#job"));
     showView("job");
   }

@@ -303,6 +303,7 @@ tr.selected td { background: var(--gold-soft); }
 .link-btn { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
 .link-btn:hover { text-decoration: underline; }
 tr.total-row td { font-weight: 600; border-top: 2px solid var(--border); }
+.chip.warn { background: #fdecc8; color: #7a4b00; }
 th.sortable { cursor: pointer; user-select: none; }
 th.sortable:hover { color: var(--text); }
 th.sortable[data-dir="asc"]::after { content: " ▲"; font-size: 10px; }
