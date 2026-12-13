@@ -419,6 +419,18 @@ def client_pages(name: str | None = Query(None, min_length=1, max_length=300), d
     return out
 
 
+@app.get("/api/folders", dependencies=[Depends(require_login)])
+def folder_pages(name: str | None = Query(None, min_length=1, max_length=600), vat: str = Query("excl", pattern="^(excl|incl)$")) -> Any:
+    """Every source folder with how many of its files are read and on a project (no name), or one folder's files (name=)."""
+    docs, unread = db.all_done_documents(), db.unread_documents()
+    if name is None:
+        return analytics.folders(docs, unread)
+    out = analytics.folder_documents(docs, unread, name, vat=vat)
+    if out is None:
+        raise HTTPException(404, "no such folder")
+    return out
+
+
 @app.get("/api/jobs", dependencies=[Depends(require_login)])
 def job_page(name: str = Query(..., min_length=1, max_length=300), date_from: str | None = Query(None, alias="from"),
              date_to: str | None = Query(None, alias="to"), vat: str = Query("excl", pattern="^(excl|incl)$")) -> dict[str, Any]:

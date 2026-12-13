@@ -772,7 +772,31 @@ def extract_with(provider: str, meta: FileMeta, content: FileContent) -> tuple[d
         raise ValueError(f"{NEEDS_VISION_PREFIX}: {exc} — {config.PROVIDER_LABELS[provider]} reads text only; choose Claude or Gemini for this file.") from exc
 
 
+def plain_text(meta: FileMeta, content: FileContent) -> str:
+    """The document's own text when it has one (a text file, a PDF with a text layer), else "" — never an error."""
+    try:
+        if content.text is not None:
+            return content.text
+        if content.mime == "application/pdf" and content.data:
+            return "\n".join(textract.pdf_pages(content.data))
+        return textract.document_text(meta, content)
+    except Exception:  # a scan, a photo, a broken file: nothing to search in
+        return ""
+
+
 def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
+    """Read one document with the configured reader(s), then note the job references its own text carries
+    (``jobs.refs_in_text``) so it can be linked to its job even when the reader's project field is empty."""
+    from . import jobs  # here, not at the top: jobs imports db
+
+    fields, model = _extract(meta, content)
+    refs = jobs.refs_in_text(plain_text(meta, content))
+    if refs:
+        fields["text_refs"] = refs
+    return fields, model
+
+
+def _extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
     """Read one document with the chosen reader, falling back to the second one when the first cannot.
 
     Falls back on ``ApiUnavailable`` (unreachable, unfunded, key rejected, model missing) and on

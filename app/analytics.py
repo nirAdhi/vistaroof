@@ -18,7 +18,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from . import jobs, settings
+from . import db, jobs, settings
 
 OPEN_STATUSES = {"unpaid", "partial", "overdue", "unknown"}
 VAT_MODES = ("excl", "incl")  # the one switch in the header: every figure before VAT (Cormac's default) or with VAT
@@ -203,12 +203,14 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "turnover_to_date": all_time["revenue"],  # every year's figures for the job
                                 "records": sum(1 for r in rows if r["group"] == "record"),
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
-                                **totals, "months": months, "docs": sum(1 for r in rows if r["group"] not in ("record", "document"))})
+                                **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in INVOICE_GROUPS),
+                                "suppliers": sorted({r["counterparty"] for r in rows if r["group"] in INVOICE_GROUPS and r["counterparty"]})})
         if documents:
             job_row["documents"] = rows
         c = out.setdefault(client, {"name": client, "jobs": [], "contract": 0.0, "variations": 0.0, "wih": 0.0, "turnover_to_date": 0.0, "revenue": 0.0,
-                                    "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0, "docs": 0, "_months": {}})
+                                    "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0, "docs": 0, "_months": {}, "_suppliers": set()})
         c["jobs"].append(job_row)
+        c["_suppliers"].update(job_row["suppliers"])
         c["contract"] += contract or 0
         c["variations"] += job_row["variations"] or 0
         c["wih"] += job_row["wih"] or 0
@@ -223,9 +225,69 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         for k in ("contract", "variations", "wih", "turnover_to_date", "revenue", "expenses", "materials", "labour", "other_costs", "pipeline"):
             c[k] = _r(c[k])
         c["months"] = [{**m, "revenue": _r(m["revenue"]), "costs": _r(m["costs"])} for m in sorted(c.pop("_months").values(), key=lambda m: m["month"])]
+        c["suppliers"] = len(c.pop("_suppliers"))
         rows.append(_with_margin(c))
     rows.sort(key=lambda c: (c["name"] == jobs.NO_CLIENT, -(c["revenue"] + c["expenses"]), c["name"]))
     return rows
+
+
+INVOICE_GROUPS = ("invoice", "materials", "labour", "other_costs", "quotes")  # the documents behind a project, not the workbook's own rows
+
+
+def _unread_row(d: dict[str, Any]) -> dict[str, Any]:
+    return {"id": d["id"], "name": d["name"], "date": (d.get("modified_at") or "")[:10] or None, "undated": True, "doc_type": None, "treatment": None,
+            "group": "unread", "counterparty": None, "document_number": None, "category": None, "net_amount": None, "total": None,
+            "payment_status": None, "web_link": d.get("web_link"), "flags": [], "confidence": None,
+            "summary": f"{d['status']}: {d['error']}" if d.get("error") else d["status"], "status": d["status"]}
+
+
+def folders(docs: list[dict[str, Any]], unread: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Per source folder, the answer to "are these folders considered?": how many files it holds, how many were read,
+    how many of those sit on a project and how many on none, and how many are not read yet (error, skipped,
+    waiting). Workbook rows are not files and are left out."""
+    job_dir, per_job = _docs_by_job(docs)
+    names = {j["name"] for j in job_dir.values()}
+    on_job = {d["id"] for name, ds in per_job.items() if name in names for d in ds}
+    out: dict[str, dict[str, Any]] = {}
+
+    def row(folder: str) -> dict[str, Any]:
+        folder = folder or "(no folder)"
+        return out.setdefault(folder, {"folder": folder, "files": 0, "read": 0, "on_project": 0, "no_project": 0, "unread": 0})
+    for d in docs:
+        if db.SHEET_SEP in (d.get("source_id") or ""):
+            continue
+        f = row(d.get("folder") or "")
+        f["files"] += 1
+        f["read"] += 1
+        f["on_project" if d["id"] in on_job else "no_project"] += 1
+    for d in unread:
+        f = row(d.get("folder") or "")
+        f["files"] += 1
+        f["unread"] += 1
+    return sorted(out.values(), key=lambda f: f["folder"].lower())
+
+
+def folder_documents(docs: list[dict[str, Any]], unread: list[dict[str, Any]], folder: str, vat: str = "excl") -> dict[str, Any] | None:
+    """One folder's files: each with the project it sits on (or none), its figures and its link; the ones on no
+    project first, then the ones not read yet, then the rest, newest first within each."""
+    docs = with_vat(docs, vat)
+    job_dir, per_job = _docs_by_job(docs)
+    names = {j["name"] for j in job_dir.values()}
+    job_of = {d["id"]: name for name, ds in per_job.items() if name in names for d in ds}
+    mine = [d for d in docs if (d.get("folder") or "(no folder)") == folder and db.SHEET_SEP not in (d.get("source_id") or "")]
+    unread_mine = [d for d in unread if (d.get("folder") or "(no folder)") == folder]
+    if not mine and not unread_mine:
+        return None
+    _, _, rows = _money(mine, None, None)
+    for r in rows:
+        r["job"] = job_of.get(r["id"], "")
+    placed = jobs.unread_on_job(unread_mine, job_dir)  # a file not read yet still lands on the job its name or folder carries
+    for d in unread_mine:
+        rows.append({**_unread_row(d), "job": placed.get(d["id"], "")})
+    rows.sort(key=lambda r: (r["date"] or "", r["id"]), reverse=True)  # newest first ...
+    rows.sort(key=lambda r: 2 if r["job"] else (1 if r["group"] == "unread" else 0))  # ... within: on no project, not read yet, on a project
+    return {"folder": folder, "files": len(rows), "on_project": sum(1 for r in rows if r["job"]), "unread": len(unread_mine),
+            "no_project": sum(1 for r in rows if not r["job"] and r["group"] != "unread"), "documents": rows, "vat": vat}
 
 
 def years(docs: list[dict[str, Any]]) -> list[int]:
@@ -279,10 +341,7 @@ def unread_rows(unread: list[dict[str, Any]], job_dir: dict[str, dict[str, Any]]
         pass
     for did, job in jobs.unread_on_job(unread, job_dir).items():
         d = next(x for x in unread if x["id"] == did)
-        out[job].append({"id": d["id"], "name": d["name"], "date": (d.get("modified_at") or "")[:10] or None, "undated": True, "doc_type": None, "treatment": None,
-                         "group": "unread", "counterparty": None, "document_number": None, "category": None, "net_amount": None, "total": None,
-                         "payment_status": None, "web_link": d.get("web_link"), "flags": [], "confidence": None,
-                         "summary": f"{d['status']}: {d['error']}" if d.get("error") else d["status"], "status": d["status"]})
+        out[job].append(_unread_row(d))
     return out
 
 
@@ -335,7 +394,8 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     totals, months, rows = _money(mine, date_from, date_to)
     out.update(totals)
     _with_margin(out)
-    out["months"], out["documents"], out["docs"] = months, rows, sum(1 for r in rows if r["group"] not in ("record", "document"))
+    out["months"], out["documents"], out["docs"] = months, rows, sum(1 for r in rows if r["group"] in INVOICE_GROUPS)
+    out["suppliers"] = sorted({r["counterparty"] for r in rows if r["group"] in INVOICE_GROUPS and r["counterparty"]})
     out["sheet_mismatch"] = out["sheet_value"] is not None and abs(out["sheet_value"] - out["revenue"]) > 1
     if unread:
         extra = unread_rows(unread, job_dir).get(name, [])

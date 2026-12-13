@@ -205,7 +205,18 @@ row with no turnover figure) with the row's summary saying why, so the page tell
 than showing an empty list. Every other document that names the job is there too, whatever it is: an
 invoice or a cost with its figures, a delivery note or certificate ("Document", no figures), and a file
 the reader could not read yet ("Not read yet", with its status), each with a link that opens the file
-where it lives (SharePoint / Drive). The year buttons open that year's sheet in full. No costs, profits or computed margins are shown for now: the figures
+where it lives (SharePoint / Drive). The year buttons open that year's sheet in full.
+
+**Folders.** Under the clients table the Clients page lists every connected folder ("Invoices/2024",
+"Invoices/Invoice Jan - Feb 2026" …) with how many files it holds, how many are read, how many of those
+sit on a project and how many on none, and how many are not read yet. Click a folder for its files one by
+one, the ones on no project first, each with the project it landed on, its figures and its link: the
+answer to "is this folder considered, and where did its invoices go". A project's row and page also say
+how many invoices it has and from how many suppliers (the names on hover / on the page). An invoice's own
+text is searched for the job as well when the file is read: "Your ref: C242", "Job No 118-2" or
+"Site: XYZ051" on a line that reads like a reference links it (a product code "C120" in a line of goods
+does not); the references found are kept in documents.text_refs. Files read before this existed get it on
+their next read (Sync now → Full re-read of the source). No costs, profits or computed margins are shown for now: the figures
 are the sheet's and the documents behind them, so the tracker can be read against the workbook; those
 views come back as they are asked for. The dashboard is the Clients tab and its pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
 periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's

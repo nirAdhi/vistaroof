@@ -8,7 +8,8 @@ invoice text, in the file name ("C266 Fixfast inv 4471.pdf") or in the folder â€
 put on its job: the reader's project text, the file name and the folder are searched for a job number, and
 when the turnover workbook knows that job the document's project becomes the job's own name. Failing a job
 number, the site code the sheet's own description uses ("XYZ051", "QRS060": letters then digits, unique to
-one job) does the same; failing that, the site the reader named (or the file name or folder) is matched
+one job) does the same; both are also looked for in the document's own text, where a supplier writes "Your
+ref: C242" or "Site: XYZ051" (``refs_in_text``, stored as documents.text_refs when the file is read); failing that, the site the reader named (or the file name or folder) is matched
 against the sheets' descriptions word by word, and only when exactly one job fits. A document with none of
 these stays under "(no project stated)".
 
@@ -82,6 +83,41 @@ def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]]) -> str | Non
         if jw <= words or (len(words) >= 2 and words <= jw):
             hits.append(key)
     return hits[0] if len(hits) == 1 else None
+
+
+def site_codes(text: str | None) -> list[str]:
+    """Every site code in the text, one spelling each ("XYZ051"), in order; job numbers ("C274") left out."""
+    out: list[str] = []
+    for m in SITE_CODE.finditer((text or "").upper()):
+        code = m.group(1) + m.group(2)
+        if not JOB_REF.fullmatch(m.group(0)) and code not in out:
+            out.append(code)
+    return out
+
+
+_REF_LINE = re.compile("(ref|order|site|job|project|quot|deliver|contract|purchase|address|location|account)", re.I)
+
+
+def refs_in_text(text: str | None, limit: int = 12) -> str:
+    """The job references a document's own text carries, for linking an invoice when neither the reader's project
+    field nor the file name names the job: "Your ref: C242", "Job No 118-2", "Site: XYZ051". A bare "C242" counts
+    only on a line that reads like a reference (ref, order, site, job, project, quote, delivery, contract, address);
+    a product code "C120" in a line of goods does not. Returns "job 242; job 118.2; XYZ051" (at most ``limit`` each)."""
+    numbers: list[str] = []
+    codes: list[str] = []
+    for line in (text or "").splitlines():
+        reffy = bool(_REF_LINE.search(line))
+        for m in JOB_REF.finditer(line):
+            if not reffy and not m.group(0).lower().startswith("job"):
+                continue
+            key = normalise(m.group(1) + (f".{m.group(2)}" if m.group(2) else ""))
+            if key and key not in numbers:
+                numbers.append(key)
+        if reffy:
+            for code in site_codes(JOB_REF.sub(" ", line)):
+                if code not in codes:
+                    codes.append(code)
+    return "; ".join([f"job {n}" for n in numbers[:limit]] + codes[:limit])
 
 
 def site_code(text: str | None) -> str | None:
@@ -198,11 +234,11 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
             if key and key in jobs and d.get("project") != jobs[key]["name"]:
                 out[d["id"]] = jobs[key]["name"]
             continue
-        key = ref_from(d.get("project"), d.get("name"), d.get("folder"))
+        key = ref_from(d.get("project"), d.get("name"), d.get("folder"), d.get("text_refs"))  # text_refs: the document's own text
         if not key and by_code:  # no job number: the site code the sheet's description uses ("XYZ051") is as good
-            for t in (d.get("project"), d.get("name"), d.get("folder"), d.get("document_number"), d.get("summary")):
-                code = site_code(t)
-                if code and code in by_code:
+            for t in (d.get("project"), d.get("name"), d.get("folder"), d.get("document_number"), d.get("summary"), d.get("text_refs")):
+                code = next((c for c in site_codes(t) if c in by_code), None)
+                if code:
                     key = by_code[code]
                     break
         if not key:  # failing both: the site the reader named, or the file name / folder, is one job's description

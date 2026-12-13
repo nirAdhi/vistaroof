@@ -29,7 +29,7 @@
   const vatWord = (upper) => { const w = state.vat === "incl" ? "incl. VAT" : "net of VAT"; return upper ? w[0].toUpperCase() + w.slice(1) : w; };
   const vatQuery = (p) => { if (state.vat === "incl") p.set("vat", "incl"); return p; };
   const full = () => !!(state.config && state.config.full_dashboard);  // Admin → Dashboard → "Show the full dashboard"
-  const SIMPLE_VIEWS = ["clients", "client", "job", "year"];  // the project tracker: clients → projects → documents, and a year's sheet
+  const SIMPLE_VIEWS = ["clients", "client", "job", "year", "folder"];  // the project tracker: clients → projects → documents, and a year's sheet
   function applyMode() { document.body.classList.toggle("simple", !full()); }
   function applyVatLabels() {
     $("#vatBtn").textContent = state.vat === "incl" ? "With VAT" : "Before VAT";
@@ -767,6 +767,44 @@
     <p class="muted small" style="margin:10px 0 0">Budget = the project's total contract (variations included) on the turnover workbook. Progress = turned over so far against that budget. Remaining = what is still to turn over. Click a client to see its projects, a project to see its invoices. An invoice lands on a job by its job number (C265), by the sheet's site code (ARN051) or by the site name the reader found; the rest sit under “(no client)”.</p>`;
     $$("#clients [data-client]").forEach((tr) => tr.addEventListener("click", () => openClient(tr.dataset.client)));
     makeSortable($("#clients"));
+    renderFolders();
+  }
+
+  // ------------------------------------------------------------ the source folders: what is read and what sits on a project
+  function renderFolders() {
+    const rows = state.folders || [];
+    const el = $("#folders");
+    if (!rows.length) { el.innerHTML = ""; return; }
+    const sum = (k) => rows.reduce((a, f) => a + (f[k] || 0), 0);
+    el.innerHTML = `<div class="card-head" style="margin-top:18px"><div><h2>Folders</h2><div class="sub">Every connected folder, all time: how many of its files are read, how many of those sit on a project, and how many are not read yet. Click a folder to see its files one by one.</div></div></div>
+    <div class="table-scroll">${tableHtml([
+      { key: "folder", label: "Folder" },
+      { key: "files", label: "Files", num: true },
+      { key: "read", label: "Read", num: true },
+      { key: "on_project", label: "On a project", num: true, render: (f) => f.on_project ? `<b>${f.on_project}</b>` : "0" },
+      { key: "no_project", label: "On no project", num: true, render: (f) => f.no_project ? `<span class="neg">${f.no_project}</span>` : "0" },
+      { key: "unread", label: "Not read yet", num: true, render: (f) => f.unread ? `<span class="neg">${f.unread}</span>` : "0" },
+    ], rows, { rowAttr: (f) => `class="row-link" data-folder="${esc(f.folder)}"` })}</div>
+    <p class="muted small" style="margin:10px 0 0">${sum("files")} files in all · ${sum("on_project")} on a project · ${sum("no_project")} read but on no project (no job number, site code or site name found in the file, its name or its folder) · ${sum("unread")} not read yet.</p>`;
+    $$("#folders [data-folder]").forEach((tr) => tr.addEventListener("click", () => openFolder(tr.dataset.folder)));
+    makeSortable(el);
+  }
+
+  async function openFolder(name) {
+    state.folder = name;
+    let f;
+    try { f = await api(`/api/folders?${vatQuery(new URLSearchParams({ name }))}`); } catch (err) { toast(err.message, 6000); return; }
+    const docs = f.documents;
+    $("#folder").innerHTML = `
+      <div class="card"><div class="card-head"><div><button class="link-btn" id="folderBack">← All clients</button><h2 style="margin-top:4px">${esc(f.folder)}</h2>
+        <div class="sub">${f.files} files · ${f.on_project} on a project · ${f.no_project} on no project · ${f.unread} not read yet · ${vatWord()}. The files on no project come first, then the ones not read yet. Click one for its figures, or Open for the file.</div></div></div>
+        <div class="table-scroll">${tableHtml(docCols(true), docs, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing in this folder" })}</div></div>`;
+    $("#folderBack").addEventListener("click", () => showView("clients"));
+    $$("#folder [data-job]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJob(el.dataset.job); }));
+    $$("#folder tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; openDoc(+tr.dataset.id); }));
+    bindDocLinks($("#folder")); bindPreviews($("#folder"), docs); bindCompanies($("#folder"));
+    makeSortable($("#folder"));
+    showView("folder");
   }
 
   const docCols = (withProject) => [
@@ -804,10 +842,11 @@
       has("contract") && { key: "progress", label: "Progress to date", render: (pj) => progressCell(pj.turnover_to_date, pj.contract) },
       has("wih") && { key: "wih", label: "Remaining", num: true, render: (pj) => pj.wih ? money(pj.wih) : "" },
       { key: "docs", label: "Invoices", num: true },
+      { key: "suppliers", label: "Suppliers", num: true, render: (pj) => pj.suppliers && pj.suppliers.length ? `<span title="${esc(pj.suppliers.join(", "))}">${pj.suppliers.length}</span>` : "0" },
     ].filter(Boolean);
     $("#client").innerHTML = `
       <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="clientBack">← All clients</button><h2 style="margin-top:4px">${esc(c.name)}</h2>
-        <div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"}${c.contract ? ` · total contract ${money(c.contract, false)}` : ""} · value ${money(c.revenue, false)} in the period · ${docs.length} invoices and documents · ${vatWord()} · the columns are the sheet's own</div></div></div>
+        <div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"}${c.contract ? ` · total contract ${money(c.contract, false)}` : ""} · value ${money(c.revenue, false)} in the period · ${c.docs} invoice${c.docs === 1 ? "" : "s"} from ${c.suppliers} supplier${c.suppliers === 1 ? "" : "s"} · ${docs.length} documents in all · ${vatWord()} · the columns are the sheet's own</div></div></div>
         <div class="table-scroll">${tableHtml(projectCols, c.jobs, { rowAttr: (pj) => `class="row-link" data-job="${esc(pj.name)}"`, empty: "No projects in this period" })}</div></div>
       <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">Everything linked with this client in the period, newest first. Click one for its figures, or the eye for the file.</div></div></div>
         <div class="table-scroll">${tableHtml(docCols(true), docs, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing linked with this client in the period" })}</div></div>`;
@@ -834,7 +873,7 @@
     $("#job").innerHTML = `
       <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="jobBack">← ${back}</button><h2 style="margin-top:4px">${esc(j.name)}</h2>
         <div class="sub">${j.client ? `Client ${esc(j.client)} · ` : ""}${esc([sh.sheet, r && r.sheet].filter(Boolean).join(" · "))}${r && r.note ? ` · ${esc(r.note)}` : ""} · ${vatWord()}</div></div>${r ? `<button class="eye" data-preview="${r.id}" title="See the sheet">👁 Sheet</button>` : ""}</div>
-        <div class="kvs">${kv("Budget (total contract)", j.contract)}${kv("of which variations", sh.variations)}${kv("Budget margin", j.quoted_margin == null ? null : `${j.quoted_margin}%`)}${kv("Turned over in the period", j.revenue)}${j.sheet_value != null ? kv("Value on the sheet", `${money(j.sheet_value)}${j.sheet_mismatch ? ` <span class="neg small">differs from the month figures below — compare the documents with the sheet, then Sync now (Full re-read)</span>` : ""}`) : ""}${kv("Turned over to date", j.all_time.revenue)}${kv("Progress", progressCell(j.all_time.revenue, j.contract))}${kv("Remaining", j.wih)}${kv("GP (sheet)", sh.gross_profit)}${kv("Carry over (sheet)", sh.carry_over)}${r ? kv("Valued to date", r.valuations_to_date) + kv("Paid to date", r.paid_to_date) + kv("Retention due", r.retention_due) : ""}</div>
+        <div class="kvs">${kv("Budget (total contract)", j.contract)}${kv("of which variations", sh.variations)}${kv("Budget margin", j.quoted_margin == null ? null : `${j.quoted_margin}%`)}${kv("Turned over in the period", j.revenue)}${j.sheet_value != null ? kv("Value on the sheet", `${money(j.sheet_value)}${j.sheet_mismatch ? ` <span class="neg small">differs from the month figures below — compare the documents with the sheet, then Sync now (Full re-read)</span>` : ""}`) : ""}${kv("Turned over to date", j.all_time.revenue)}${kv("Progress", progressCell(j.all_time.revenue, j.contract))}${kv("Remaining", j.wih)}${kv("Invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}${j.suppliers && j.suppliers.length ? `<div class="muted small" style="font-weight:normal">${esc(j.suppliers.join(", "))}</div>` : ""}`)}${kv("GP (sheet)", sh.gross_profit)}${kv("Carry over (sheet)", sh.carry_over)}${r ? kv("Valued to date", r.valuations_to_date) + kv("Paid to date", r.paid_to_date) + kv("Retention due", r.retention_due) : ""}</div>
         ${months.length ? `<div class="muted small" style="margin-top:12px">Turnover by month: ${months.map((m) => `${esc(monthLabel(m.month))} ${money(m.revenue, false)}${m.month > thisMonth() ? " (projected)" : ""}`).join(" · ")}</div>` : ""}
         ${j.sheet_mismatch && sh.cells ? `<div class="small" style="margin-top:8px">Month cells as read from the sheet: ${Object.entries(sh.cells).map(([k, v]) => `${esc(k.length === 7 ? monthLabel(k) : k)} “${esc(v)}”`).join(" · ")}</div>` : ""}</div>
       <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">Everything on this project in the period: the turnover figures from the workbook and the invoices behind the costs. Click one for its figures, or the eye for the file.</div></div></div>
@@ -1227,16 +1266,17 @@
   $$(".suggestions button").forEach((b) => b.addEventListener("click", () => { $("#askInput").value = b.textContent; askQuestion(); }));
 
   // ------------------------------------------------------------ navigation, period, theme
-  const VIEWS = ["clients", "client", "projects", "year", "overview", "money-in", "money-out", "job", "companies", "documents", "ask", "sync"];
+  const VIEWS = ["clients", "client", "folder", "projects", "year", "overview", "money-in", "money-out", "job", "companies", "documents", "ask", "sync"];
   function showView(name) {
     if (!VIEWS.includes(name)) name = "clients";
     if (name === "job" && !state.job) name = "clients";
     if (name === "client" && !state.client) name = "clients";
     if (name === "year" && !state.year) name = "clients";
+    if (name === "folder" && !state.folder) name = "clients";
     if (!full() && !SIMPLE_VIEWS.includes(name)) name = "clients";
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${name}`));
-    $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === (name === "job" ? "projects" : name === "client" ? "clients" : name)));
-    const hash = name === "job" ? `#job=${encodeURIComponent(state.job)}` : name === "client" ? `#client=${encodeURIComponent(state.client)}` : name === "year" ? `#year=${state.year}` : `#${name}`;
+    $$("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.view === (name === "job" ? "projects" : name === "client" || name === "folder" ? "clients" : name)));
+    const hash = name === "job" ? `#job=${encodeURIComponent(state.job)}` : name === "client" ? `#client=${encodeURIComponent(state.client)}` : name === "folder" ? `#folder=${encodeURIComponent(state.folder)}` : name === "year" ? `#year=${state.year}` : `#${name}`;
     if (location.hash !== hash) history.replaceState(null, "", hash);
     if (name === "documents") loadDocs();
     if (name === "companies") loadCompanies();
@@ -1249,9 +1289,10 @@
     if (h.startsWith("job=")) { openJob(decodeURIComponent(h.slice(4))); return "job"; }
     if (h.startsWith("client=")) { openClient(decodeURIComponent(h.slice(7))); return "client"; }
     if (h.startsWith("year=")) { openYear(+h.slice(5)); return "year"; }
+    if (h.startsWith("folder=")) { openFolder(decodeURIComponent(h.slice(7))); return "folder"; }
     return h;
   };
-  window.addEventListener("hashchange", () => { const v = hashView(); if (v !== "job" && v !== "client" && v !== "year") showView(v); });
+  window.addEventListener("hashchange", () => { const v = hashView(); if (v !== "job" && v !== "client" && v !== "year" && v !== "folder") showView(v); });
 
   function applyPreset(p) {
     const now = new Date(); let from = null, to = null;
@@ -1370,6 +1411,7 @@
     if (state.range.to) p.set("to", state.range.to);
     state.summary = await api(`/api/summary?${p}`);
     state.clients = await api(`/api/clients?${p}`);
+    state.folders = await api("/api/folders");
     if (!state.years) { state.years = (await api("/api/years")).years; renderYearButtons(state.years); }
     renderAll();
     renderClients();
@@ -1378,6 +1420,7 @@
     if ($("#view-job").classList.contains("active") && state.job) openJob(state.job);
     if ($("#view-client").classList.contains("active") && state.client) openClient(state.client);
     if ($("#view-year").classList.contains("active") && state.year) renderYear();
+    if ($("#view-folder").classList.contains("active") && state.folder) openFolder(state.folder);
   }
 
   async function init() {

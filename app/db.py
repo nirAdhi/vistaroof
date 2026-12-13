@@ -144,7 +144,7 @@ DOC_COLUMNS = [
     "error", "processed_at", "processed_modified_at", "model", "doc_type", "direction", "treatment", "sign",
     "counterparty", "counterparty_role", "document_number", "issue_date", "due_date", "currency", "subtotal",
     "vat_amount", "total", "net_amount", "amount_paid", "payment_status", "category", "project", "summary",
-    "confidence", "flags", "line_items", "raw", "overridden", "uploaded_by",
+    "confidence", "flags", "line_items", "raw", "overridden", "uploaded_by", "text_refs",
 ]
 
 # Columns added after the first release; init_db() adds any that are missing (SQLite has no ADD COLUMN IF NOT EXISTS).
@@ -156,7 +156,8 @@ _MIGRATIONS = {
                 ("last_change_found", "TEXT"),  # when the watcher last saw a change in this source (and started its sync)
                 ("workbook_layout", "TEXT")],  # which workbook layout carries the revenue: auto / jobsheets / jobtable (app/jobtable.py)
     "documents": [("uploaded_by", "TEXT"), ("attempts", "INTEGER NOT NULL DEFAULT 0"),
-                  ("duplicate_of", "INTEGER")],  # a job-sheet invoice row that doubles an invoice document: counted once (app/dedupe.py)
+                  ("duplicate_of", "INTEGER"),  # a job-sheet invoice row that doubles an invoice document: counted once (app/dedupe.py)
+                  ("text_refs", "TEXT")],  # job numbers / site codes found in the document's own text when it was read (app/jobs.py)
     "sync_runs": [("source_ref", "INTEGER"), ("source_name", "TEXT"), ("force", "INTEGER DEFAULT 0"), ("message", "TEXT"),
                   ("removed", "INTEGER DEFAULT 0"), ("trigger", "TEXT"), ("files", "TEXT")],
 }
@@ -613,7 +614,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
                 doc_type=?, direction=?, treatment=?, sign=?, counterparty=?, counterparty_role=?,
                 document_number=?, issue_date=?, due_date=?, currency=?, subtotal=?, vat_amount=?, total=?,
                 net_amount=?, amount_paid=?, payment_status=?, category=?, project=?, summary=?, confidence=?,
-                flags=?, line_items=?, raw=?
+                flags=?, line_items=?, raw=?, text_refs=?
                WHERE id=?""",
             (
                 now_iso(), model,
@@ -623,7 +624,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
                 fields.get("vat_amount"), fields.get("total"), fields.get("net_amount"), fields.get("amount_paid"),
                 fields.get("payment_status"), fields.get("category"), fields.get("project"), fields.get("summary"),
                 fields.get("confidence"), json.dumps(fields.get("flags") or []),
-                json.dumps(fields.get("line_items") or []), json.dumps(fields.get("raw") or {}),
+                json.dumps(fields.get("line_items") or []), json.dumps(fields.get("raw") or {}), fields.get("text_refs") or None,
                 doc_id,
             ),
         )
@@ -694,7 +695,7 @@ _DOC_LIST_COLUMNS = ", ".join(
         "id", "source", "source_ref", "source_id", "name", "mime", "folder", "web_link", "size", "modified_at", "status", "error",
         "processed_at", "doc_type", "direction", "treatment", "sign", "counterparty", "counterparty_role", "document_number",
         "issue_date", "due_date", "currency", "subtotal", "vat_amount", "total", "net_amount", "amount_paid", "payment_status",
-        "category", "project", "summary", "confidence", "flags", "overridden", "uploaded_by", "model", "duplicate_of",
+        "category", "project", "summary", "confidence", "flags", "overridden", "uploaded_by", "model", "duplicate_of", "text_refs",
     )
 ) + ", (SELECT x.name FROM documents x WHERE x.id = d.duplicate_of) AS duplicate_name"  # nosec B608 - constant fragment, no user input
 
@@ -751,7 +752,7 @@ def all_done_documents() -> list[dict[str, Any]]:
             """SELECT id, source_ref, source_id, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
                       counterparty_role, document_number, issue_date, due_date, currency, subtotal, vat_amount, total,
                       net_amount, amount_paid, payment_status, category, project, summary, confidence, flags, modified_at,
-                      model, duplicate_of, overridden,
+                      model, duplicate_of, overridden, text_refs,
                       CASE WHEN model IN ('jobtable', 'jobsheet') THEN raw END AS raw
                FROM documents WHERE status='done'"""
         ).fetchall()  # raw only for the workbook rows (small: the parsed row), where the job's contract and margin live
