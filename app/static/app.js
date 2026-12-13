@@ -752,7 +752,9 @@
     const rows = state.clients || [];
     const sum = (k) => rows.reduce((a, c) => a + (c[k] || 0), 0);
     const projects = rows.reduce((a, c) => a + c.jobs.length, 0);
-    $("#clients").innerHTML = `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · budget ${money(sum("contract"), false)} · turned over ${money(sum("revenue"), false)} in the period · ${sum("docs")} invoices and documents · ${vatWord()}</p>
+    const counts = state.config.counts || {};
+    const unread = (counts.error || 0) + (counts.skipped || 0) + (counts.pending || 0) + (counts.processing || 0);
+    $("#clients").innerHTML = `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · budget ${money(sum("contract"), false)} · turned over ${money(sum("revenue"), false)} in the period · ${sum("docs")} invoices and documents · ${vatWord()}${unread ? ` · <span class="neg" title="Documents in the connected folders that have not been read yet or could not be read (error / skipped / waiting). They are on no job until they are read. Admin → Sources shows why.">${unread} documents not read yet</span>` : ""}</p>
     <div class="table-scroll">${tableHtml([
       { key: "name", label: "Client" },
       { key: "jobs", label: "Projects", num: true, render: (c) => String(c.jobs.length) },
@@ -762,7 +764,7 @@
       { key: "wih", label: "Remaining", num: true, render: (c) => c.wih ? money(c.wih) : "—" },
       { key: "docs", label: "Invoices", num: true },
     ], rows, { rowAttr: (c) => `class="row-link" data-client="${esc(c.name)}"`, empty: state.config && state.config.sources && state.config.sources.length ? "No projects in this period — pick a year or All time, or run Sync now" : "No sources connected yet — Admin → Sources" })}</div>
-    <p class="muted small" style="margin:10px 0 0">Budget = the project's total contract (variations included) on the turnover workbook. Progress = turned over so far against that budget. Remaining = what is still to turn over. Click a client to see its projects, a project to see its invoices.</p>`;
+    <p class="muted small" style="margin:10px 0 0">Budget = the project's total contract (variations included) on the turnover workbook. Progress = turned over so far against that budget. Remaining = what is still to turn over. Click a client to see its projects, a project to see its invoices. An invoice lands on a job by its job number (C265), by the sheet's site code (ARN051) or by the site name the reader found; the rest sit under “(no client)”.</p>`;
     $$("#clients [data-client]").forEach((tr) => tr.addEventListener("click", () => openClient(tr.dataset.client)));
     makeSortable($("#clients"));
   }

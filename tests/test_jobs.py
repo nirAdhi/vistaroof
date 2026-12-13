@@ -26,6 +26,10 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert jobs.normalise("C101") == "101" and jobs.normalise("118-2") == "118.2" and jobs.normalise("102.a") == "102.A"
     assert jobs.site_code("XYZ 051") == "XYZ051" and jobs.site_code("QRS060 x 72nr") == "QRS060" and jobs.site_code("LMN072 inv 4471.pdf") == "LMN072"
     assert jobs.site_code("XYZ 60x20nr + 40nr") is None and jobs.site_code("C274 Cherrywood") is None and jobs.site_code("Bakers Yard") is None
+    assert jobs.site_words("Alpha Barracks Town") == {"alpha", "barracks", "town"} and jobs.site_words("XYZ x 100nr") == {"xyz"} and jobs.site_words("The Site") == set()
+    jd = {"1": {"words": {"alpha", "barracks", "town"}}, "2": {"words": {"weir", "place"}}, "3": {"words": {"place", "lane"}}}
+    assert jobs.by_site_name("Alpha Barracks Town - roof", jd) == "1" and jobs.by_site_name("Barracks Alpha", jd) == "1"  # the description's words all there
+    assert jobs.by_site_name("Place", jd) is None and jobs.by_site_name("Weir Place phase 2", jd) == "2" and jobs.by_site_name("", jd) is None
     from app.jobsheet import _num
     assert (_num("4,100"), _num("4 100.00"), _num("€ 4,100"), _num("(1,234)"), _num("−500"), _num("4,100 *"), _num("27,308\u00a0")) == (4100, 4100, 4100, -1234, -500, 4100, 27308)
     assert _num("22.50%") is None and _num("XYZ051") is None and _num("") is None and _num("1,2,3") is None
@@ -56,11 +60,13 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     (folder / "hire.pdf").write_bytes(b"%PDF-1.4 hire")                           # no job number anywhere
     (folder / "old-labour.pdf").write_bytes(b"%PDF-1.4 old")                      # a 2025 cost on a project of the 2026 sheet
     (folder / "INV-77.pdf").write_bytes(b"%PDF-1.4 inv")                          # a sales invoice document naming an old job: listed, never turnover
+    (folder / "scaffold.pdf").write_bytes(b"%PDF-1.4 scaff")                      # no number, no code: the reader named the site
     sub = folder / "C266 Dutch Embassy"; sub.mkdir(); (sub / "roofer.pdf").write_bytes(b"%PDF-1.4 roofer")  # job number in the folder
     (folder / "Chadwicks statement March.pdf").write_bytes(b"%PDF-1.4 statement")  # the reader calls it an invoice; the name says statement
     fake_claude.by_name["labour.pdf"] = {**BILL, "counterparty": "Joe Bloggs Roofing", "document_number": "JB-7", "category": "subcontractor", "project": "Job No. 274", "subtotal": 20000, "vat_amount": 0, "total": 20000}
     fake_claude.by_name["old-labour.pdf"] = {**BILL, "counterparty": "Joe Bloggs Roofing", "document_number": "JB-1", "category": "subcontractor", "project": "C274", "issue_date": "2025-06-01", "due_date": None, "subtotal": 500, "vat_amount": 0, "total": 500}
     fake_claude.by_name["INV-77.pdf"] = {**CANNED["sales"], "counterparty": "Glenveagh", "document_number": "INV-77", "project": "C199 Fargaristown", "subtotal": 9000, "vat_amount": 0, "total": 9000}
+    fake_claude.by_name["scaffold.pdf"] = {**BILL, "counterparty": "Scaff Co", "document_number": "SC-9", "category": "scaffolding_access", "project": "Dutch Embassy, Dublin", "subtotal": 700, "vat_amount": 161, "total": 861}
     fake_claude.by_name["hire.pdf"] = {**BILL, "counterparty": "HSS Hire", "document_number": "H-1", "category": "equipment_hire", "project": None, "subtotal": 500, "vat_amount": 115, "total": 615}
     fake_claude.by_name["roofer.pdf"] = {**BILL, "counterparty": "Slate Co", "document_number": "S-1", "category": "materials_roofing", "project": "Dutch Embassy roof", "subtotal": 4000, "vat_amount": 920, "total": 4920}
     fake_claude.by_name["Chadwicks statement March.pdf"] = {**BILL, "document_number": "STMT", "subtotal": 9000, "vat_amount": 2070, "total": 11070}
@@ -70,6 +76,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     # the cost documents are on their job, named as the workbook names it
     assert docs["C274 Fixfast inv 4471.pdf"]["project"] == "Cherrywood T3 (job 274)" and docs["labour.pdf"]["project"] == "Cherrywood T3 (job 274)"
     assert docs["roofer.pdf"]["project"] == "Dutch Embassy (job 266)" and docs["hire.pdf"]["project"] is None
+    assert docs["scaffold.pdf"]["project"] == "Dutch Embassy (job 266)"  # by the site name the reader found
     # the statement is not an invoice
     st = docs["Chadwicks statement March.pdf"]
     assert st["doc_type"] == "other" and st["treatment"] == "none" and st["total"] is None and "statement_not_invoice" in st["flags"]
@@ -83,8 +90,8 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert s["totals"]["revenue"] == 100000 + 9000  # the summary (full dashboard) counts the invoice; the tracker does not
     assert cw["profit"] == 59000 and cw["margin"] == 73.75
     de = jobs_["Dutch Embassy (job 266)"]
-    assert de["revenue"] == 20000 and de["materials"] == 4000 and de["contract"] == 177000 and de["quoted_margin"] == 30
-    assert jobs_["(no project stated)"]["other_costs"] == 500 and s["totals"]["expenses"] == 25500  # the statement counts nothing
+    assert de["revenue"] == 20000 and de["materials"] == 4000 and de["other_costs"] == 700 and de["contract"] == 177000 and de["quoted_margin"] == 30
+    assert jobs_["(no project stated)"]["other_costs"] == 500 and s["totals"]["expenses"] == 26200  # the statement counts nothing
     assert "Oak Drive" not in jobs_
     # the job's own page: the workbook's figures, the split, the months and every document behind the costs
     jp = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31"}).json()
@@ -100,7 +107,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     jv = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31", "vat": "incl"}).json()
     assert jv["materials"] == 1230 and jv["labour"] == 20000 and jv["revenue"] == 80000 and jv["vat"] == "incl"  # the turnover rows carry no VAT
     sv = admin.get("/api/summary?from=2026-01-01&to=2026-12-31&vat=incl").json()["totals"]
-    assert sv["expenses"] == 25500 + 230 + 115 + 920 and sv["expenses_net"] == 25500 and sv["vat"] == "incl"
+    assert sv["expenses"] == 26200 + 230 + 115 + 920 + 161 and sv["expenses_net"] == 26200 and sv["vat"] == "incl"
     assert admin.get("/api/summary?vat=gross").status_code == 422
     assert {c["name"]: c["expenses"] for c in admin.get("/api/companies?vat=incl").json() if c["name"] == "HSS Hire"} == {"HSS Hire": 615}
     # the client tree: every client, their projects with the sheet's figures and the month-by-month turnover, the documents
@@ -139,9 +146,9 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     t = yt["totals"]
     assert t["by_month"]["2026-01"] == 50000 and t["by_month"]["2026-02"] == 50000 and t["by_month"]["2026-12"] == 0
     assert (t["value"], t["contract"], t["variations"], t["gross_profit"], t["carry_over"], t["wih"]) == (100000, 361000, 13000, 28400, 261000, 261000)
-    assert t["sheet_margin"] == 28.4 and t["expenses"] == 25000 and t["profit"] == 75000
+    assert t["sheet_margin"] == 28.4 and t["expenses"] == 25700 and t["profit"] == 74300
     assert admin.get("/api/year?year=2025").json()["rows"] == [] and admin.get("/api/year?year=1999").status_code == 422
-    assert admin.get("/api/year?year=2026&vat=incl").json()["rows"][0]["expenses"] in (21230, 4920)
+    assert admin.get("/api/year?year=2026&vat=incl").json()["rows"][0]["expenses"] in (21230, 4920 + 861)
     # a hand correction of the project is kept through the next refresh
     fid = docs["C274 Fixfast inv 4471.pdf"]["id"]
     assert admin.patch(f"/api/documents/{fid}", json={"project": "Cherrywood T3 (job 274) - snagging"}).status_code == 200

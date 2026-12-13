@@ -145,8 +145,12 @@ or the folder — so after every sync, re-read and hand edit the ledger looks fo
 document's project text, file name and folder, and when the turnover workbook knows that job the
 document's project becomes the job's own name ("Dutch Embassy (job 266)"). Failing a job number, the site code the sheet's own
 description uses ("XYZ051", "QRS060": letters then digits, unique to one job) found in the document's
-project, file name, folder, number or summary does the same. Nothing is guessed from a site name alone;
-hand-corrected rows are left as corrected. The Jobs tab then shows, per job and all
+project, file name, folder, number or summary does the same. Failing both, the site the reader named
+(or the file name or folder) is matched word by word against the sheets' descriptions, and the document
+lands on a job only when exactly one description fits (every telling word of it present). What has none
+of these sits under "(no client)"; the Clients page also counts the documents not read yet (error,
+skipped, waiting) so missing invoices are not mistaken for missing links. Hand-corrected rows are left
+as corrected. The Jobs tab then shows, per job and all
 before VAT: client, contract (final), quoted margin, revenue, materials (materials categories), labour
 (subcontractors and wages), other costs (hire, scaffolding, waste, fuel, …), gross profit and the real
 margin with its gap to the quoted one. Every invoice is a cost whatever its payment status.

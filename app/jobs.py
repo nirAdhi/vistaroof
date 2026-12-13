@@ -8,8 +8,9 @@ invoice text, in the file name ("C266 Fixfast inv 4471.pdf") or in the folder �
 put on its job: the reader's project text, the file name and the folder are searched for a job number, and
 when the turnover workbook knows that job the document's project becomes the job's own name. Failing a job
 number, the site code the sheet's own description uses ("XYZ051", "QRS060": letters then digits, unique to
-one job) does the same. Nothing is guessed from a site name alone; a cost without either stays under
-"(no project stated)".
+one job) does the same; failing that, the site the reader named (or the file name or folder) is matched
+against the sheets' descriptions word by word, and only when exactly one job fits. A document with none of
+these stays under "(no project stated)".
 
 ``refresh()`` runs after every sync, re-read and hand edit (like ``dedupe.refresh``) and rewrites the project
 of documents that carry a known job number, never touching hand-corrected rows. ``directory(docs)`` and
@@ -55,6 +56,32 @@ def ref_from(*texts: str | None) -> str | None:
 
 
 SITE_CODE = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2,4})[ \-]?(\d{2,4})(?![A-Za-z0-9])")
+
+
+_STOP = {"the", "and", "for", "site", "job", "phase", "road", "street", "house", "houses", "apartments", "apts", "unit", "units",
+         "nr", "new", "old", "roof", "roofs", "roofing", "works", "project", "building", "block", "centre", "center", "ltd", "limited"}
+
+
+def site_words(text: str | None) -> set[str]:
+    """The words of a site description that can tell it apart: letters and digits, 3+ characters, not a filler word
+    ("Devoy Barracks Naas" → {devoy, barracks, naas}; "ARN x 100nr" → {arn})."""
+    return {w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3 and w not in _STOP and not w[0].isdigit()}
+
+
+def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]]) -> str | None:
+    """The one job whose description the text names: every telling word of the description is in the text (or the
+    text's own words are all in the description, two or more of them). None unless exactly one job fits."""
+    words = site_words(text)
+    if not words:
+        return None
+    hits = []
+    for key, j in jobs.items():
+        jw = j.get("words") or set()
+        if not jw:
+            continue
+        if jw <= words or (len(words) >= 2 and words <= jw):
+            hits.append(key)
+    return hits[0] if len(hits) == 1 else None
 
 
 def site_code(text: str | None) -> str | None:
@@ -136,8 +163,10 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for j in jobs.values():
         for k in ("_named", "_contract_year", "_margin_year", "_sheet_year"):
             j.pop(k)
-        code = site_code(j["name"].split(" (job ")[0])
+        description = j["name"].split(" (job ")[0]
+        code = site_code(description)
         j["code"] = code
+        j["words"] = site_words(description) if len(site_words(description)) >= 1 and len(description) >= 6 else set()
         if code:
             seen[code] = None if code in seen and seen[code] != j["key"] else j["key"]
     for j in jobs.values():
@@ -171,6 +200,11 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
                 code = site_code(t)
                 if code and code in by_code:
                     key = by_code[code]
+                    break
+        if not key:  # failing both: the site the reader named, or the file name / folder, is one job's description
+            for t in (d.get("project"), d.get("name"), d.get("folder")):
+                key = by_site_name(t, jobs)
+                if key:
                     break
         if key and key in jobs and d.get("project") != jobs[key]["name"]:
             out[d["id"]] = jobs[key]["name"]
