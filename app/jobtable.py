@@ -35,6 +35,7 @@ from typing import Any
 from .jobsheet import SEP, _num
 
 MODEL = "jobtable"  # documents.model for figures taken straight from a turnover table
+PARSER_VERSION = 2  # bump when the parser reads a sheet differently: every workbook row is then read again on the next sync
 # sources.workbook_layout: which workbook layout carries the revenue (Admin → source card → Workbook layout)
 LAYOUTS = {"auto": "Auto-detect (both layouts count)", "jobsheets": "Job summary sheets (one sheet per job)",
            "jobtable": "Turnover tables (one row per job)"}
@@ -234,7 +235,7 @@ def _eur(v: float | None) -> str:
 
 
 def _raw(parsed: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
-    return {"from": "turnover table", "sheet": parsed["sheet"], "year": parsed.get("year"),
+    return {"from": "turnover table", "parser": PARSER_VERSION, "sheet": parsed["sheet"], "year": parsed.get("year"),
             **{k: v for k, v in job.items() if k not in ("months", "other")},
             **({"months": job["months"]} if job.get("months") else {}), **({"other": job["other"]} if job.get("other") else {})}
 
@@ -253,7 +254,7 @@ def sheet_fields(parsed: dict[str, Any], revenue: bool = True) -> dict[str, Any]
         "doc_type": "other", "direction": "none", "payment_status": "not_applicable", "counterparty": None, "counterparty_role": None,
         "document_number": None, "issue_date": f"{parsed['year']}-01-01" if parsed.get("year") else None, "project": None, "total": None,
         "summary": "; ".join(bits) + ".", "confidence": 1.0, "flags": ["job_table"],
-        "raw": {"from": "turnover table", "sheet": parsed["sheet"], "year": parsed.get("year"), "headers": parsed["headers"], "jobs": len(jobs), "totals": totals},
+        "raw": {"from": "turnover table", "parser": PARSER_VERSION, "sheet": parsed["sheet"], "year": parsed.get("year"), "headers": parsed["headers"], "jobs": len(jobs), "totals": totals},
     }
 
 

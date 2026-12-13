@@ -192,6 +192,9 @@ def _abort(reason: str) -> None:
 
 def _run_all(sources: list[dict[str, Any]], force: bool, trigger: str) -> None:
     try:
+        n = db.reset_workbooks_read_by_old_parser(jobtable.PARSER_VERSION)
+        if n:
+            log.info("%d workbook(s) were read by an older turnover-table parser: read again", n)
         for src in sources:
             if _state["stop_requested"]:
                 break
@@ -387,12 +390,17 @@ def _process_workbook(source, meta: FileMeta, doc_id: int, sheets: list[tuple[st
             stats["jobs"] += 1
         if table:
             stats["tables"] += 1
+        reparse = False  # the sheet is unchanged but the parser is newer than the one that read it: every row again
         if not db.needs_processing(cid, force=force):
             # A job sheet / turnover table that a *model* read before the parsers existed is read again by the parser
             # (exact figures, one document per invoice column or job row); a hand-corrected sheet is left alone.
             row = db.get_document(cid) or {}
+            raw = row.get("raw") if isinstance(row.get("raw"), dict) else {}
             if (job or table) and row.get("model") not in (jobsheet.MODEL, jobtable.MODEL) and not row.get("overridden"):
                 log.info("%s: %s read by %s before, now parsed", child.name, "job sheet" if job else "turnover table", row.get("model"))
+            elif table and raw.get("parser") != jobtable.PARSER_VERSION and not row.get("overridden"):
+                log.info("%s: turnover table read by parser %s, now %s: read again", child.name, raw.get("parser"), jobtable.PARSER_VERSION)
+                reparse = True
             else:
                 if job:
                     ids = _sheet_invoice_ids(child, text) if invoices_on else set()
@@ -417,7 +425,7 @@ def _process_workbook(source, meta: FileMeta, doc_id: int, sheets: list[tuple[st
                 _bump("processed")
                 continue
             if table:  # the turnover workbook: one row per job, figures by column name
-                ids = _read_job_table(child, cid, table, force, revenue=revenue_on)
+                ids = _read_job_table(child, cid, table, force or reparse, revenue=revenue_on)
                 present.update(ids)
                 stats["rows"] += len(table["jobs"])
                 stats["figures"] += sum(1 for i in ids if jobtable.COL_SEP in i)

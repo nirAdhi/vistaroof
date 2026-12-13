@@ -128,8 +128,10 @@ the header's own year: a "2020-21" sheet whose months start at Nov runs Nov 2020
 "2023" sheet counts as 2023 even when its headers still say "Jan-22" (a sheet copied from the year
 before keeps the old headers). "C101" on a year sheet and "101" on the Retention sheet are one job.
 Totals lines ("Secured Work In Hand", "Actual / Projected turnover by month") have no job number and
-are skipped. Reader shown as `jobtable`. Turnover figures are not invoices, so they never count as
-money owed. The workbook row's note reads "8 separate sheets: 7 turnover tables with 240 job rows and
+are skipped. Reader shown as `jobtable`. Every row the parser writes carries the parser's version
+(`jobtable.PARSER_VERSION`); when the parser changes, the next sync reads every turnover workbook again
+by itself, file unchanged, so a deploy never leaves rows read the old way (hand-corrected rows stay).
+Turnover figures are not invoices, so they never count as money owed. The workbook row's note reads "8 separate sheets: 7 turnover tables with 240 job rows and
 1,620 turnover figures". A year sheet's plain "Total" column right after Contract / Variations is the
 contract total (the final figure, variations included) and its Margin column the quoted margin; both are
 on the job's record.
@@ -159,7 +161,8 @@ of the period's years or has documents in the period. Turnover is always the wor
 invoice document on a job is listed with the job (as "Invoice") but adds nothing to its turnover, so a
 2026 invoice for an old job never makes a 2026 project. Every tracker table sorts by any column on a
 click of its heading, like a sheet. Within a year, a project's budget, budget margin and carry over come
-from **that year's** sheet row (a job listed again on a later sheet keeps its own figure per year), and
+from **that year's** sheet row only (a job listed again on a later sheet keeps its own figure per year;
+nothing is borrowed from the Retention sheet or another year), and
 the sheet's own Value column is carried along: wherever the app's month figures for a project do not add
 up to it, the client's projects table and the project page say "sheet says …", so a stale or different
 file is seen at once (tests/test_sheet_replica.py replays a year sheet laid out like the real one through the app). Picking a period preset or typing a date leaves the year

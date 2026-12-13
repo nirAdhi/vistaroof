@@ -190,7 +190,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         quoted = sheet.get("budget_margin") if year_sheet and sheet.get("budget_margin") is not None else j.get("quoted_margin")
         sheet_value = sheet.get("turnover") if year_sheet else None  # the sheet's own Value column for the year
         job_row = _with_margin({"name": name, "job_no": j.get("job_no"), "client": client, "contract": contract, "quoted_margin": quoted,
-                                "contract_value": sheet.get("contract_value") or (j.get("retention") or {}).get("contract_value"),
+                                "contract_value": sheet.get("contract_value") if year_sheet else (sheet.get("contract_value") or (j.get("retention") or {}).get("contract_value")),
                                 "variations": sheet.get("variations"), "contract_total": sheet.get("contract_total"), "sheet_gross_profit": sheet.get("gross_profit"),
                                 "carry_over": sheet.get("carry_over"), "sheet_year": sheet.get("year"), "retention": j.get("retention") or {},
                                 "sheet_value": sheet_value, "sheet_mismatch": sheet_value is not None and abs(sheet_value - totals["revenue"]) > 1,

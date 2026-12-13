@@ -62,6 +62,17 @@ def test_a_year_sheet_comes_out_row_by_row_as_on_the_sheet(admin, fresh_db, fake
     jp = admin.get("/api/jobs", params={"name": "Barracks Site (job 301)", "from": "2026-01-01", "to": "2026-12-31"}).json()
     assert jp["contract"] == 300000 and jp["quoted_margin"] == 29 and jp["sheet_value"] == 200000 and jp["sheet_mismatch"] is False and jp["revenue"] == 200000
     assert jp["record"]["paid_to_date"] == 160000 and jp["wih"] == 100000
+    # rows written by an older parser are read again by the next sync, file unchanged
+    import json
+    from app import db
+    with db.connect() as conn:
+        sheet_id = conn.execute("SELECT id FROM documents WHERE name = 'Turnover.xlsx › Turnover and WIH 2026'").fetchone()["id"]
+        row_id = conn.execute("SELECT id FROM documents WHERE name = 'Turnover.xlsx › Turnover and WIH 2026 › C302 Weir Site › Jan 2026'").fetchone()["id"]
+        old = json.loads(conn.execute("SELECT raw FROM documents WHERE id=?", (sheet_id,)).fetchone()["raw"]); old["parser"] = 1
+        conn.execute("UPDATE documents SET raw=? WHERE id=?", (json.dumps(old), sheet_id))
+        conn.execute("UPDATE documents SET net_amount=1, subtotal=1, total=1 WHERE id=?", (row_id,))
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    assert admin.get(f"/api/documents/{row_id}").json()["net_amount"] == 25000 and admin.get(f"/api/documents/{sheet_id}").json()["raw"]["parser"] == 2
     # 2027: that sheet's own row
     a27 = {c["name"]: c for c in admin.get("/api/clients?from=2027-01-01&to=2027-12-31").json()}["Alpha Builders"]
     assert [(p["job_no"], p["contract"], p["revenue"]) for p in a27["jobs"]] == [("C301", 120000, 0)]

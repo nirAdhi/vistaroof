@@ -468,6 +468,28 @@ def remove_missing_sheets(source_ref: int, file_source_id: str, present_sheet_id
     return len(gone)
 
 
+def reset_workbooks_read_by_old_parser(version: int) -> int:
+    """A workbook whose turnover tables were written by an older parser goes back to pending, so the next sync walks
+    it again and rewrites every row with the current parser (hand-corrected rows stay). Returns how many workbooks."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT source_ref, source_id, raw FROM documents WHERE model='jobtable' AND status='done' AND source_id LIKE ? AND source_id NOT LIKE ?",
+            ("%" + SHEET_SEP + "%", "%#row:%"),
+        ).fetchall()
+        stale: set[tuple[int, str]] = set()
+        for r in rows:
+            try:
+                raw = json.loads(r["raw"] or "{}")
+            except ValueError:
+                raw = {}
+            if raw.get("from") == "turnover table" and raw.get("parser") != version:
+                stale.add((r["source_ref"], r["source_id"].split(SHEET_SEP, 1)[0]))
+        n = 0
+        for src, sid in stale:
+            n += conn.execute("UPDATE documents SET status='pending', error=NULL, attempts=0 WHERE source_ref=? AND source_id=? AND status='split'", (src, sid)).rowcount
+    return n
+
+
 def reset_workbook_rows(source_ref: int) -> int:
     """After the owner changes a source's workbook layout: every workbook row and sheet document of the source goes
     back to pending so the next sync walks the workbooks again under the new rule (hand-corrected rows stay)."""
