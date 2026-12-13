@@ -87,6 +87,16 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert docs["roofer.pdf"]["project"] == "Dutch Embassy (job 266)" and docs["hire.pdf"]["project"] is None
     assert docs["scaffold.pdf"]["project"] == "Dutch Embassy (job 266)"  # by the site name the reader found
     assert docs["felt.txt"]["project"] == "Cherrywood T3 (job 274)" and docs["felt.txt"]["text_refs"] == "job 274"  # by its own text ("Your ref: C274"); C120 in a goods line is not a job
+    assert docs["hire.pdf"]["text_refs"] == "" and docs["hire.pdf"]["project"] is None  # searched, nothing found
+    # a file read before the app searched the text: the next sync finds its reference without the reader, and links it
+    from app import db as _db
+    with _db.connect() as conn:
+        conn.execute("UPDATE documents SET text_refs=NULL, project=NULL WHERE name='felt.txt'")
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    docs = {d["name"]: d for d in admin.get("/api/documents?limit=500&from=2000-01-01").json()}
+    assert docs["felt.txt"]["text_refs"] == "job 274" and docs["felt.txt"]["project"] == "Cherrywood T3 (job 274)"
+    card = next(s for s in admin.get("/api/admin/sources").json() if s["id"] == src["id"])
+    assert card["error_reasons"] and sum(r["count"] for r in card["error_reasons"]) == card["error_count"] + card["skipped_count"]  # why files were not read, by reason
     folders = {f["folder"]: f for f in admin.get("/api/folders").json()}  # the Clients page's Folders table: is every folder considered, and how far
     assert set(folders) == {"Office", "Office/C266 Dutch Embassy"} and folders["Office/C266 Dutch Embassy"] == {"folder": "Office/C266 Dutch Embassy", "files": 1, "read": 1, "on_project": 1, "no_project": 0, "unread": 0}
     office = folders["Office"]

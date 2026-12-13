@@ -223,8 +223,11 @@ answer to "is this folder considered, and where did its invoices go". A project'
 how many invoices it has and from how many suppliers (the names on hover / on the page). An invoice's own
 text is searched for the job as well when the file is read: "Your ref: C242", "Job No 118-2" or
 "Site: XYZ051" on a line that reads like a reference links it (a product code "C120" in a line of goods
-does not); the references found are kept in documents.text_refs. Files read before this existed get it on
-their next read (Sync now → Full re-read of the source). No costs, profits or computed margins are shown for now: the figures
+does not); the references found are kept in documents.text_refs ("" once searched with nothing found).
+Files read before this existed are searched at the end of the next sync without the reader: the file is
+fetched again and its text searched, cheap per file, until none is left (the sync's progress line says
+"Finding job references in N files read before"). A source card also says why its files could not be
+read, by reason ("Not read because: 1,200 × reader too slow …"). No costs, profits or computed margins are shown for now: the figures
 are the sheet's and the documents behind them, so the tracker can be read against the workbook; those
 views come back as they are asked for. The dashboard is the Clients tab and its pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
 periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's

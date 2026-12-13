@@ -321,6 +321,7 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
             d["last_run"]["files"] = files
         else:
             d["last_run"] = None
+        d["error_reasons"] = error_reasons(d["id"]) if (d.get("error_count") or d.get("skipped_count")) else []
         out.append(d)
     return out
 
@@ -558,6 +559,37 @@ def needs_processing(doc_id: int, force: bool = False, retry_prefix: str | tuple
 MAX_ATTEMPTS = 3  # automatic reads of a failing file before the sync leaves it alone
 
 
+def documents_without_refs(source_ref: int, limit: int = 100000) -> list[dict[str, Any]]:
+    """The read documents of a source whose own text was never searched for a job reference (read before the search
+    existed): what the scan needs to fetch the file again. Sheet rows and hand-entered figures are not files."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, source, source_ref, source_id, name, mime, folder, web_link, size, modified_at FROM documents "
+            "WHERE source_ref=? AND status='done' AND text_refs IS NULL AND model != ? AND source != 'demo' AND source_id NOT LIKE ? "
+            "ORDER BY modified_at DESC LIMIT ?",
+            (source_ref, MANUAL_MODEL, "%" + SHEET_SEP + "%", limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def set_text_refs(doc_id: int, refs: str) -> None:
+    """The job references found in the document's own text ("" when none): scanned, whatever was found."""
+    with connect() as conn:
+        conn.execute("UPDATE documents SET text_refs=? WHERE id=?", (refs, doc_id))
+
+
+def error_reasons(source_ref: int, limit: int = 6) -> list[dict[str, Any]]:
+    """Why the files of a source could not be read, grouped: [{reason, count}], the commonest first. The reason is the
+    start of the error text (the part before any file-specific detail)."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT substr(COALESCE(error, '(no reason recorded)'), 1, 90) AS reason, COUNT(*) AS count FROM documents "
+            "WHERE source_ref=? AND status IN ('error', 'skipped') GROUP BY reason ORDER BY count DESC, reason LIMIT ?",
+            (source_ref, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
 def set_status(doc_id: int, status: str, error: str | None = None) -> None:
     with connect() as conn:
         conn.execute("UPDATE documents SET status=?, error=? WHERE id=?", (status, error, doc_id))
@@ -624,7 +656,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
                 fields.get("vat_amount"), fields.get("total"), fields.get("net_amount"), fields.get("amount_paid"),
                 fields.get("payment_status"), fields.get("category"), fields.get("project"), fields.get("summary"),
                 fields.get("confidence"), json.dumps(fields.get("flags") or []),
-                json.dumps(fields.get("line_items") or []), json.dumps(fields.get("raw") or {}), fields.get("text_refs") or None,
+                json.dumps(fields.get("line_items") or []), json.dumps(fields.get("raw") or {}), fields.get("text_refs") or "",
                 doc_id,
             ),
         )

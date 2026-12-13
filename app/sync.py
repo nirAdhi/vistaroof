@@ -201,6 +201,10 @@ def _run_all(sources: list[dict[str, Any]], force: bool, trigger: str) -> None:
             with _lock:
                 _state["queue"] = [n for n in _state["queue"] if n != src["name"]]
             _run_source(src, force, trigger)
+        for src in sources:
+            if _state["stop_requested"]:
+                break
+            _scan_refs(src)
         reason = _state["stop_reason"]
         message = "Sync complete" if not _state["stop_requested"] else "Sync stopped" if reason == ADMIN_STOP else f"Sync stopped: {reason}"
         dedupe.refresh(); jobs.refresh()  # job-sheet invoices that double an invoice document are counted once
@@ -224,6 +228,42 @@ def _drain_rerun() -> None:
         start(None, force=pending[None], trigger="queued")
     else:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
+
+
+def _scan_refs(src: dict[str, Any]) -> int:
+    """Files of the source read before the app searched a document's own text for its job ("Your ref: C242") get
+    that search now, without the reader: the file is fetched again, its text searched, the references kept
+    (documents.text_refs, "" when none) and the linking refreshed. Cheap per file, so it runs at the end of every
+    sync until nothing is left. Returns how many files were scanned."""
+    todo = db.documents_without_refs(src["id"])
+    if not todo:
+        return 0
+    try:
+        source = open_source(src)
+    except Exception as exc:  # the source is not usable right now: next sync
+        log.warning("%s: job references not searched (%s)", src["name"], exc)
+        return 0
+    _set(phase="references", current_source=src["name"], current_source_id=src["id"],
+         message=f"Finding job references in {len(todo)} files of {src['name']} read before…")
+    _src_update(src["id"], phase="references")
+    done = found = 0
+    for i, row in enumerate(todo, 1):
+        if _state["stop_requested"]:
+            break
+        meta = FileMeta(source=row["source"], source_ref=row["source_ref"], source_id=row["source_id"], name=row["name"], mime=row["mime"],
+                        folder=row["folder"], web_link=row["web_link"], size=row["size"], modified_at=row["modified_at"])
+        _set(current_file=row["name"], message=f"Finding job references in files of {src['name']} read before: {i} of {len(todo)}")
+        try:
+            refs = jobs.refs_in_text(extract.plain_text(meta, textract.fetch_part(source, meta)))
+        except Exception as exc:  # the file is gone or unreadable right now: nothing found, not an error of the file
+            log.info("%s: job references not searched (%s)", row["name"], exc)
+            refs = ""
+        db.set_text_refs(row["id"], refs)
+        done += 1
+        found += 1 if refs else 0
+    if done:
+        log.info("%s: job references searched in %d files read before, found in %d", src["name"], done, found)
+    return done
 
 
 def _run_source(src: dict[str, Any], force: bool, trigger: str) -> None:
