@@ -183,11 +183,17 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         if not listed:
             continue
         all_time, _, _ = _money(per_job.get(name, []), None, None)
-        contract = j.get("contract")
-        job_row = _with_margin({"name": name, "job_no": j.get("job_no"), "client": client, "contract": contract, "quoted_margin": j.get("quoted_margin"),
+        year_sheet = (j.get("sheets") or {}).get(int(date_from[:4])) if single_year else None
+        if year_sheet:  # the year's own row speaks for the year, not the latest sheet the job is on
+            sheet = year_sheet
+        contract = (sheet.get("contract_total") or sheet.get("contract_value")) if year_sheet else j.get("contract")
+        quoted = sheet.get("budget_margin") if year_sheet and sheet.get("budget_margin") is not None else j.get("quoted_margin")
+        sheet_value = sheet.get("turnover") if year_sheet else None  # the sheet's own Value column for the year
+        job_row = _with_margin({"name": name, "job_no": j.get("job_no"), "client": client, "contract": contract, "quoted_margin": quoted,
                                 "contract_value": sheet.get("contract_value") or (j.get("retention") or {}).get("contract_value"),
                                 "variations": sheet.get("variations"), "contract_total": sheet.get("contract_total"), "sheet_gross_profit": sheet.get("gross_profit"),
                                 "carry_over": sheet.get("carry_over"), "sheet_year": sheet.get("year"), "retention": j.get("retention") or {},
+                                "sheet_value": sheet_value, "sheet_mismatch": sheet_value is not None and abs(sheet_value - totals["revenue"]) > 1,
                                 "turnover_to_date": all_time["revenue"],  # every year's figures for the job
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
                                 **totals, "months": months, "docs": len(rows)})
@@ -289,8 +295,13 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
         if d.get("model") in jobs.SHEET_MODELS and d.get("doc_type") == "other" and (record is None or not raw.get("year")):
             record = {"id": d["id"], "sheet": raw.get("sheet"), "note": raw.get("note"),
                       **{k: raw.get(k) for k in ("valuations_to_date", "paid_to_date", "current_due", "overdue", "retention_due", "contract_value", "contract_total")}}
-    out: dict[str, Any] = {"name": name, "client": (j or {}).get("client"), "contract": (j or {}).get("contract"), "quoted_margin": (j or {}).get("quoted_margin"),
-                           "sheet": (j or {}).get("sheet") or {}, "record": record, "vat": vat}
+    single_year = bool(date_from and date_to and date_from[:4] == date_to[:4])
+    year_sheet = ((j or {}).get("sheets") or {}).get(int(date_from[:4])) if single_year else None
+    sheet = year_sheet or (j or {}).get("sheet") or {}
+    out: dict[str, Any] = {"name": name, "client": (j or {}).get("client"),
+                           "contract": (sheet.get("contract_total") or sheet.get("contract_value")) if year_sheet else (j or {}).get("contract"),
+                           "quoted_margin": sheet.get("budget_margin") if year_sheet and sheet.get("budget_margin") is not None else (j or {}).get("quoted_margin"),
+                           "sheet": sheet, "sheet_value": sheet.get("turnover") if year_sheet else None, "record": record, "vat": vat}
     all_time, _, _ = _money(mine, None, None)
     out["all_time"] = {"revenue": all_time["revenue"], "expenses": all_time["expenses"]}
     out["wih"] = _r(max(out["contract"] - all_time["revenue"], 0.0)) if out["contract"] else None
@@ -298,6 +309,7 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     out.update(totals)
     _with_margin(out)
     out["months"], out["documents"], out["docs"] = months, rows, len(rows)
+    out["sheet_mismatch"] = out["sheet_value"] is not None and abs(out["sheet_value"] - out["revenue"]) > 1
     return out
 
 

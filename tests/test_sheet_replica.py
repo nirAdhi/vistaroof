@@ -1,0 +1,67 @@
+"""A year sheet laid out exactly like the real one (title, caption line, date-cell month headers from an older year, a
+job listed again on the next year's sheet, Secured / Work in Hand / Actual turnover lines at the bottom): the app gives
+the sheet's own numbers row by row, and a year's view uses that year's sheet row even when a later sheet lists the job
+again."""
+from __future__ import annotations
+
+from datetime import datetime
+
+import openpyxl
+
+from conftest import wait_sync
+
+
+def _year_sheet(ws, hdr_year, rows, bottom=True):
+    ws.append([None, None, None, None, "Turnover & Work In Hand"]); ws.append([]); ws.append([None, None, "Budget", None, "Total Contract"])
+    ws.append(["Job", "Description", "Margin", "Client", "Total Contract\n/Carry Over", "Variation", "Total", *[datetime(hdr_year, m, 1) for m in range(1, 13)], "Value", "Gross Profit", "Carry Over"])
+    for r in rows:
+        ws.append(r)
+    if bottom:
+        ws.append([]); ws.append([None, "Secured", None, None, None, None, None, *([1000] * 12), 12000, None, 9000])
+        ws.append([]); ws.append([None, "Work in Hand", None, None, 500000, *([None] * 13), 1000, 1000])
+        ws.append([None, "Actual / Projected turnover by month", None, None, None, None, None, *([1000] * 12), 12000, 3000, 0.25])
+
+
+def test_a_year_sheet_comes_out_row_by_row_as_on_the_sheet(admin, fresh_db, fake_claude, tmp_path):
+    folder = tmp_path / "Turnover"; folder.mkdir()
+    wb = openpyxl.Workbook(); wb.remove(wb.active)
+    m = [None] * 12
+    a1 = ["C301", "Barracks Site", 0.29, "Alpha Builders", 300000, None, 300000, *m, 200000, 58000, 100000]
+    a1[7 + 2], a1[7 + 3], a1[7 + 5], a1[7 + 6], a1[7 + 9], a1[7 + 10], a1[7 + 11] = 20000, 2000, 15000, 8000, 50000, 60000, 45000
+    a2 = ["C302", "Weir Site", 0.30, "Alpha Builders", 150000, None, 150000, *m, 100000, 30000, 50000]
+    a2[7 + 0], a2[7 + 3], a2[7 + 5], a2[7 + 10], a2[7 + 11] = 25000, 40000, 2000, 18000, 15000
+    b1 = ["C303", "Lane Site", 0.25, "Beta Construction", 250000, 100000, 350000.45, *m, 300000, 75000, 50000]
+    b1[7 + 0], b1[7 + 1], b1[7 + 2], b1[7 + 3], b1[7 + 4], b1[7 + 5], b1[7 + 8], b1[7 + 9], b1[7 + 10] = 40000, 55000, 78000, 100000, 20000, 10000, 5000, 2000, -10000
+    c1 = ["C304", "Athlone Site", 0.27, "Gamma Homes", 180000, None, 180000, *m, None, None, 180000]
+    _year_sheet(wb.create_sheet("Turnover and WIH 2026"), 2024, [a1, a2, b1, c1])
+    # the 2027 sheet carries C301 again with a different figure in its contract column
+    _year_sheet(wb.create_sheet("Turnover and WIH 2027"), 2024, [["C301", "Barracks Site", 0.29, "Alpha Builders", 120000, None, 120000, *m, None, None, None]], bottom=False)
+    ws = wb.create_sheet("Retention")
+    ws.append(["Job Nr", "Project", "Client", "Total Contract Value", "Valuations to Date", "Paid to Date", "Current Due", "Overdue", "Retention Due"])
+    ws.append([301, "Barracks Site", "Alpha Builders", 300000, 200000, 160000, 40000, None, 0])
+    wb.save(folder / "Turnover.xlsx")
+    src = admin.post("/api/admin/sources", json={"kind": "local", "name": "Turnover", "local_folder": str(folder)}).json()
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    assert fake_claude.calls == []
+    docs = admin.get("/api/documents?limit=500&from=2000-01-01").json()
+    book = next(d for d in docs if d["name"] == "Turnover.xlsx")
+    assert "3 turnover tables with 6 job rows and 21 turnover figures" in book["error"]
+    yt = admin.get("/api/year?year=2026").json()
+    rows = {r["job_no"]: r for r in yt["rows"]}
+    assert rows["C302"]["months"] == {"2026-01": 25000, "2026-04": 40000, "2026-06": 2000, "2026-11": 18000, "2026-12": 15000} and rows["C302"]["value"] == 100000
+    assert rows["C301"]["value"] == 200000 and rows["C301"]["contract"] == 300000 and rows["C301"]["sheet_value"] == 200000
+    assert rows["C303"]["value"] == 300000 and rows["C303"]["variations"] == 100000 and rows["C303"]["contract"] == 350000.45
+    assert rows["C304"]["value"] == 0 and rows["C304"]["carry_over"] == 180000
+    assert yt["totals"]["value"] == 600000 and yt["totals"]["by_month"]["2026-01"] == 65000
+    cl = {c["name"]: c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-13").json()}
+    a = cl["Alpha Builders"]
+    assert {p["job_no"]: p["contract"] for p in a["jobs"]} == {"C301": 300000, "C302": 150000}  # the 2026 view uses the 2026 sheet's own contract
+    assert {p["job_no"]: p["revenue"] for p in a["jobs"]} == {"C301": 200000, "C302": 100000}
+    assert {p["job_no"]: p["wih"] for p in a["jobs"]} == {"C301": 100000, "C302": 50000} and not any(p["sheet_mismatch"] for p in a["jobs"])
+    assert {p["job_no"]: p["sheet_value"] for p in a["jobs"]} == {"C301": 200000, "C302": 100000}
+    jp = admin.get("/api/jobs", params={"name": "Barracks Site (job 301)", "from": "2026-01-01", "to": "2026-12-31"}).json()
+    assert jp["contract"] == 300000 and jp["quoted_margin"] == 29 and jp["sheet_value"] == 200000 and jp["sheet_mismatch"] is False and jp["revenue"] == 200000
+    assert jp["record"]["paid_to_date"] == 160000 and jp["wih"] == 100000
+    # 2027: that sheet's own row
+    a27 = {c["name"]: c for c in admin.get("/api/clients?from=2027-01-01&to=2027-12-31").json()}["Alpha Builders"]
+    assert [(p["job_no"], p["contract"], p["revenue"]) for p in a27["jobs"]] == [("C301", 120000, 0)]

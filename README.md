@@ -157,7 +157,11 @@ the "(no project stated)" catch-all; for other periods a project is listed when 
 of the period's years or has documents in the period. Turnover is always the workbook's figures: a sales
 invoice document on a job is listed with the job (as "Invoice") but adds nothing to its turnover, so a
 2026 invoice for an old job never makes a 2026 project. Every tracker table sorts by any column on a
-click of its heading, like a sheet. Picking a period preset or typing a date leaves the year
+click of its heading, like a sheet. Within a year, a project's budget, budget margin and carry over come
+from **that year's** sheet row (a job listed again on a later sheet keeps its own figure per year), and
+the sheet's own Value column is carried along: wherever the app's month figures for a project do not add
+up to it, the client's projects table and the project page say "sheet says …", so a stale or different
+file is seen at once (tests/test_sheet_replica.py replays a year sheet laid out like the real one through the app). Picking a period preset or typing a date leaves the year
 view and its button. **Work in hand** = the project's final contract less everything turned over so
 far (every year's figures), per project, per client and for the company; the Clients page opens with
 the company's standing — contracts, turnover in the period (and how much of it the sheet projects for
