@@ -737,7 +737,7 @@ def all_done_documents() -> list[dict[str, Any]]:
     """Everything the analytics need, for successfully read documents only."""
     with connect() as conn:
         rows = conn.execute(
-            """SELECT id, source_ref, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
+            """SELECT id, source_ref, source_id, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
                       counterparty_role, document_number, issue_date, due_date, currency, subtotal, vat_amount, total,
                       net_amount, amount_paid, payment_status, category, project, summary, confidence, flags, modified_at,
                       model, duplicate_of, overridden,

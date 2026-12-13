@@ -236,7 +236,12 @@ the old per-job workbook and the new tables, the same job would be counted twice
 still give job records, no revenue rows) or *Turnover tables* (job sheets still give job records, no
 invoice rows). Changing it queues the source's workbook and sheet rows for re-reading and starts a
 sync of that source; hand-corrected rows are kept. A source with no JOB SUMMARY sheet anywhere has
-nothing to double count, so its turnover tables are counted whatever the selector says.
+nothing to double count, so its turnover tables are counted whatever the selector says. **Older copies
+of a workbook count nowhere:** when two workbooks of one source carry a sheet of the same name (a
+"Superseded copies" subfolder, a saved-as copy), only the most recently modified workbook's rows count;
+the others stay in the Documents list but in no figure. **One name per job:** a job spelt differently on
+different sheets ("XYZ051" on a year sheet, "XYZ 051" on the Retention sheet) is one job, named as the
+Retention sheet names it, and every workbook row and invoice of it is filed under that one name.
 
 Previews of spreadsheets are HTML grids (`app/sheetview.py`), not text dumps: the workbook row shows
 every sheet with a sheet list, a sheet document its sheet, and a job summary sheet opens as a page —

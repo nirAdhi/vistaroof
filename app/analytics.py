@@ -151,9 +151,10 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
     """(job directory, {job name: its documents}) with every cost put on its job and duplicates dropped."""
     job_dir = jobs.directory(docs)
     linked = jobs.link(docs, job_dir)
+    old = jobs.superseded(docs)
     per_job: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for d in docs:
-        if not d.get("duplicate_of"):
+        if not d.get("duplicate_of") and d["id"] not in old:
             per_job[linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT].append(d)
     return job_dir, per_job
 
@@ -288,10 +289,9 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     retention from the Retention sheet) and, for the period, its revenue, its costs split materials / labour / other,
     the real margin, the month-by-month figures and every document behind them. None when nothing is known."""
     docs = with_vat(docs, vat)
-    job_dir = jobs.directory(docs)
+    job_dir, per_job = _docs_by_job(docs)
     j = next((x for x in job_dir.values() if x["name"] == name), None)
-    linked = jobs.link(docs, job_dir)
-    mine = [d for d in docs if not d.get("duplicate_of") and (linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT) == name]
+    mine = per_job.get(name, [])
     if not mine and not j:
         return None
     record: dict[str, Any] | None = None
@@ -319,7 +319,8 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
 
 
 def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, today: date | None = None, vat: str = "excl") -> dict[str, Any]:
-    docs = with_vat(docs, vat)
+    old = jobs.superseded(docs)
+    docs = with_vat([d for d in docs if d["id"] not in old], vat)  # an older copy of a workbook counts nowhere
     today = today or date.today()
     today_s = today.isoformat()
 

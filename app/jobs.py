@@ -21,7 +21,7 @@ import logging
 import re
 from typing import Any
 
-from . import db, jobsheet, jobtable
+from . import db, jobsheet, jobtable  # noqa: F401  (jobtable.MODEL, db.SHEET_SEP)
 
 log = logging.getLogger(__name__)
 
@@ -75,14 +75,35 @@ def cost_group(category: str | None) -> str:
     return "other_costs"
 
 
+def superseded(docs: list[dict[str, Any]]) -> set[int]:
+    """The ids of turnover-table rows that come from an older copy of a workbook: when two workbooks of one source
+    carry a sheet of the same name (a "Superseded copies" folder, a saved-as copy), only the most recently modified
+    workbook's rows count. Nothing is deleted; the rows are simply left out of every figure."""
+    newest: dict[tuple[int | None, str], tuple[str, str]] = {}  # (source, sheet) → (modified_at, file)
+    rows: list[tuple[int, int | None, str, str, str]] = []
+    for d in docs:
+        sid = d.get("source_id") or ""
+        if d.get("model") != jobtable.MODEL or db.SHEET_SEP not in sid:
+            continue
+        file, _, rest = sid.partition(db.SHEET_SEP)
+        sheet = rest.split("#", 1)[0]
+        key = (d.get("source_ref"), sheet)
+        stamp = d.get("modified_at") or ""
+        rows.append((d["id"], d.get("source_ref"), sheet, file, stamp))
+        if key not in newest or (stamp, file) > newest[key]:
+            newest[key] = (stamp, file)
+    return {i for i, src, sheet, file, _ in rows if newest[(src, sheet)][1] != file}
+
+
 def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """{job key: {key, name, client, contract, quoted_margin}} from the job records and turnover figures the
     workbooks gave (model jobtable / jobsheet). The contract is the latest year sheet's contract total (contract
     plus variations) when there is one, else the job record's total; the quoted margin the latest sheet's budget
     margin. The Retention sheet's wording names the job."""
     jobs: dict[str, dict[str, Any]] = {}
+    old = superseded(docs)
     for d in docs:
-        if d.get("model") not in SHEET_MODELS or not d.get("project"):
+        if d.get("model") not in SHEET_MODELS or not d.get("project") or d["id"] in old:
             continue
         key = ref_from(d["project"])
         if not key:
@@ -127,14 +148,22 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
 
 def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = None) -> dict[int, str]:
     """{document id: job name} for the documents whose project, file name or folder carries a known job number
-    and whose project is not that job's name yet. Hand-corrected rows and the workbook rows themselves are left."""
+    and whose project is not that job's name yet. A workbook row of the job spelt another way on another sheet
+    ("XYZ051" on a year sheet, "XYZ 051" on the Retention sheet) gets the one name too. Hand-corrected rows are left."""
     jobs = directory(docs) if jobs is None else jobs
     out: dict[int, str] = {}
     if not jobs:
         return out
     by_code = {j["code"]: k for k, j in jobs.items() if j.get("code")}
     for d in docs:
-        if d.get("model") in SHEET_MODELS or d.get("overridden") or d.get("direction") == "none":
+        if d.get("overridden"):
+            continue
+        if d.get("model") in SHEET_MODELS:  # a workbook row: the job number in its project text names the job
+            key = ref_from(d.get("project"))
+            if key and key in jobs and d.get("project") != jobs[key]["name"]:
+                out[d["id"]] = jobs[key]["name"]
+            continue
+        if d.get("direction") == "none":
             continue
         key = ref_from(d.get("project"), d.get("name"), d.get("folder"))
         if not key and by_code:  # no job number: the site code the sheet's description uses ("XYZ051") is as good
