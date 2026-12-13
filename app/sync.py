@@ -377,6 +377,8 @@ def _process_workbook(source, meta: FileMeta, doc_id: int, sheets: list[tuple[st
     stats = {"jobs": 0, "invoices": 0, "empty": 0, "tables": 0, "rows": 0, "figures": 0, "model": 0, "other": 0}
     layout = workbook_layout(meta.source_ref)  # which layout carries the revenue (Admin → source card → Workbook layout)
     invoices_on, revenue_on = layout in ("auto", "jobsheets"), layout in ("auto", "jobtable")
+    if not revenue_on and not any(jobsheet.is_job_summary(text) for _n, text in sheets) and not db.source_has_job_sheets(meta.source_ref):
+        revenue_on = True  # nothing to double count: a source with no JOB SUMMARY sheet anywhere has its turnover tables counted whatever the setting
     for name, text in sheets:
         if _state["stop_requested"]:
             db.set_status(doc_id, "pending")

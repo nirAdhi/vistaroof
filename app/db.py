@@ -468,6 +468,13 @@ def remove_missing_sheets(source_ref: int, file_source_id: str, present_sheet_id
     return len(gone)
 
 
+def source_has_job_sheets(source_ref: int | None) -> bool:
+    """Whether the source holds any JOB SUMMARY sheet read as such (the other workbook layout)."""
+    with connect() as conn:
+        row = conn.execute("SELECT 1 FROM documents WHERE source_ref=? AND model='jobsheet' AND status != 'removed' LIMIT 1", (source_ref,)).fetchone()
+    return row is not None
+
+
 def reset_workbooks_read_by_old_parser(version: int) -> int:
     """A workbook whose turnover tables were written by an older parser goes back to pending, so the next sync walks
     it again and rewrites every row with the current parser (hand-corrected rows stay). Returns how many workbooks."""

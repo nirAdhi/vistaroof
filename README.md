@@ -235,7 +235,8 @@ the old per-job workbook and the new tables, the same job would be counted twice
 "Workbook layout" selector picks which one carries the revenue: *Job summary sheets* (turnover tables
 still give job records, no revenue rows) or *Turnover tables* (job sheets still give job records, no
 invoice rows). Changing it queues the source's workbook and sheet rows for re-reading and starts a
-sync of that source; hand-corrected rows are kept.
+sync of that source; hand-corrected rows are kept. A source with no JOB SUMMARY sheet anywhere has
+nothing to double count, so its turnover tables are counted whatever the selector says.
 
 Previews of spreadsheets are HTML grids (`app/sheetview.py`), not text dumps: the workbook row shows
 every sheet with a sheet list, a sheet document its sheet, and a job summary sheet opens as a page —

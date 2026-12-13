@@ -134,6 +134,15 @@ def test_turnover_tables_become_revenue_and_job_records_without_a_model(admin, f
     assert sync.status()["phase"] == "done"
 
 
+def test_a_workbook_without_job_sheets_counts_its_tables_whatever_the_layout_says(admin, fresh_db, fake_claude, tmp_path):
+    folder = tmp_path / "Turnover"; folder.mkdir()
+    _turnover_book(folder / "Vista Turnover.xlsx")
+    src = admin.post("/api/admin/sources", json={"kind": "local", "name": "VistaTurnover", "local_folder": str(folder)}).json()
+    assert admin.patch(f"/api/admin/sources/{src['id']}", json={"workbook_layout": "jobsheets"}).status_code == 200
+    wait_sync(); admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    assert admin.get("/api/summary?from=2026-01-01&to=2026-12-31").json()["totals"]["revenue"] == 350000.5  # no JOB SUMMARY sheet anywhere: nothing to double count
+
+
 def test_the_workbook_layout_option_says_which_layout_counts(admin, fresh_db, fake_claude, tmp_path):
     folder = tmp_path / "Turnover"; folder.mkdir()
     _turnover_book(folder / "Vista Turnover.xlsx")
