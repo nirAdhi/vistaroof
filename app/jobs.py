@@ -102,24 +102,30 @@ def cost_group(category: str | None) -> str:
     return "other_costs"
 
 
+def sheet_key(name: str) -> str:
+    """One spelling for a sheet name: "Turnover & WIH 2026", "Turnover and WIH 2026 " and "TURNOVER AND WIH 2026" are
+    the same sheet."""
+    return " ".join(re.sub("[^a-z0-9]+", " ", (name or "").lower().replace("&", " and ")).split())
+
+
 def superseded(docs: list[dict[str, Any]]) -> set[int]:
-    """The ids of turnover-table rows that come from an older copy of a workbook: when two workbooks of one source
-    carry a sheet of the same name (a "Superseded copies" folder, a saved-as copy), only the most recently modified
-    workbook's rows count. Nothing is deleted; the rows are simply left out of every figure."""
-    newest: dict[tuple[int | None, str], tuple[str, str]] = {}  # (source, sheet) → (modified_at, file)
-    rows: list[tuple[int, int | None, str, str, str]] = []
+    """The ids of turnover-table rows that come from an older copy of a workbook: when two workbooks, in the same
+    source or in two sources, carry a sheet of the same name (a "Superseded copies" folder, a saved-as copy, the
+    same workbook connected twice), only the most recently modified workbook's rows count. Nothing is deleted; the
+    rows are simply left out of every figure."""
+    newest: dict[str, tuple[str, int | None, str]] = {}  # sheet → (modified_at, source, file)
+    rows: list[tuple[int, str, tuple[str, int | None, str]]] = []
     for d in docs:
         sid = d.get("source_id") or ""
         if d.get("model") != jobtable.MODEL or db.SHEET_SEP not in sid:
             continue
         file, _, rest = sid.partition(db.SHEET_SEP)
-        sheet = rest.split("#", 1)[0]
-        key = (d.get("source_ref"), sheet)
-        stamp = d.get("modified_at") or ""
-        rows.append((d["id"], d.get("source_ref"), sheet, file, stamp))
-        if key not in newest or (stamp, file) > newest[key]:
-            newest[key] = (stamp, file)
-    return {i for i, src, sheet, file, _ in rows if newest[(src, sheet)][1] != file}
+        sheet = sheet_key(rest.split("#", 1)[0])
+        copy = (d.get("modified_at") or "", d.get("source_ref"), file)
+        rows.append((d["id"], sheet, copy))
+        if sheet not in newest or copy > newest[sheet]:
+            newest[sheet] = copy
+    return {i for i, sheet, copy in rows if newest[sheet][1:] != copy[1:]}
 
 
 def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

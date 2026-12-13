@@ -125,8 +125,17 @@ def test_an_older_copy_of_the_workbook_counts_nowhere_and_a_job_spelt_two_ways_i
     _year_sheet(wb.create_sheet("Turnover and WIH 2026"), 2024, [old], bottom=False)
     path = folder / "Superceeded Copies" / "Turnover 2024.xlsx"; wb.save(path)
     st = os.stat(path); os.utime(path, (st.st_atime - 86400 * 30, st.st_mtime - 86400 * 30))
+    # and an even older copy connected as a second source, the sheet spelt "Turnover & WIH 2026"
+    other = tmp_path / "Old Turnover"; other.mkdir()
+    wb = openpyxl.Workbook(); wb.remove(wb.active)
+    old2 = ["C301", "XYZ051", 0.35, "Delta Air Systems", 4100, None, 4100, *m, 7777, 1435, 0]; old2[7 + 4] = 7777
+    _year_sheet(wb.create_sheet("Turnover & WIH 2026"), 2024, [old2], bottom=False)
+    path2 = other / "Turnover copy.xlsx"; wb.save(path2)
+    st = os.stat(path2); os.utime(path2, (st.st_atime - 86400 * 60, st.st_mtime - 86400 * 60))
     src = admin.post("/api/admin/sources", json={"kind": "local", "name": "Turnover", "local_folder": str(folder)}).json()
+    src2 = admin.post("/api/admin/sources", json={"kind": "local", "name": "Old Turnover", "local_folder": str(other)}).json()
     admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    admin.post(f"/api/admin/sources/{src2['id']}/sync"); wait_sync()
     jp = admin.get("/api/jobs", params={"name": "XYZ 051 (job 301)", "from": "2026-01-01", "to": "2026-12-31"}).json()
     assert jp["revenue"] == 4100 and jp["sheet_value"] == 4100 and jp["sheet_mismatch"] is False and jp["all_time"]["revenue"] == 4100
     assert {d["name"] for d in jp["documents"] if d["group"] == "revenue"} == {"Turnover.xlsx › Turnover and WIH 2026 › C301 XYZ051 › Feb 2026"}
@@ -134,5 +143,6 @@ def test_an_older_copy_of_the_workbook_counts_nowhere_and_a_job_spelt_two_ways_i
     assert docs["Turnover.xlsx › Turnover and WIH 2026 › C301 XYZ051 › Feb 2026"]["project"] == "XYZ 051 (job 301)"  # one name per job
     cl = {c["name"]: c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json()}
     assert [(p["name"], p["revenue"], p["wih"]) for p in cl["Delta Air Systems"]["jobs"]] == [("XYZ 051 (job 301)", 4100, 0)]
-    assert admin.get("/api/year?year=2026").json()["totals"]["value"] == 4100  # the older copy's 9,999 counts nowhere
+    assert admin.get("/api/year?year=2026").json()["totals"]["value"] == 4100  # the older copies' 9,999 and 7,777 count nowhere
+    assert [d["name"] for d in jp["documents"] if d["group"] == "revenue"] == ["Turnover.xlsx › Turnover and WIH 2026 › C301 XYZ051 › Feb 2026"]
     assert admin.get("/api/summary?from=2026-01-01&to=2026-12-31").json()["totals"]["revenue"] == 4100

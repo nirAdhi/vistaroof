@@ -26,6 +26,7 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert jobs.normalise("C101") == "101" and jobs.normalise("118-2") == "118.2" and jobs.normalise("102.a") == "102.A"
     assert jobs.site_code("XYZ 051") == "XYZ051" and jobs.site_code("QRS060 x 72nr") == "QRS060" and jobs.site_code("LMN072 inv 4471.pdf") == "LMN072"
     assert jobs.site_code("XYZ 60x20nr + 40nr") is None and jobs.site_code("C274 Cherrywood") is None and jobs.site_code("Bakers Yard") is None
+    assert jobs.sheet_key("Turnover & WIH 2026 ") == "turnover and wih 2026" == jobs.sheet_key("TURNOVER AND WIH 2026")
     assert jobs.site_words("Alpha Barracks Town") == {"alpha", "barracks", "town"} and jobs.site_words("XYZ x 100nr") == {"xyz"} and jobs.site_words("The Site") == set()
     jd = {"1": {"words": {"alpha", "barracks", "town"}}, "2": {"words": {"weir", "place"}}, "3": {"words": {"place", "lane"}}}
     assert jobs.by_site_name("Alpha Barracks Town - roof", jd) == "1" and jobs.by_site_name("Barracks Alpha", jd) == "1"  # the description's words all there

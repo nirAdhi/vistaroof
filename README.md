@@ -244,9 +244,12 @@ still give job records, no revenue rows) or *Turnover tables* (job sheets still 
 invoice rows). Changing it queues the source's workbook and sheet rows for re-reading and starts a
 sync of that source; hand-corrected rows are kept. A source with no JOB SUMMARY sheet anywhere has
 nothing to double count, so its turnover tables are counted whatever the selector says. **Older copies
-of a workbook count nowhere:** when two workbooks of one source carry a sheet of the same name (a
-"Superseded copies" subfolder, a saved-as copy), only the most recently modified workbook's rows count;
-the others stay in the Documents list but in no figure. **One name per job:** a job spelt differently on
+of a workbook count nowhere:** when two workbooks, in one source or in two, carry a sheet of the same
+name (a "Superseded copies" subfolder, a saved-as copy, the same workbook connected from two folders;
+"Turnover & WIH 2026" and "Turnover and WIH 2026" are the same name), only the most recently modified
+workbook's rows count; the others stay in the Documents list but in no figure. A project page names
+the workbook behind every month figure ("Book.xlsx › sheet › job › month"), so a figure that comes
+from the wrong file is seen at once. **One name per job:** a job spelt differently on
 different sheets ("XYZ051" on a year sheet, "XYZ 051" on the Retention sheet) is one job, named as the
 Retention sheet names it, and every workbook row and invoice of it is filed under that one name.
 
