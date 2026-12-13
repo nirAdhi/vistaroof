@@ -786,19 +786,25 @@
     try { c = await api(`/api/clients?${p}`); } catch (err) { toast(err.message, 6000); return; }
     const docs = c.jobs.flatMap((pj) => (pj.documents || []).map((d) => ({ ...d, job: pj.name }))).concat((c.other_documents || []).map((d) => ({ ...d, job: "" })));
     docs.sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.id - a.id);
+    const has = (k) => c.jobs.some((pj) => pj[k] != null && pj[k] !== 0);  // a column the sheet has nothing in is left out
+    const y = state.year || "";
     const projectCols = [
       { key: "job_no", label: "Job", render: (pj) => esc(pj.job_no || "") },
-      { key: "name", label: "Project", render: (pj) => `<a href="#" data-job="${esc(pj.name)}">${esc(pj.name)}</a>${state.year && pj.sheet_year && pj.sheet_year !== state.year ? ` <span class="muted small" title="Listed because it has turnover dated ${state.year}">(on the ${pj.sheet_year} sheet)</span>` : ""}` },
-      { key: "contract", label: "Budget", num: true, render: (pj) => pj.contract ? money(pj.contract) : "—" },
-      { key: "quoted_margin", label: "Budget margin", num: true, render: (pj) => pj.quoted_margin == null ? "—" : `${pj.quoted_margin}%` },
-      { key: "revenue", label: "Turned over in the period", num: true, render: (pj) => `${money(pj.revenue)}${pj.sheet_mismatch ? `<div class="neg small" title="The sheet's own Value column says ${money(pj.sheet_value)}; the app's month figures for this project add up to ${money(pj.revenue)}. Open the project and compare its documents with the sheet, then run Sync now (Full re-read) on the source.">sheet says ${money(pj.sheet_value, false)}</div>` : ""}` },
-      { key: "progress", label: "Progress to date", render: (pj) => progressCell(pj.turnover_to_date, pj.contract) },
-      { key: "wih", label: "Remaining", num: true, render: (pj) => pj.wih ? money(pj.wih) : "—" },
+      { key: "name", label: "Description", render: (pj) => `<a href="#" data-job="${esc(pj.name)}">${esc(pj.name)}</a>${state.year && pj.sheet_year && pj.sheet_year !== state.year ? ` <span class="muted small" title="Listed because it has turnover dated ${state.year}">(on the ${pj.sheet_year} sheet)</span>` : ""}` },
+      has("quoted_margin") && { key: "quoted_margin", label: "Budget Margin", num: true, render: (pj) => pj.quoted_margin == null ? "" : `${pj.quoted_margin}%` },
+      has("contract_value") && { key: "contract_value", label: "Total Contract / Carry Over", num: true, render: (pj) => pj.contract_value ? money(pj.contract_value) : "" },
+      has("variations") && { key: "variations", label: "Variation", num: true, render: (pj) => pj.variations ? money(pj.variations) : "" },
+      has("contract") && { key: "contract", label: "Total", num: true, render: (pj) => pj.contract ? money(pj.contract) : "" },
+      { key: "revenue", label: y ? `Value ${y}` : "Turned over in the period", num: true, render: (pj) => `${money(pj.revenue)}${pj.sheet_mismatch ? `<div class="neg small" title="The sheet's own Value column says ${money(pj.sheet_value)}; the app's month figures for this project add up to ${money(pj.revenue)}. Open the project and compare its documents with the sheet, then run Sync now (Full re-read) on the source.">sheet says ${money(pj.sheet_value, false)}</div>` : ""}` },
+      has("sheet_gross_profit") && { key: "sheet_gross_profit", label: "Gross Profit", num: true, render: (pj) => pj.sheet_gross_profit ? money(pj.sheet_gross_profit) : "" },
+      has("carry_over") && { key: "carry_over", label: y ? `Carry Over to ${y + 1}` : "Carry Over", num: true, render: (pj) => pj.carry_over ? money(pj.carry_over) : "" },
+      has("contract") && { key: "progress", label: "Progress to date", render: (pj) => progressCell(pj.turnover_to_date, pj.contract) },
+      has("wih") && { key: "wih", label: "Remaining", num: true, render: (pj) => pj.wih ? money(pj.wih) : "" },
       { key: "docs", label: "Invoices", num: true },
-    ];
+    ].filter(Boolean);
     $("#client").innerHTML = `
       <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="clientBack">← All clients</button><h2 style="margin-top:4px">${esc(c.name)}</h2>
-        <div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"} · budget ${money(c.contract, false)} · turned over ${money(c.revenue, false)} in the period · ${docs.length} invoices and documents · ${vatWord()}</div></div></div>
+        <div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"}${c.contract ? ` · total contract ${money(c.contract, false)}` : ""} · value ${money(c.revenue, false)} in the period · ${docs.length} invoices and documents · ${vatWord()} · the columns are the sheet's own</div></div></div>
         <div class="table-scroll">${tableHtml(projectCols, c.jobs, { rowAttr: (pj) => `class="row-link" data-job="${esc(pj.name)}"`, empty: "No projects in this period" })}</div></div>
       <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">Everything linked with this client in the period, newest first. Click one for its figures, or the eye for the file.</div></div></div>
         <div class="table-scroll">${tableHtml(docCols(true), docs, { rowAttr: (d) => `class="row-link" data-id="${d.id}"`, empty: "Nothing linked with this client in the period" })}</div></div>`;

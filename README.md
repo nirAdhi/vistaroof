@@ -116,7 +116,8 @@ A year sheet reads Job | Description | Margin | Client | Total Contract | Variat
 per month (Nov-20 … Dec-21) | Value | Gross Profit | Carry Over; the Retention sheet reads Job Nr |
 Project | Client | Total Contract Value | Valuations to Date | Paid to Date | Current Due | Overdue |
 Retention Due | note. `app/jobtable.py` recognises such a sheet by its header (columns by name, any
-order, within the first 8 lines; unknown figure columns such as Margin or Total are kept in the
+order, within the first 8 lines; a heading split over two cells — "Total Contract" in the line above
+"/Carry Over", "Budget" above "Margin" — is read as one heading; unknown figure columns are kept in the
 document's raw data) and turns every job row into documents: on a year sheet each month figure is a
 **sales invoice** ("Book.xlsx › Turnover and WIH 2020-21 › C101 Bakers Yard › Nov 2020", the Client as
 the customer, "Description (job 101)" as the project, dated the 1st of the month; a Turnover / Value
@@ -182,7 +183,10 @@ A project opens its page, a client its tree.
 **Simple by default: a project tracker, nothing else.** The dashboard is one tree. The Clients page is
 one table for the period: client, projects, budget (the total contract, variations included), turned
 over in the period, progress to date (turned over so far against the budget), remaining, invoices. A
-client's page is the same table per project, then every invoice and document linked with the client. A
+client's page lists its projects with the sheet's own headings (Budget Margin, Total Contract / Carry
+Over, Variation, Total, Value <year>, Gross Profit, Carry Over, then progress to date, remaining and
+invoices; a column the sheet has nothing in is left out), then every invoice and document linked with
+the client. A
 project's page is its figures from the workbook (budget, variations, budget margin, turned over, progress,
 remaining, GP, carry over, valued / paid / retention, turnover by month) and its invoices. The year
 buttons open that year's sheet in full. No costs, profits or computed margins are shown for now: the figures

@@ -13,7 +13,7 @@ from conftest import wait_sync
 
 def _year_sheet(ws, hdr_year, rows, bottom=True):
     ws.append([None, None, None, None, "Turnover & Work In Hand"]); ws.append([]); ws.append([None, None, "Budget", None, "Total Contract"])
-    ws.append(["Job", "Description", "Margin", "Client", "Total Contract\n/Carry Over", "Variation", "Total", *[datetime(hdr_year, m, 1) for m in range(1, 13)], "Value", "Gross Profit", "Carry Over"])
+    ws.append(["Job", "Description", "Margin", "Client", "/Carry Over", "Variation", "Total", *[datetime(hdr_year, m, 1) for m in range(1, 13)], "Value", "Gross Profit", "Carry Over"])  # "Total Contract" sits in the cell above
     for r in rows:
         ws.append(r)
     if bottom:

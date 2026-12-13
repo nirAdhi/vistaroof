@@ -47,7 +47,7 @@ _COLUMNS: list[tuple[tuple[str, ...], str]] = [
     (("job nr", "job no", "job number", "job #", "job"), "job_no"),
     (("project", "site", "job name", "description"), "project"),
     (("client", "customer", "contractor"), "client"),
-    (("total contract value", "contract value", "contract sum", "contract", "total contract"), "contract_value"),
+    (("total contract value", "contract value", "contract sum", "contract", "total contract", "total contract /carry over", "total contract/carry over"), "contract_value"),
     (("variations", "variation"), "variations"),
     (("valuations to date", "valuation to date", "valued to date", "certified to date", "valuations", "valuation"), "valuations_to_date"),
     (("paid to date", "received to date", "paid", "received"), "paid_to_date"),
@@ -132,9 +132,26 @@ def _month_columns(months: list[tuple[int, int]], start_year: int | None) -> dic
     return out
 
 
+def header_cells(rows: list[list[str]], i: int) -> list[str]:
+    """The header line's cells, each joined with the caption written in the cell above it when that makes a heading
+    ("Total Contract" above "/Carry Over" → "Total Contract /Carry Over"; "Budget" above "Margin" → "Budget Margin").
+    A caption only completes a cell the app would otherwise not know or that starts with "/"."""
+    cells = list(rows[i])
+    above = rows[i - 1] if i > 0 else []
+    out = []
+    for c, v in enumerate(cells):
+        cap = above[c].strip() if c < len(above) else ""
+        if cap and (v.strip().startswith("/") or _column_key(v) is None) and _column_key(f"{cap} {v.strip()}"):
+            out.append(f"{cap} {v.strip()}")
+        else:
+            out.append(v)
+    return out
+
+
 def _header(rows: list[list[str]], start_year: int | None = None) -> tuple[int, dict[str, int]] | None:
     """(header row index, {column key: column index}) when the sheet is a job table."""
-    for i, cells in enumerate(rows[:HEADER_LINES]):
+    for i, raw_cells in enumerate(rows[:HEADER_LINES]):
+        cells = header_cells(rows, i)
         cols: dict[str, int] = {}
         months: list[tuple[int, int]] = []
         for c, v in enumerate(cells):
@@ -170,7 +187,7 @@ def parse(name: str, text: str) -> dict[str, Any] | None:
     if head is None:
         return None
     hi, cols = head
-    headers = rows[hi]
+    headers = header_cells(rows, hi)
     months = sorted(k for k in cols if k.startswith("month:"))
     jobs: list[dict[str, Any]] = []
     for r in rows[hi + 1:]:

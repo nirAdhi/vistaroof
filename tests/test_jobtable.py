@@ -65,6 +65,12 @@ def test_the_table_is_parsed_by_its_header_row():
     f = jobtable.job_fields(p, j)
     assert f["doc_type"] == "other" and f["counterparty"] == "Clancy Construction" and f["project"] == "Alexandra College (job 108)" and f["total"] == 248691
     assert "paid to date €256,149.10" in f["summary"] and "5% retention" in f["summary"]
+    p = jobtable.parse("Turnover and WIH 2026", "\n".join([" |  |  |  | Turnover & Work In Hand 2026", "", " |  | Budget |  | Total Contract",
+                                                          "Job | Description | Margin | Client | /Carry Over | Variation | Total | 2024-01-01 | 2024-02-01 | Value 2020/21 | Gross Profit | Carry Over to '27",
+                                                          "C301 | Barracks Site | 0.29 | Alpha Builders | 300000 |  | 300000 |  | 20000 | 20000 | 6000 | 280000"]))
+    j = p["jobs"][0]  # a heading split over two cells ("Total Contract" above "/Carry Over") is read as one heading
+    assert (j["contract_value"], j["contract_total"], j["budget_margin"], j["variations"], j["turnover"], j["gross_profit"], j["carry_over"]) == (300000, 300000, 29, None, 20000, 6000, 280000)
+    assert j["months"] == {"2026-01": None, "2026-02": 20000} and "other" not in j or j["other"] == {}
     assert jobtable.sheet_year("Turnover and WIH 2020-21") == 2021 and jobtable.sheet_year("Turnover and WIH 2027") == 2027 and jobtable.sheet_year("Retention") is None
     assert not jobtable.is_job_table("JOB SUMMARY\nSITE: | JOB NO:") and not jobtable.is_job_table("Date | Description | Amount\n1/1/2026 | x | 5")
     p = jobtable.parse("Turnover and WIH 2026", "Job Nr | Project | Client | Jan | Feb 26 | Mar-26 | Total\n101 | Bakers Yard | Townlink | 100 | 0 | 250.5 | 350.5")
