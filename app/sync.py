@@ -202,7 +202,7 @@ def _run_all(sources: list[dict[str, Any]], force: bool, trigger: str) -> None:
                 _state["queue"] = [n for n in _state["queue"] if n != src["name"]]
             _run_source(src, force, trigger)
         for src in sources:
-            if _state["stop_requested"]:
+            if _state["stop_requested"] and _state["stop_reason"] == ADMIN_STOP:
                 break
             _scan_refs(src)
         reason = _state["stop_reason"]
@@ -238,6 +238,9 @@ def _scan_refs(src: dict[str, Any]) -> int:
     todo = db.documents_without_refs(src["id"])
     if not todo:
         return 0
+    jd = jobs.directory(db.all_done_documents())  # the sites' names, so "Deliver to: Alpha Barracks" names the job too
+    if not jd:
+        return 0  # no workbook read yet: nothing to match against, the files stay unsearched until there is
     try:
         source = open_source(src)
     except Exception as exc:  # the source is not usable right now: next sync
@@ -248,13 +251,13 @@ def _scan_refs(src: dict[str, Any]) -> int:
     _src_update(src["id"], phase="references")
     done = found = 0
     for i, row in enumerate(todo, 1):
-        if _state["stop_requested"]:
+        if _state["stop_requested"] and _state["stop_reason"] == ADMIN_STOP:  # a reader that went away does not stop this: no reader is used
             break
         meta = FileMeta(source=row["source"], source_ref=row["source_ref"], source_id=row["source_id"], name=row["name"], mime=row["mime"],
                         folder=row["folder"], web_link=row["web_link"], size=row["size"], modified_at=row["modified_at"])
         _set(current_file=row["name"], message=f"Finding job references in files of {src['name']} read before: {i} of {len(todo)}")
         try:
-            refs = jobs.refs_in_text(extract.plain_text(meta, textract.fetch_part(source, meta)))
+            refs = jobs.refs_in_text(extract.plain_text(meta, textract.fetch_part(source, meta)), jobs=jd)
         except Exception as exc:  # the file is gone or unreadable right now: nothing found, not an error of the file
             log.info("%s: job references not searched (%s)", row["name"], exc)
             refs = ""
@@ -264,6 +267,34 @@ def _scan_refs(src: dict[str, Any]) -> int:
     if done:
         log.info("%s: job references searched in %d files read before, found in %d", src["name"], done, found)
     return done
+
+
+def start_refs(source_id: int) -> bool:
+    """Only the job-reference search for one source (Admin → source card → "Find job references"): the files read
+    before are fetched and searched, no reader involved. Returns False when a sync is running."""
+    src = db.get_source(source_id)
+    if src is None:
+        raise KeyError(source_id)
+    with _lock:
+        if _state["running"]:
+            return False
+        _state.update({"running": True, "phase": "references", "message": f"Finding job references in {src['name']}…", "trigger": "manual",
+                       "current_source": src["name"], "current_source_id": src["id"], "current_file": None, "queue": [],
+                       "stop_requested": False, "stop_reason": None, "recent_errors": [], "sources": {}})
+
+    def run() -> None:
+        try:
+            n = _scan_refs(src)
+            jobs.refresh()
+            _set(phase="done", message=f"Job references searched in {n} files of {src['name']}", current_source=None, current_file=None)
+        except Exception as exc:  # pragma: no cover - defensive
+            _set(phase="failed", message=f"Reference search failed: {exc}")
+            log.exception("reference search failed")
+        finally:
+            _set(running=False, last_finished_at=db.now_iso(), stop_requested=False)
+            _drain_rerun()
+    threading.Thread(target=run, daemon=True, name="refs").start()
+    return True
 
 
 def _run_source(src: dict[str, Any], force: bool, trigger: str) -> None:
@@ -279,7 +310,7 @@ def _run_source(src: dict[str, Any], force: bool, trigger: str) -> None:
         files = list(source.list_files())
         # Photos last: on a small GPU the text model and the vision model cannot both stay loaded, and alternating
         # between them swaps models on every file (seconds each, and the swap counts against the file's timeout).
-        files.sort(key=lambda m: m.mime.startswith("image/"))
+        files.sort(key=lambda m: (not m.name.lower().endswith((".xlsx", ".xlsm", ".ods")), m.mime.startswith("image/")))  # workbooks first: the jobs they name are then known when the invoices are read
         _bump("total", len(files))
         _set(phase="processing", message=f"{len(files)} files in {src['name']}")
         _src_update(src["id"], phase="processing", total=len(files))

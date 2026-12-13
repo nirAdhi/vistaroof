@@ -27,6 +27,9 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert jobs.site_code("XYZ 051") == "XYZ051" and jobs.site_code("QRS060 x 72nr") == "QRS060" and jobs.site_code("LMN072 inv 4471.pdf") == "LMN072"
     assert jobs.site_code("XYZ 60x20nr + 40nr") is None and jobs.site_code("C274 Cherrywood") is None and jobs.site_code("Bakers Yard") is None
     assert jobs.refs_in_text("Your Ref: C242 Site\nItem C120 bolts\nJob No 118-2\nSite: XYZ 051 phase 2\nVAT 23% IE 12") == "job 242; job 118.2; XYZ051"
+    jd = {"242": {"words": {"alpha", "barracks", "town"}}, "250": {"words": {"riverton"}}, "260": {"words": {"beta", "weir"}}, "261": {"words": {"beta", "weir"}}}
+    assert jobs.refs_in_text("Deliver to: Alpha Barracks, Town, Co Shire\nTotal 100", jobs=jd) == "job 242"  # the site's name in the text
+    assert jobs.refs_in_text("Supplier Ltd, Riverton Road\nTotal 100", jobs=jd) == "" and jobs.refs_in_text("Beta Weir site\nTotal", jobs=jd) == ""  # one word is not enough; two jobs on one site name nothing
     assert jobs.refs_in_text("") == "" and jobs.refs_in_text("C150 is a product code") == "" and jobs.site_codes("XYZ 051 and QRS060, C274") == ["XYZ051", "QRS060"]
     assert jobs.sheet_key("Turnover & WIH 2026 ") == "turnover and wih 2026" == jobs.sheet_key("TURNOVER AND WIH 2026")
     assert jobs.site_words("Alpha Barracks Town") == {"alpha", "barracks", "town"} and jobs.site_words("XYZ x 100nr") == {"xyz"} and jobs.site_words("The Site") == set()
@@ -65,6 +68,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     (folder / "INV-77.pdf").write_bytes(b"%PDF-1.4 inv")                          # a sales invoice document naming an old job: listed, never turnover
     (folder / "scaffold.pdf").write_bytes(b"%PDF-1.4 scaff")                      # no number, no code: the reader named the site
     (folder / "felt.txt").write_text("INVOICE 9001\nYour ref: C274 Cherrywood\nItem C120 felt 10 rolls 300.00\nTotal 300.00")  # the job number only in the document's own text
+    (folder / "slates note.txt").write_text("DELIVERY NOTE 12\nDelivered to: Dutch Embassy, Dublin 4\n40 slates")  # the site's name only in the document's own text
     (folder / "C274 delivery note.pdf").write_bytes(b"%PDF-1.4 dn")               # no money in it: still on the job, with its link
     (folder / "C274 site photo.jpg").write_bytes(b"\xff\xd8 photo")               # cannot be read by the fake reader: on the job as not read yet
     sub = folder / "C266 Dutch Embassy"; sub.mkdir(); (sub / "roofer.pdf").write_bytes(b"%PDF-1.4 roofer")  # job number in the folder
@@ -75,6 +79,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     fake_claude.by_name["scaffold.pdf"] = {**BILL, "counterparty": "Scaff Co", "document_number": "SC-9", "category": "scaffolding_access", "project": "Dutch Embassy, Dublin", "subtotal": 700, "vat_amount": 161, "total": 861}
     fake_claude.by_name["C274 delivery note.pdf"] = {**CANNED["bank"], "doc_type": "delivery_note", "counterparty": "Fixfast", "counterparty_role": "supplier", "summary": "Delivery note for fixings.", "project": None}
     fake_claude.fail_for.add("C274 site photo.jpg")
+    fake_claude.by_name["slates note.txt"] = {**CANNED["bank"], "doc_type": "delivery_note", "counterparty": "Slate Co", "counterparty_role": "supplier", "summary": "Delivery note for slates.", "project": None}
     fake_claude.by_name["felt.txt"] = {**BILL, "counterparty": "Felt Co", "document_number": "9001", "category": "materials_roofing", "project": None, "subtotal": 300, "vat_amount": 0, "total": 300}
     fake_claude.by_name["hire.pdf"] = {**BILL, "counterparty": "HSS Hire", "document_number": "H-1", "category": "equipment_hire", "project": None, "subtotal": 500, "vat_amount": 115, "total": 615}
     fake_claude.by_name["roofer.pdf"] = {**BILL, "counterparty": "Slate Co", "document_number": "S-1", "category": "materials_roofing", "project": "Dutch Embassy roof", "subtotal": 4000, "vat_amount": 920, "total": 4920}
@@ -88,6 +93,12 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert docs["scaffold.pdf"]["project"] == "Dutch Embassy (job 266)"  # by the site name the reader found
     assert docs["felt.txt"]["project"] == "Cherrywood T3 (job 274)" and docs["felt.txt"]["text_refs"] == "job 274"  # by its own text ("Your ref: C274"); C120 in a goods line is not a job
     assert docs["hire.pdf"]["text_refs"] == "" and docs["hire.pdf"]["project"] is None  # searched, nothing found
+    assert docs["slates note.txt"]["text_refs"] == "job 266" and docs["slates note.txt"]["project"] == "Dutch Embassy (job 266)"  # by the site's name in its text
+    from app import db as _db
+    with _db.connect() as conn:
+        conn.execute("UPDATE documents SET text_refs=NULL, project=NULL WHERE name='slates note.txt'")
+    assert admin.post(f"/api/admin/sources/{src['id']}/refs").json()["started"] is True; wait_sync()  # the card's button: the search alone, no reader
+    assert admin.get("/api/documents?limit=500&from=2000-01-01&q=slates").json()[0]["project"] == "Dutch Embassy (job 266)"
     # a file read before the app searched the text: the next sync finds its reference without the reader, and links it
     from app import db as _db
     with _db.connect() as conn:
@@ -95,12 +106,13 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
     docs = {d["name"]: d for d in admin.get("/api/documents?limit=500&from=2000-01-01").json()}
     assert docs["felt.txt"]["text_refs"] == "job 274" and docs["felt.txt"]["project"] == "Cherrywood T3 (job 274)"
+    from app import db as _db
     card = next(s for s in admin.get("/api/admin/sources").json() if s["id"] == src["id"])
     assert card["error_reasons"] and sum(r["count"] for r in card["error_reasons"]) == card["error_count"] + card["skipped_count"]  # why files were not read, by reason
     folders = {f["folder"]: f for f in admin.get("/api/folders").json()}  # the Clients page's Folders table: is every folder considered, and how far
     assert set(folders) == {"Office", "Office/C266 Dutch Embassy"} and folders["Office/C266 Dutch Embassy"] == {"folder": "Office/C266 Dutch Embassy", "files": 1, "read": 1, "on_project": 1, "no_project": 0, "unread": 0}
     office = folders["Office"]
-    assert (office["files"], office["read"], office["on_project"], office["no_project"], office["unread"]) == (10, 9, 6, 3, 1)  # hire.pdf, the statement and the invoice naming a job the workbook has not got sit on no project; the photo is not read
+    assert (office["files"], office["read"], office["on_project"], office["no_project"], office["unread"]) == (11, 10, 7, 3, 1)  # hire.pdf, the statement and the invoice naming a job the workbook has not got sit on no project; the photo is not read
     fp = admin.get("/api/folders", params={"name": "Office"}).json()
     assert {d["name"] for d in fp["documents"] if not d["job"] and d["group"] != "unread"} == {"hire.pdf", "Chadwicks statement March.pdf", "INV-77.pdf"} and fp["no_project"] == 3
     assert [d["job"] == "" for d in fp["documents"]][:3] == [True, True, True] and fp["documents"][-1]["job"] != "" and next(d for d in fp["documents"] if d["group"] == "unread")["job"] == "Cherrywood T3 (job 274)"

@@ -1205,6 +1205,16 @@ def admin_delete_source(source_id: int) -> dict[str, Any]:
     return {"ok": True, "documents_removed": db.delete_source(source_id)}
 
 
+@app.post("/api/admin/sources/{source_id}/refs", dependencies=[Depends(require_admin)])
+def admin_refs_source(source_id: int) -> dict[str, Any]:
+    """Search the source's read files for their job references (no reader involved); see sync.start_refs."""
+    try:
+        started = sync.start_refs(source_id)
+    except KeyError:
+        raise HTTPException(404, "source not found")
+    return {"started": started, "status": sync.status()}
+
+
 @app.post("/api/admin/sources/{source_id}/sync", dependencies=[Depends(require_admin)])
 def admin_sync_source(source_id: int, force: bool = False) -> dict[str, Any]:
     _require_api_key()

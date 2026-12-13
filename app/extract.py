@@ -790,9 +790,9 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
     from . import jobs  # here, not at the top: jobs imports db
 
     fields, model = _extract(meta, content)
-    refs = jobs.refs_in_text(plain_text(meta, content))
-    if refs:
-        fields["text_refs"] = refs
+    known = jobs.cached_directory()
+    if known:  # no jobs known yet (the workbook not read): left unsearched, the end of the sync searches it with the jobs known by then
+        fields["text_refs"] = jobs.refs_in_text(plain_text(meta, content), jobs=known)
     return fields, model
 
 

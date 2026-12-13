@@ -227,7 +227,11 @@ does not); the references found are kept in documents.text_refs ("" once searche
 Files read before this existed are searched at the end of the next sync without the reader: the file is
 fetched again and its text searched, cheap per file, until none is left (the sync's progress line says
 "Finding job references in N files read before"). A source card also says why its files could not be
-read, by reason ("Not read because: 1,200 × reader too slow …"). No costs, profits or computed margins are shown for now: the figures
+read, by reason ("Not read because: 1,200 × reader too slow …"), how many read files are not yet searched, and
+has a "Find job references" button that runs only that search. The site's name as the sheet spells it
+("Alpha Barracks Town", two telling words or more, the job's alone) in the text names the job as well.
+Workbooks are read before the other files of a source, so the jobs they name are known when the
+invoices are read; a file read while no job is known yet is searched at the end of the sync instead. No costs, profits or computed margins are shown for now: the figures
 are the sheet's and the documents behind them, so the tracker can be read against the workbook; those
 views come back as they are asked for. The dashboard is the Clients tab and its pages, with the period presets and the before / with VAT switch — nothing about payment status, VAT
 periods, pipeline or cash owed: every invoice is a cost, paid or not, and VAT is the accountant's

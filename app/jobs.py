@@ -23,7 +23,7 @@ import logging
 import re
 from typing import Any
 
-from . import db, jobsheet, jobtable  # noqa: F401  (jobtable.MODEL, db.SHEET_SEP)
+from . import config, db, jobsheet, jobtable  # noqa: F401  (jobtable.MODEL, db.SHEET_SEP)
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ _STOP = {"the", "and", "for", "site", "job", "phase", "road", "street", "house",
 
 def site_words(text: str | None) -> set[str]:
     """The words of a site description that can tell it apart: letters and digits, 3+ characters, not a filler word
-    ("Devoy Barracks Naas" → {devoy, barracks, naas}; "ARN x 100nr" → {arn})."""
+    ("Alpha Barracks Town" → {devoy, barracks, naas}; "ARN x 100nr" → {arn})."""
     return {w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3 and w not in _STOP and not w[0].isdigit()}
 
 
@@ -90,21 +90,64 @@ def site_codes(text: str | None) -> list[str]:
     out: list[str] = []
     for m in SITE_CODE.finditer((text or "").upper()):
         code = m.group(1) + m.group(2)
-        if not JOB_REF.fullmatch(m.group(0)) and code not in out:
+        if not JOB_REF.fullmatch(m.group(0)) and code not in out and m.group(1).lower() not in _NOT_CODES:
             out.append(code)
     return out
+
+
+_NOT_CODES = {"note", "no", "nr", "ref", "vat", "tel", "fax", "page", "qty", "unit", "eur", "inv", "po", "acc", "iban", "bic", "tax", "net", "due", "sum", "date", "item", "code", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"}
 
 
 _REF_LINE = re.compile("(ref|order|site|job|project|quot|deliver|contract|purchase|address|location|account)", re.I)
 
 
-def refs_in_text(text: str | None, limit: int = 12) -> str:
+def site_hits(text: str | None, jobs: dict[str, dict[str, Any]] | None) -> list[str]:
+    """The jobs whose site description the text spells out: every telling word of the description present, and at
+    least two of them (a one-word description like a town name would match any supplier from that town). The
+    description's words must be the job's alone — two jobs on one site name nothing."""
+    if not jobs or not text:
+        return []
+    words = site_words(text)
+    if len(words) < 2:
+        return []
+    hits = []
+    for key, j in jobs.items():
+        jw = j.get("words") or set()
+        if len(jw) >= 2 and jw <= words:
+            hits.append(key)
+    shared = {k for k in hits for o in hits if o != k and (jobs[o].get("words") or set()) == (jobs[k].get("words") or set())}
+    return [k for k in hits if k not in shared]
+
+
+_directory_cache: tuple[float, str, dict[str, dict[str, Any]]] | None = None
+
+
+def cached_directory(max_age: float = 30.0) -> dict[str, dict[str, Any]]:
+    """The job directory for the readers: rebuilt when the ledger changed and at most every ``max_age`` seconds (a
+    sync reads thousands of files; the workbook's jobs do not change between two of them)."""
+    global _directory_cache
+    import time
+    now = time.monotonic()
+    if _directory_cache is None or now - _directory_cache[0] > max_age:
+        stamp = f"{config.DB_PATH}|{db.ledger_version()}"
+        if _directory_cache is None or _directory_cache[1] != stamp:
+            _directory_cache = (now, stamp, directory(db.all_done_documents()))
+        else:
+            _directory_cache = (now, stamp, _directory_cache[2])
+    return _directory_cache[2]
+
+
+def refs_in_text(text: str | None, limit: int = 12, jobs: dict[str, dict[str, Any]] | None = None) -> str:
     """The job references a document's own text carries, for linking an invoice when neither the reader's project
-    field nor the file name names the job: "Your ref: C242", "Job No 118-2", "Site: XYZ051". A bare "C242" counts
-    only on a line that reads like a reference (ref, order, site, job, project, quote, delivery, contract, address);
-    a product code "C120" in a line of goods does not. Returns "job 242; job 118.2; XYZ051" (at most ``limit`` each)."""
+    field nor the file name names the job: "Your ref: C242", "Job No 118-2", "Site: XYZ051", or the site's name as
+    the sheet spells it ("Alpha Barracks Town", with ``jobs`` the directory). A bare "C242" counts only on a line
+    that reads like a reference (ref, order, site, job, project, quote, delivery, contract, address); a product
+    code "C120" in a line of goods does not. Returns "job 242; job 118.2; XYZ051" (at most ``limit`` each)."""
     numbers: list[str] = []
     codes: list[str] = []
+    for key in site_hits(text, jobs):
+        if key not in numbers:
+            numbers.append(key)
     for line in (text or "").splitlines():
         reffy = bool(_REF_LINE.search(line))
         for m in JOB_REF.finditer(line):
