@@ -8,6 +8,7 @@ from datetime import datetime
 
 import openpyxl
 
+from app import jobtable
 from conftest import wait_sync
 
 
@@ -72,7 +73,32 @@ def test_a_year_sheet_comes_out_row_by_row_as_on_the_sheet(admin, fresh_db, fake
         conn.execute("UPDATE documents SET raw=? WHERE id=?", (json.dumps(old), sheet_id))
         conn.execute("UPDATE documents SET net_amount=1, subtotal=1, total=1 WHERE id=?", (row_id,))
     admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
-    assert admin.get(f"/api/documents/{row_id}").json()["net_amount"] == 25000 and admin.get(f"/api/documents/{sheet_id}").json()["raw"]["parser"] == 2
+    assert admin.get(f"/api/documents/{row_id}").json()["net_amount"] == 25000 and admin.get(f"/api/documents/{sheet_id}").json()["raw"]["parser"] == jobtable.PARSER_VERSION
     # 2027: that sheet's own row
     a27 = {c["name"]: c for c in admin.get("/api/clients?from=2027-01-01&to=2027-12-31").json()}["Alpha Builders"]
     assert [(p["job_no"], p["contract"], p["revenue"]) for p in a27["jobs"]] == [("C301", 120000, 0)]
+
+
+def test_a_row_whose_month_cells_are_text_still_counts_its_value_and_its_invoices_find_it(admin, fresh_db, fake_claude, tmp_path):
+    folder = tmp_path / "Turnover"; folder.mkdir()
+    wb = openpyxl.Workbook(); wb.remove(wb.active)
+    m = [None] * 12
+    typed = ["C265", "XYZ 051", 0.35, "Delta Air Systems", 4100, None, 4100, *m, 4100, 1435, 0]
+    typed[7 + 2] = "4,100 "  # typed as text with a trailing space: a figure all the same
+    unreadable = ["C266", "QRS060 x 72nr", 0.35, "Delta Air Systems", 210000, None, 210000, *m, 20000, 7000, 189000]
+    unreadable[7 + 4] = "see valuation"  # no month cell can be read: the Value column counts, dated 1 January
+    _year_sheet(wb.create_sheet("Turnover and WIH 2026"), 2024, [typed, unreadable], bottom=False)
+    wb.save(folder / "Turnover.xlsx")
+    (folder / "XYZ051 fixings.pdf").write_bytes(b"%PDF-1.4 arn")  # no job number, the site code only
+    src = admin.post("/api/admin/sources", json={"kind": "local", "name": "Turnover", "local_folder": str(folder)}).json()
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    docs = {d["name"]: d for d in admin.get("/api/documents?limit=500&from=2000-01-01").json()}
+    assert docs["Turnover.xlsx › Turnover and WIH 2026 › C265 XYZ 051 › Mar 2026"]["net_amount"] == 4100
+    fallback = docs["Turnover.xlsx › Turnover and WIH 2026 › C266 QRS060 x 72nr › Turnover 2026"]
+    assert fallback["net_amount"] == 20000 and fallback["issue_date"] == "2026-01-01"
+    assert docs["XYZ051 fixings.pdf"]["project"] == "XYZ 051 (job 265)"
+    jp = admin.get("/api/jobs", params={"name": "XYZ 051 (job 265)", "from": "2026-01-01", "to": "2026-12-31"}).json()
+    assert jp["revenue"] == 4100 and jp["sheet_value"] == 4100 and jp["sheet_mismatch"] is False and jp["sheet"]["cells"] == {"2026-03": "4,100"}
+    assert {d["name"] for d in jp["documents"]} == {"Turnover.xlsx › Turnover and WIH 2026 › C265 XYZ 051 › Mar 2026", "XYZ051 fixings.pdf"}
+    jn = admin.get("/api/jobs", params={"name": "QRS060 x 72nr (job 266)", "from": "2026-01-01", "to": "2026-12-31"}).json()
+    assert jn["revenue"] == 20000 and jn["sheet_mismatch"] is False and jn["sheet"]["cells"] == {"2026-05": "see valuation"}

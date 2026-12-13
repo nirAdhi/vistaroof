@@ -128,7 +128,9 @@ the header's own year: a "2020-21" sheet whose months start at Nov runs Nov 2020
 "2023" sheet counts as 2023 even when its headers still say "Jan-22" (a sheet copied from the year
 before keeps the old headers). "C101" on a year sheet and "101" on the Retention sheet are one job.
 Totals lines ("Secured Work In Hand", "Actual / Projected turnover by month") have no job number and
-are skipped. Reader shown as `jobtable`. Every row the parser writes carries the parser's version
+are skipped. A figure typed as text ("4,100 ", "3 930", "(1,234)", "€ 500") is still a figure; a row
+whose month cells give no figure at all but whose Value column has one counts that Value, dated
+1 January, and keeps the month cells as written so the project page can show them next to the mismatch. Reader shown as `jobtable`. Every row the parser writes carries the parser's version
 (`jobtable.PARSER_VERSION`); when the parser changes, the next sync reads every turnover workbook again
 by itself, file unchanged, so a deploy never leaves rows read the old way (hand-corrected rows stay).
 Turnover figures are not invoices, so they never count as money owed. The workbook row's note reads "8 separate sheets: 7 turnover tables with 240 job rows and
@@ -141,8 +143,10 @@ materials and labour, against the margin the job was quoted at. Supplier and sub
 quote the job number somewhere — "C266" in the invoice text, the file name ("C266 Fixfast inv 4471.pdf")
 or the folder — so after every sync, re-read and hand edit the ledger looks for a job number in each cost
 document's project text, file name and folder, and when the turnover workbook knows that job the
-document's project becomes the job's own name ("Dutch Embassy (job 266)"). Nothing is guessed from a
-site name alone; hand-corrected rows are left as corrected. The Jobs tab then shows, per job and all
+document's project becomes the job's own name ("Dutch Embassy (job 266)"). Failing a job number, the site code the sheet's own
+description uses ("XYZ051", "QRS060": letters then digits, unique to one job) found in the document's
+project, file name, folder, number or summary does the same. Nothing is guessed from a site name alone;
+hand-corrected rows are left as corrected. The Jobs tab then shows, per job and all
 before VAT: client, contract (final), quoted margin, revenue, materials (materials categories), labour
 (subcontractors and wages), other costs (hire, scaffolding, waste, fuel, …), gross profit and the real
 margin with its gap to the quoted one. Every invoice is a cost whatever its payment status.

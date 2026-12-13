@@ -35,7 +35,7 @@ from typing import Any
 from .jobsheet import SEP, _num
 
 MODEL = "jobtable"  # documents.model for figures taken straight from a turnover table
-PARSER_VERSION = 2  # bump when the parser reads a sheet differently: every workbook row is then read again on the next sync
+PARSER_VERSION = 3  # bump when the parser reads a sheet differently: every workbook row is then read again on the next sync
 # sources.workbook_layout: which workbook layout carries the revenue (Admin → source card → Workbook layout)
 LAYOUTS = {"auto": "Auto-detect (both layouts count)", "jobsheets": "Job summary sheets (one sheet per job)",
            "jobtable": "Turnover tables (one row per job)"}
@@ -200,6 +200,7 @@ def parse(name: str, text: str) -> dict[str, Any] | None:
         if "budget_margin" in cols:
             values["budget_margin"] = _pct(cell("budget_margin"))
         values["months"] = {k[6:]: _num(cell(k)) for k in months}
+        values["cells"] = {k[6:]: cell(k).strip() for k in months if cell(k).strip()}  # the month cells as written, for checking
         note = cell("note") if "note" in cols else ""
         if not note:  # free text in an unnamed column after the names ("5% retention", "fully paid", "invoice includes 23% vat")
             known = set(cols.values())
@@ -236,7 +237,8 @@ def _eur(v: float | None) -> str:
 
 def _raw(parsed: dict[str, Any], job: dict[str, Any]) -> dict[str, Any]:
     return {"from": "turnover table", "parser": PARSER_VERSION, "sheet": parsed["sheet"], "year": parsed.get("year"),
-            **{k: v for k, v in job.items() if k not in ("months", "other")},
+            **{k: v for k, v in job.items() if k not in ("months", "other", "cells")},
+            **({"cells": job["cells"]} if job.get("cells") else {}),
             **({"months": job["months"]} if job.get("months") else {}), **({"other": job["other"]} if job.get("other") else {})}
 
 
@@ -288,7 +290,10 @@ def turnover_rows(parsed: dict[str, Any], job: dict[str, Any]) -> list[dict[str,
                 y, _, mm = key.rpartition("-")
                 y = y or (str(year) if year else "")
                 out.append({"key": f"month:{key}", "label": month_label(key, year), "net": amount, "date": f"{y}-{mm}-01" if y else None})
-        return out
+        if out or not job.get("turnover"):
+            return out
+        # no month cell could be read as a figure, yet the row's Value column has one: the Value counts, dated 1 January,
+        # and the row keeps the month cells as read (``cells``) so the sheet can be checked
     if job.get("turnover"):
         out.append({"key": "turnover", "label": f"Turnover {year}" if year else "Turnover", "net": job["turnover"],
                     "date": f"{year}-01-01" if year else None})

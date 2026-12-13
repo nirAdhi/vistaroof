@@ -24,6 +24,11 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert jobs.ref_from("Job 274 - Cherrywood") == "274"  # "- Cherrywood" is not a sub-job
     assert jobs.ref_from("INV-C2741", "Sec 274", "phone 01 2740000", "ref 1274", "C27") is None
     assert jobs.normalise("C101") == "101" and jobs.normalise("118-2") == "118.2" and jobs.normalise("102.a") == "102.A"
+    assert jobs.site_code("XYZ 051") == "XYZ051" and jobs.site_code("QRS060 x 72nr") == "QRS060" and jobs.site_code("LMN072 inv 4471.pdf") == "LMN072"
+    assert jobs.site_code("XYZ 60x20nr + 40nr") is None and jobs.site_code("C274 Cherrywood") is None and jobs.site_code("Bakers Yard") is None
+    from app.jobsheet import _num
+    assert (_num("4,100"), _num("4 100.00"), _num("€ 4,100"), _num("(1,234)"), _num("−500"), _num("4,100 *"), _num("27,308\u00a0")) == (4100, 4100, 4100, -1234, -500, 4100, 27308)
+    assert _num("22.50%") is None and _num("XYZ051") is None and _num("") is None and _num("1,2,3") is None
     assert jobs.cost_group("subcontractor") == "labour" and jobs.cost_group("materials_roofing") == "materials" and jobs.cost_group("equipment_hire") == "other_costs"
     from app import jobsheet
     assert jobsheet._date("3/16/3036") is None and jobsheet._date("3036-03-16 00:00:00") is None and jobsheet._date("3/16/2026") == "2026-03-16"  # a mistyped year is no date

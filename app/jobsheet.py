@@ -38,7 +38,7 @@ MODEL = "jobsheet"  # documents.model for figures taken straight from a job summ
 SEP = " | "
 INV_SEP = "#inv:"  # an invoice document's source_id = "<file>#sheet:<sheet>#inv:<column key>"
 
-_NUM = re.compile(r"^[€£$]?\s*-?\d[\d,]*(?:\.\d+)?$")
+_NUM = re.compile(r"^-?\d+(?:\.\d+)?$")
 
 
 def is_job_summary(text: str) -> bool:
@@ -47,14 +47,20 @@ def is_job_summary(text: str) -> bool:
 
 
 def _num(cell: str) -> float | None:
-    s = (cell or "").strip().replace(",", "")
+    """A cell as a number: "3,930", "3 930.00", "€ 3,930", "(1,234)" (negative), "−500", "3,930 *". None otherwise."""
+    s = (cell or "").replace("\u00a0", " ").replace("\u2009", " ").replace("\u2212", "-").strip().rstrip("*").strip()
+    neg = s.startswith("(") and s.endswith(")")
+    if neg:
+        s = s[1:-1].strip()
     s = s.lstrip("€£$").strip()
-    if not s or not _NUM.match((cell or "").strip()):
+    s = re.sub(r"(?<=\d)[ ,](?=\d{3}\b)", "", s)  # thousands separators, typed as a comma or a space
+    if not s or not _NUM.match(s):
         return None
     try:
-        return round(float(s), 2)
+        v = round(float(s.replace(",", "")), 2)
     except ValueError:
         return None
+    return -v if neg else v
 
 
 def _date(cell: str) -> str | None:

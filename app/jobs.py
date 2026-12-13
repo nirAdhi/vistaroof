@@ -6,8 +6,10 @@ What he is missing is money *out* per job, split into materials and labour, agai
 quoted at. Supplier and subcontractor documents mostly quote the job reference somewhere — "C266" in the
 invoice text, in the file name ("C266 Fixfast inv 4471.pdf") or in the folder — and that is how a cost is
 put on its job: the reader's project text, the file name and the folder are searched for a job number, and
-when the turnover workbook knows that job the document's project becomes the job's own name. Nothing is
-guessed from a site name alone; a cost without a job reference stays under "(no project stated)".
+when the turnover workbook knows that job the document's project becomes the job's own name. Failing a job
+number, the site code the sheet's own description uses ("XYZ051", "QRS060": letters then digits, unique to
+one job) does the same. Nothing is guessed from a site name alone; a cost without either stays under
+"(no project stated)".
 
 ``refresh()`` runs after every sync, re-read and hand edit (like ``dedupe.refresh``) and rewrites the project
 of documents that carry a known job number, never touching hand-corrected rows. ``directory(docs)`` and
@@ -29,7 +31,7 @@ SHEET_MODELS = (jobtable.MODEL, jobsheet.MODEL)
 JOB_REF = re.compile(r"(?<![A-Za-z0-9])(?:C\s?|job\s*(?:n[or]\.?|number|#)?\s*:?\s*[A-Z]?)(\d{3})(?:[.\-]([A-Za-z0-9]{1,3})(?![A-Za-z0-9]))?(?![0-9])", re.I)
 NO_PROJECT = "(no project stated)"
 LABOUR = {"subcontractor", "labour_wages"}
-SHEET_FIGURES = ("contract_value", "variations", "contract_total", "budget_margin", "turnover", "gross_profit", "carry_over", "wih")
+SHEET_FIGURES = ("contract_value", "variations", "contract_total", "budget_margin", "turnover", "gross_profit", "carry_over", "wih", "cells")
 RETENTION_FIGURES = ("contract_value", "valuations_to_date", "paid_to_date", "current_due", "overdue", "retention_due")
 NO_CLIENT = "(no client)"
 MATERIALS = {"materials_roofing", "materials_general"}
@@ -49,6 +51,18 @@ def ref_from(*texts: str | None) -> str | None:
         m = JOB_REF.search(t or "")
         if m:
             return normalise(m.group(1) + (f".{m.group(2)}" if m.group(2) else ""))
+    return None
+
+
+SITE_CODE = re.compile(r"(?<![A-Za-z0-9])([A-Z]{2,4})[ \-]?(\d{2,4})(?![A-Za-z0-9])")
+
+
+def site_code(text: str | None) -> str | None:
+    """The site code in a sheet description or a document ("XYZ 051", "QRS060 x 72nr", "LMN072"): letters then digits,
+    one spelling ("XYZ051"). A job number ("C274") is not a site code."""
+    for m in SITE_CODE.finditer((text or "").upper()):
+        if not JOB_REF.fullmatch(m.group(0)):
+            return m.group(1) + m.group(2)
     return None
 
 
@@ -97,9 +111,17 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             j["contract"], j["_contract_year"] = contract, year
         if raw.get("budget_margin") is not None and year >= j["_margin_year"]:
             j["quoted_margin"], j["_margin_year"] = raw["budget_margin"], year
+    seen: dict[str, str | None] = {}  # site code → job key, None when two jobs share a code
     for j in jobs.values():
         for k in ("_named", "_contract_year", "_margin_year", "_sheet_year"):
             j.pop(k)
+        code = site_code(j["name"].split(" (job ")[0])
+        j["code"] = code
+        if code:
+            seen[code] = None if code in seen and seen[code] != j["key"] else j["key"]
+    for j in jobs.values():
+        if j.get("code") and seen.get(j["code"]) != j["key"]:
+            j["code"] = None  # shared by two jobs: not a way to tell them apart
     return jobs
 
 
@@ -110,10 +132,17 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
     out: dict[int, str] = {}
     if not jobs:
         return out
+    by_code = {j["code"]: k for k, j in jobs.items() if j.get("code")}
     for d in docs:
         if d.get("model") in SHEET_MODELS or d.get("overridden") or d.get("direction") == "none":
             continue
         key = ref_from(d.get("project"), d.get("name"), d.get("folder"))
+        if not key and by_code:  # no job number: the site code the sheet's description uses ("XYZ051") is as good
+            for t in (d.get("project"), d.get("name"), d.get("folder"), d.get("document_number"), d.get("summary")):
+                code = site_code(t)
+                if code and code in by_code:
+                    key = by_code[code]
+                    break
         if key and key in jobs and d.get("project") != jobs[key]["name"]:
             out[d["id"]] = jobs[key]["name"]
     return out
