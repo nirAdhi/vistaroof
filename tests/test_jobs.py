@@ -144,6 +144,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     jp = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31"}).json()
     assert jp["client"] == "Glenveagh" and jp["contract"] == 184000 and jp["quoted_margin"] == 28 and jp["vat"] == "excl" and jp["wih"] == 104000
     assert (jp["revenue"], jp["materials"], jp["labour"], jp["profit"], jp["margin"]) == (80000, 1300, 20000, 58700, 73.38)
+    assert jp["categories"] == {"subcontractor": 20000, "materials_roofing": 1300}  # the project page's "by category" line
     assert jp["record"]["valuations_to_date"] == 80000 and jp["record"]["paid_to_date"] == 80000 and jp["record"]["retention_due"] == 0 and jp["record"]["sheet"] == "Retention"
     assert [(m["month"], m["revenue"], m["costs"]) for m in jp["months"]] == [("2026-01", 50000, 0), ("2026-02", 30000, 0), ("2026-03", 0, 21300)]
     groups = {(d["name"], d["group"]) for d in jp["documents"]}

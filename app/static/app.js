@@ -752,6 +752,31 @@
   const companyName = () => (state.config && state.config.company) || "The company";
   const clientLabel = (name) => name === NO_CLIENT ? `${companyName()} — costs not on a job` : name;
   const jobLabel = (name) => name === NO_PROJECT ? "Not on a job" : name;
+  // The project tracker as Cormac wants it: each job on its own with the costs on it (materials, labour, other) and
+  // the invoices behind them — no turnover, budget or progress; those stay behind the full dashboard switch.
+  const COST_GROUPS = ["materials", "labour", "other_costs"];
+  const costDoc = (d) => COST_GROUPS.includes(d.group) || d.group === "document" || d.group === "unread";
+  const COST_CLIENT_COLS = [
+    { key: "name", label: "Client" },
+    { key: "jobs", label: "Projects", num: true, render: (c) => String(c.jobs.length) },
+    { key: "docs", label: "Invoices", num: true },
+    { key: "suppliers", label: "Suppliers", num: true, render: (c) => String(c.suppliers || 0) },
+  ];
+  const costProjectCols = () => [
+    { key: "job_no", label: "Job", render: (pj) => esc(pj.job_no || "") },
+    { key: "name", label: "Description", render: (pj) => `<a href="#" data-job="${esc(pj.name)}">${esc(jobLabel(pj.name))}</a>` },
+    { key: "docs", label: "Invoices", num: true },
+    { key: "suppliers", label: "Suppliers", num: true, render: (pj) => pj.suppliers && pj.suppliers.length ? `<span title="${esc(pj.suppliers.join(", "))}">${pj.suppliers.length}</span>` : "0" },
+    { key: "materials", label: "Materials", num: true, render: (pj) => pj.materials ? money(pj.materials) : "" },
+    { key: "labour", label: "Labour", num: true, render: (pj) => pj.labour ? money(pj.labour) : "" },
+    { key: "other_costs", label: "Other", num: true, render: (pj) => pj.other_costs ? money(pj.other_costs) : "" },
+    { key: "expenses", label: "Costs", num: true, render: (pj) => `<b>${money(pj.expenses)}</b>` },
+  ];
+  const costKvs = (j, kv) => {
+    const cats = Object.entries(j.categories || {});
+    return `<div class="kvs">${kv("Costs on this job", j.expenses)}${kv("Materials", j.materials)}${kv("Labour", j.labour)}${kv("Other", j.other_costs)}${kv("Invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}${j.suppliers && j.suppliers.length ? `<div class="muted small" style="font-weight:normal">${esc(j.suppliers.join(", "))}</div>` : ""}`)}</div>
+      ${cats.length ? `<div class="muted small" style="margin-top:12px">By category: ${cats.map(([k, v]) => `${esc(label(k))} ${money(v, false)}`).join(" · ")}</div>` : ""}`;
+  };
   function renderClients() {
     const all = state.clients || [];
     const company = all.find((c) => c.name === NO_CLIENT);
@@ -760,8 +785,8 @@
     const projects = rows.reduce((a, c) => a + c.jobs.length, 0);
     const counts = state.config.counts || {};
     const unread = (counts.error || 0) + (counts.skipped || 0) + (counts.pending || 0) + (counts.processing || 0);
-    $("#clients").innerHTML = `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · budget ${money(sum("contract"), false)} · turned over ${money(sum("revenue"), false)} in the period · ${sum("docs")} invoices and documents · ${vatWord()}${unread ? ` · <span class="neg" title="Documents in the connected folders that have not been read yet or could not be read (error / skipped / waiting). They are on no job until they are read. Admin → Sources shows why.">${unread} documents not read yet</span>` : ""}</p>
-    <div class="table-scroll">${tableHtml([
+    $("#clients").innerHTML = `${full() ? `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · budget ${money(sum("contract"), false)} · turned over ${money(sum("revenue"), false)} in the period · ${sum("docs")} invoices and documents · ${vatWord()}${unread ? ` · <span class="neg" title="Documents in the connected folders that have not been read yet or could not be read (error / skipped / waiting). They are on no job until they are read. Admin → Sources shows why.">${unread} documents not read yet</span>` : ""}</p>` : `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · ${sum("docs")} invoices · each project on its own, with the costs on it · ${vatWord()}${unread ? ` · <span class="neg">${unread} documents not read yet</span>` : ""}</p>`}
+    <div class="table-scroll">${tableHtml(full() ? [
       { key: "name", label: "Client" },
       { key: "jobs", label: "Projects", num: true, render: (c) => String(c.jobs.length) },
       { key: "contract", label: "Budget", num: true, render: (c) => c.contract ? money(c.contract) : "—" },
@@ -770,9 +795,9 @@
       { key: "wih", label: "Remaining", num: true, render: (c) => c.wih ? money(c.wih) : "—" },
       { key: "docs", label: "Invoices", num: true },
       { key: "expenses", label: "Costs on the jobs", num: true, render: (c) => c.expenses ? money(c.expenses) : "—" },
-    ], rows, { rowAttr: (c) => `class="row-link" data-client="${esc(c.name)}"`, empty: state.config && state.config.sources && state.config.sources.length ? "No projects in this period — pick a year or All time, or run Sync now" : "No sources connected yet — Admin → Sources" })}</div>
+    ] : COST_CLIENT_COLS, rows, { rowAttr: (c) => `class="row-link" data-client="${esc(c.name)}"`, empty: state.config && state.config.sources && state.config.sources.length ? "No projects in this period — pick a year or All time, or run Sync now" : "No sources connected yet — Admin → Sources" })}</div>
     ${companyCard(company)}
-    <p class="muted small" style="margin:10px 0 0">Budget = the project's total contract (variations included) on the turnover workbook. Progress = turned over so far against that budget. Remaining = what is still to turn over. Click a client to see its projects, a project to see its invoices. An invoice lands on a job by its job number (C265), by the sheet's site code (ARN051) or by the site name the reader found; the rest sit under “(no client)”.</p>`;
+    ${full() ? `<p class="muted small" style="margin:10px 0 0">Budget = the project's total contract (variations included) on the turnover workbook. Progress = turned over so far against that budget. Remaining = what is still to turn over. Click a client to see its projects, a project to see its invoices. An invoice lands on a job by its job number (C265), by the sheet's site code (ARN051) or by the site name the reader found; the rest sit under “(no client)”.</p>` : `<p class="muted small" style="margin:10px 0 0">Click a client for its projects, a project for the invoices behind its costs. Every project stands on its own: nothing is added up across projects. An invoice lands on a project by its job number, the site code or the site name, in the invoice, its file name or its folder; the rest sit under “costs not on a job”.</p>`}`;
     $$("#clients [data-client]").forEach((tr) => tr.addEventListener("click", () => openClient(tr.dataset.client)));
     makeSortable($("#clients"));
     renderFolders();
@@ -850,7 +875,7 @@
     docs.sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.id - a.id);
     const has = (k) => c.jobs.some((pj) => pj[k] != null && pj[k] !== 0);  // a column the sheet has nothing in is left out
     const y = state.year || "";
-    const projectCols = [
+    const projectCols = (full() ? [
       { key: "job_no", label: "Job", render: (pj) => esc(pj.job_no || "") },
       { key: "name", label: "Description", render: (pj) => `<a href="#" data-job="${esc(pj.name)}">${esc(jobLabel(pj.name))}</a>${state.year && pj.sheet_year && pj.sheet_year !== state.year ? ` <span class="muted small" title="Listed because it has turnover dated ${state.year}">(on the ${pj.sheet_year} sheet)</span>` : ""}` },
       has("quoted_margin") && { key: "quoted_margin", label: "Budget Margin", num: true, render: (pj) => pj.quoted_margin == null ? "" : `${pj.quoted_margin}%` },
@@ -865,17 +890,18 @@
       { key: "docs", label: "Invoices", num: true },
       { key: "suppliers", label: "Suppliers", num: true, render: (pj) => pj.suppliers && pj.suppliers.length ? `<span title="${esc(pj.suppliers.join(", "))}">${pj.suppliers.length}</span>` : "0" },
       has("expenses") && { key: "expenses", label: "Costs", num: true, render: (pj) => pj.expenses ? `<span title="Materials ${money(pj.materials)} · labour ${money(pj.labour)} · other ${money(pj.other_costs)}">${money(pj.expenses)}</span>` : "" },
-    ].filter(Boolean);
+    ] : costProjectCols()).filter(Boolean);
+    const shown = full() ? docs : docs.filter(costDoc);
     $("#client").innerHTML = `
       <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="clientBack">← All clients</button><h2 style="margin-top:4px">${esc(clientLabel(c.name))}</h2>
-        <div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"}${c.contract ? ` · total contract ${money(c.contract, false)}` : ""} · value ${money(c.revenue, false)} in the period · ${c.docs} invoice${c.docs === 1 ? "" : "s"} from ${c.suppliers} supplier${c.suppliers === 1 ? "" : "s"} · ${docs.length} documents in all · ${vatWord()} · the columns are the sheet's own</div></div></div>
+        ${full() ? `<div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"}${c.contract ? ` · total contract ${money(c.contract, false)}` : ""} · value ${money(c.revenue, false)} in the period · ${c.docs} invoice${c.docs === 1 ? "" : "s"} from ${c.suppliers} supplier${c.suppliers === 1 ? "" : "s"} · ${docs.length} documents in all · ${vatWord()} · the columns are the sheet's own</div>` : `<div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"} · ${c.docs} invoice${c.docs === 1 ? "" : "s"} from ${c.suppliers} supplier${c.suppliers === 1 ? "" : "s"} · ${vatWord()} · each project on its own</div>`}</div></div>
         <div class="table-scroll">${tableHtml(projectCols, c.jobs, { rowAttr: (pj) => `class="row-link" data-job="${esc(pj.name)}"`, empty: "No projects in this period" })}</div></div>
-      <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">Everything linked with this client in the period, newest first. Click one for its figures, or the eye for the file.</div></div></div>
-        <div class="table-scroll">${tableHtml(docCols(true), docs, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing linked with this client in the period" })}</div></div>`;
+      <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">${full() ? "Everything linked with this client in the period, newest first." : "The invoices behind each project's costs, newest first, with the documents on the projects that carry no figures and the files not read yet."} Click one for its figures, or the eye for the file.</div></div></div>
+        <div class="table-scroll">${tableHtml(docCols(true), shown, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing linked with this client in the period" })}</div></div>`;
     $("#clientBack").addEventListener("click", () => showView("clients"));
     $$("#client [data-job]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJob(el.dataset.job); }));
     $$("#client tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; openDoc(+tr.dataset.id); }));
-    bindDocLinks($("#client")); bindPreviews($("#client"), docs); bindCompanies($("#client"));
+    bindDocLinks($("#client")); bindPreviews($("#client"), shown); bindCompanies($("#client"));
     makeSortable($("#client"));
     showView("client");
   }
@@ -891,18 +917,19 @@
     const r = j.record, sh = j.sheet || {};
     const kv = (l, v) => v == null ? "" : `<div class="kv"><span class="muted small">${l}</span><b>${typeof v === "number" ? money(v) : v}</b></div>`;
     const months = j.months.filter((m) => m.revenue);
+    const shownJ = full() ? j.documents : j.documents.filter(costDoc);
     const back = state.client && j.client === state.client ? esc(state.client) : "All clients";
     $("#job").innerHTML = `
       <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="jobBack">← ${back}</button><h2 style="margin-top:4px">${esc(jobLabel(j.name))}</h2>
-        <div class="sub">${j.client ? `Client ${esc(j.client)} · ` : ""}${esc([sh.sheet, r && r.sheet].filter(Boolean).join(" · "))}${r && r.note ? ` · ${esc(r.note)}` : ""} · ${vatWord()}</div></div>${r ? `<button class="eye" data-preview="${r.id}" title="See the sheet">👁 Sheet</button>` : ""}</div>
-        <div class="kvs">${kv("Budget (total contract)", j.contract)}${kv("of which variations", sh.variations)}${kv("Budget margin", j.quoted_margin == null ? null : `${j.quoted_margin}%`)}${kv("Turned over in the period", j.revenue)}${(j.revenue_by_file || []).length > 1 || j.sheet_mismatch ? kv("Made up of", (j.revenue_by_file || []).map((f) => `${money(f.revenue)} <span class="muted small" style="font-weight:normal">from ${esc(f.file)} (${f.rows} month figure${f.rows === 1 ? "" : "s"})</span>`).join("<br>") || "no turnover figure from the workbook in this period") : ""}${j.sheet_value != null ? kv("Value on the sheet", `${money(j.sheet_value)}${j.sheet_mismatch ? ` <span class="neg small">differs from the month figures below — compare the documents with the sheet, then Sync now (Full re-read)</span>` : ""}`) : ""}${kv("Turned over to date", j.all_time.revenue)}${kv("Progress", progressCell(j.all_time.revenue, j.contract))}${kv("Remaining", j.wih)}${kv("Invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}${j.suppliers && j.suppliers.length ? `<div class="muted small" style="font-weight:normal">${esc(j.suppliers.join(", "))}</div>` : ""}`)}${j.expenses ? kv("Costs on this job", `${money(j.expenses)}<div class="muted small" style="font-weight:normal">materials ${money(j.materials, false)} · labour ${money(j.labour, false)} · other ${money(j.other_costs, false)}</div>`) : ""}${kv("GP (sheet)", sh.gross_profit)}${kv("Carry over (sheet)", sh.carry_over)}${r ? kv("Valued to date", r.valuations_to_date) + kv("Paid to date", r.paid_to_date) + kv("Retention due", r.retention_due) : ""}</div>
-        ${months.length ? `<div class="muted small" style="margin-top:12px">Turnover by month: ${months.map((m) => `${esc(monthLabel(m.month))} ${money(m.revenue, false)}${m.month > thisMonth() ? " (projected)" : ""}`).join(" · ")}</div>` : ""}
-        ${j.sheet_mismatch && sh.cells ? `<div class="small" style="margin-top:8px">Month cells as read from the sheet: ${Object.entries(sh.cells).map(([k, v]) => `${esc(k.length === 7 ? monthLabel(k) : k)} “${esc(v)}”`).join(" · ")}</div>` : ""}</div>
-      <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">Everything on this project in the period: the turnover figures from the workbook and the invoices behind the costs. Click one for its figures, or the eye for the file.</div></div></div>
-        <div class="table-scroll">${tableHtml(docCols(false), j.documents, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing on this project in the period" })}</div></div>`;
+        <div class="sub">${j.client ? `Client ${esc(j.client)} · ` : ""}${full() ? `${esc([sh.sheet, r && r.sheet].filter(Boolean).join(" · "))}${r && r.note ? ` · ${esc(r.note)}` : ""} · ` : ""}${vatWord()}</div></div>${full() && r ? `<button class="eye" data-preview="${r.id}" title="See the sheet">👁 Sheet</button>` : ""}</div>
+        ${full() ? `<div class="kvs">${kv("Budget (total contract)", j.contract)}${kv("of which variations", sh.variations)}${kv("Budget margin", j.quoted_margin == null ? null : `${j.quoted_margin}%`)}${kv("Turned over in the period", j.revenue)}${(j.revenue_by_file || []).length > 1 || j.sheet_mismatch ? kv("Made up of", (j.revenue_by_file || []).map((f) => `${money(f.revenue)} <span class="muted small" style="font-weight:normal">from ${esc(f.file)} (${f.rows} month figure${f.rows === 1 ? "" : "s"})</span>`).join("<br>") || "no turnover figure from the workbook in this period") : ""}${j.sheet_value != null ? kv("Value on the sheet", `${money(j.sheet_value)}${j.sheet_mismatch ? ` <span class="neg small">differs from the month figures below — compare the documents with the sheet, then Sync now (Full re-read)</span>` : ""}`) : ""}${kv("Turned over to date", j.all_time.revenue)}${kv("Progress", progressCell(j.all_time.revenue, j.contract))}${kv("Remaining", j.wih)}${kv("Invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}${j.suppliers && j.suppliers.length ? `<div class="muted small" style="font-weight:normal">${esc(j.suppliers.join(", "))}</div>` : ""}`)}${j.expenses ? kv("Costs on this job", `${money(j.expenses)}<div class="muted small" style="font-weight:normal">materials ${money(j.materials, false)} · labour ${money(j.labour, false)} · other ${money(j.other_costs, false)}</div>`) : ""}${kv("GP (sheet)", sh.gross_profit)}${kv("Carry over (sheet)", sh.carry_over)}${r ? kv("Valued to date", r.valuations_to_date) + kv("Paid to date", r.paid_to_date) + kv("Retention due", r.retention_due) : ""}</div>` : costKvs(j, kv)}
+        ${full() && months.length ? `<div class="muted small" style="margin-top:12px">Turnover by month: ${months.map((m) => `${esc(monthLabel(m.month))} ${money(m.revenue, false)}${m.month > thisMonth() ? " (projected)" : ""}`).join(" · ")}</div>` : ""}
+        ${full() && j.sheet_mismatch && sh.cells ? `<div class="small" style="margin-top:8px">Month cells as read from the sheet: ${Object.entries(sh.cells).map(([k, v]) => `${esc(k.length === 7 ? monthLabel(k) : k)} “${esc(v)}”`).join(" · ")}</div>` : ""}</div>
+      <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">${full() ? "Everything on this project in the period: the turnover figures from the workbook and the invoices behind the costs." : "The invoices behind this project's costs in the period, newest first, with its documents that carry no figures and its files not read yet."} Click one for its figures, or the eye for the file.</div></div></div>
+        <div class="table-scroll">${tableHtml(docCols(false), shownJ, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing on this project in the period" })}</div></div>`;
     $("#jobBack").addEventListener("click", () => (state.client && j.client === state.client ? showView("client") : showView("clients")));
     $$("#job tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; openDoc(+tr.dataset.id); }));
-    bindDocLinks($("#job")); bindPreviews($("#job"), j.documents); bindCompanies($("#job"));
+    bindDocLinks($("#job")); bindPreviews($("#job"), shownJ); bindCompanies($("#job"));
     showView("job");
   }
 
@@ -1351,6 +1378,7 @@
     $("#fromDate").value = state.range.from; $("#toDate").value = state.range.to;
     $$("#presets button").forEach((b) => b.classList.remove("active"));
     $$("#years button").forEach((b) => b.classList.toggle("active", +b.dataset.year === y));
+    if (!full()) { state.year = null; showView("clients"); await refresh(); return; }  // the cost tree: the year is a period, there is no turnover table to show
     showView("year");
     await refresh();  // renders the year table too (and the clients / jobs for that year behind it)
   }

@@ -422,6 +422,7 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     _with_margin(out)
     out["months"], out["documents"], out["docs"] = months, rows, sum(1 for r in rows if r["group"] in INVOICE_GROUPS)
     out["suppliers"] = sorted({r["counterparty"] for r in rows if r["group"] in INVOICE_GROUPS and r["counterparty"]})
+    out["categories"] = _by_category(rows)
     out["sheet_mismatch"] = out["sheet_value"] is not None and abs(out["sheet_value"] - out["revenue"]) > 1
     by_file: dict[str, dict[str, Any]] = {}  # "Book.xlsx › Turnover and WIH 2026" → its subtotal: how the figure is made up, file by file
     for r in rows:

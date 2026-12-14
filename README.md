@@ -207,6 +207,15 @@ invoice or a cost with its figures, a delivery note or certificate ("Document", 
 the reader could not read yet ("Not read yet", with its status), each with a link that opens the file
 where it lives (SharePoint / Drive). The year buttons open that year's sheet in full.
 
+**The cost tree (what the simple dashboard shows since 2026-12-14).** Cormac wants each job's costs and
+nothing else: the Clients page lists clients with their projects, invoices and suppliers; a client's page
+lists each project on its own with its invoices, suppliers, materials, labour, other and total costs,
+nothing added up across projects (every job is a separate thing, even for one client); a project's page
+shows its costs, the split, the suppliers and the costs by category, then the invoices behind them with
+the documents that carry no figures and the files not read yet. Turnover, budget, progress, the
+workbook's rows and the year table stay behind Admin → Settings → "Show the full dashboard"; in the cost
+tree a year button is just the period.
+
 **The company's own costs.** Under the clients table sits one card for the invoices and payments that
 name no job (fuel, insurance, the office, hire with no job named): the company's running costs for the
 period, split materials / labour / other and summed by category, kept apart from the projects so the
