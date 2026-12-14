@@ -759,23 +759,32 @@
   const COST_CLIENT_COLS = [
     { key: "name", label: "Client" },
     { key: "jobs", label: "Projects", num: true, render: (c) => String(c.jobs.length) },
-    { key: "docs", label: "Invoices", num: true },
+    { key: "docs", label: "Supplier invoices", num: true },
     { key: "suppliers", label: "Suppliers", num: true, render: (c) => String(c.suppliers || 0) },
   ];
   const costProjectCols = () => [
     { key: "job_no", label: "Job", render: (pj) => esc(pj.job_no || "") },
     { key: "name", label: "Description", render: (pj) => `<a href="#" data-job="${esc(pj.name)}">${esc(jobLabel(pj.name))}</a>` },
-    { key: "docs", label: "Invoices", num: true },
+    { key: "docs", label: "Supplier invoices", num: true },
     { key: "suppliers", label: "Suppliers", num: true, render: (pj) => pj.suppliers && pj.suppliers.length ? `<span title="${esc(pj.suppliers.join(", "))}">${pj.suppliers.length}</span>` : "0" },
     { key: "materials", label: "Materials", num: true, render: (pj) => pj.materials ? money(pj.materials) : "" },
     { key: "labour", label: "Labour", num: true, render: (pj) => pj.labour ? money(pj.labour) : "" },
     { key: "other_costs", label: "Other", num: true, render: (pj) => pj.other_costs ? money(pj.other_costs) : "" },
-    { key: "expenses", label: "Costs", num: true, render: (pj) => `<b>${money(pj.expenses)}</b>` },
+    { key: "expenses", label: "Paid out", num: true, render: (pj) => `<b>${money(pj.expenses)}</b>` },
   ];
   const costKvs = (j, kv) => {
     const cats = Object.entries(j.categories || {});
-    return `<div class="kvs">${kv("Costs on this job", j.expenses)}${kv("Materials", j.materials)}${kv("Labour", j.labour)}${kv("Other", j.other_costs)}${kv("Invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}${j.suppliers && j.suppliers.length ? `<div class="muted small" style="font-weight:normal">${esc(j.suppliers.join(", "))}</div>` : ""}`)}</div>
-      ${cats.length ? `<div class="muted small" style="margin-top:12px">By category: ${cats.map(([k, v]) => `${esc(label(k))} ${money(v, false)}`).join(" · ")}</div>` : ""}`;
+    const sup = j.by_supplier || [];
+    return `<div class="kvs">${kv("Paid out on this job", j.expenses)}${kv("Materials", j.materials)}${kv("Labour", j.labour)}${kv("Other", j.other_costs)}${kv("Supplier invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}`)}</div>
+      ${cats.length ? `<div class="muted small" style="margin-top:12px">By category: ${cats.map(([k, v]) => `${esc(label(k))} ${money(v, false)}`).join(" · ")}</div>` : ""}
+      ${sup.length ? `<h3 style="margin:16px 0 6px">Spend by supplier</h3><div class="table-scroll">${tableHtml([
+        { key: "supplier", label: "Supplier", render: (s) => companyLink(s.supplier) },
+        { key: "docs", label: "Invoices", num: true },
+        { key: "materials", label: "Materials", num: true, render: (s) => s.materials ? money(s.materials) : "" },
+        { key: "labour", label: "Labour", num: true, render: (s) => s.labour ? money(s.labour) : "" },
+        { key: "other_costs", label: "Other", num: true, render: (s) => s.other_costs ? money(s.other_costs) : "" },
+        { key: "expenses", label: "Total", num: true, render: (s) => `<b>${money(s.expenses)}</b>` },
+      ], sup, {})}</div>` : ""}`;
   };
   function renderClients() {
     const all = state.clients || [];
@@ -785,7 +794,7 @@
     const projects = rows.reduce((a, c) => a + c.jobs.length, 0);
     const counts = state.config.counts || {};
     const unread = (counts.error || 0) + (counts.skipped || 0) + (counts.pending || 0) + (counts.processing || 0);
-    $("#clients").innerHTML = `${full() ? `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · budget ${money(sum("contract"), false)} · turned over ${money(sum("revenue"), false)} in the period · ${sum("docs")} invoices and documents · ${vatWord()}${unread ? ` · <span class="neg" title="Documents in the connected folders that have not been read yet or could not be read (error / skipped / waiting). They are on no job until they are read. Admin → Sources shows why.">${unread} documents not read yet</span>` : ""}</p>` : `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · ${sum("docs")} invoices · each project on its own, with the costs on it · ${vatWord()}${unread ? ` · <span class="neg">${unread} documents not read yet</span>` : ""}</p>`}
+    $("#clients").innerHTML = `${full() ? `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · budget ${money(sum("contract"), false)} · turned over ${money(sum("revenue"), false)} in the period · ${sum("docs")} invoices and documents · ${vatWord()}${unread ? ` · <span class="neg" title="Documents in the connected folders that have not been read yet or could not be read (error / skipped / waiting). They are on no job until they are read. Admin → Sources shows why.">${unread} documents not read yet</span>` : ""}</p>` : `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · ${sum("docs")} supplier invoices · each project on its own, with what is paid out on it · ${vatWord()}${unread ? ` · <span class="neg">${unread} documents not read yet</span>` : ""}</p>`}
     <div class="table-scroll">${tableHtml(full() ? [
       { key: "name", label: "Client" },
       { key: "jobs", label: "Projects", num: true, render: (c) => String(c.jobs.length) },
@@ -894,7 +903,7 @@
     const shown = full() ? docs : docs.filter(costDoc);
     $("#client").innerHTML = `
       <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="clientBack">← All clients</button><h2 style="margin-top:4px">${esc(clientLabel(c.name))}</h2>
-        ${full() ? `<div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"}${c.contract ? ` · total contract ${money(c.contract, false)}` : ""} · value ${money(c.revenue, false)} in the period · ${c.docs} invoice${c.docs === 1 ? "" : "s"} from ${c.suppliers} supplier${c.suppliers === 1 ? "" : "s"} · ${docs.length} documents in all · ${vatWord()} · the columns are the sheet's own</div>` : `<div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"} · ${c.docs} invoice${c.docs === 1 ? "" : "s"} from ${c.suppliers} supplier${c.suppliers === 1 ? "" : "s"} · ${vatWord()} · each project on its own</div>`}</div></div>
+        ${full() ? `<div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"}${c.contract ? ` · total contract ${money(c.contract, false)}` : ""} · value ${money(c.revenue, false)} in the period · ${c.docs} invoice${c.docs === 1 ? "" : "s"} from ${c.suppliers} supplier${c.suppliers === 1 ? "" : "s"} · ${docs.length} documents in all · ${vatWord()} · the columns are the sheet's own</div>` : `<div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"} · ${c.docs} supplier invoice${c.docs === 1 ? "" : "s"} from ${c.suppliers} supplier${c.suppliers === 1 ? "" : "s"} · ${vatWord()} · each project on its own; the invoices Cormac sent are not costs and are left out</div>`}</div></div>
         <div class="table-scroll">${tableHtml(projectCols, c.jobs, { rowAttr: (pj) => `class="row-link" data-job="${esc(pj.name)}"`, empty: "No projects in this period" })}</div></div>
       <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">${full() ? "Everything linked with this client in the period, newest first." : "The invoices behind each project's costs, newest first, with the documents on the projects that carry no figures and the files not read yet."} Click one for its figures, or the eye for the file.</div></div></div>
         <div class="table-scroll">${tableHtml(docCols(true), shown, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing linked with this client in the period" })}</div></div>`;

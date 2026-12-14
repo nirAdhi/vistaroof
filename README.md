@@ -212,9 +212,12 @@ nothing else: the Clients page lists clients with their projects, invoices and s
 lists each project on its own with its invoices, suppliers, materials, labour, other and total costs,
 nothing added up across projects (every job is a separate thing, even for one client); a project's page
 shows its costs, the split, the suppliers and the costs by category, then the invoices behind them with
-the documents that carry no figures and the files not read yet. Turnover, budget, progress, the
-workbook's rows and the year table stay behind Admin → Settings → "Show the full dashboard"; in the cost
-tree a year button is just the period.
+the documents that carry no figures and the files not read yet. Only the invoices received from
+suppliers count: the invoices Cormac sent are not costs and are left out of the counts, the suppliers
+and the figures (``sales_docs`` keeps their number for the full dashboard). A project's page also has
+"Spend by supplier": per supplier the invoices, materials, labour, other and total (``by_supplier``).
+Turnover, budget, progress, the workbook's rows and the year table stay behind Admin → Settings →
+"Show the full dashboard"; in the cost tree a year button is just the period.
 
 **The company's own costs.** Under the clients table sits one card for the invoices and payments that
 name no job (fuel, insurance, the office, hire with no job named): the company's running costs for the

@@ -149,7 +149,7 @@ def test_an_older_copy_of_the_workbook_counts_nowhere_and_a_job_spelt_two_ways_i
     assert jp["revenue"] == 4100 and jp["sheet_value"] == 4100 and jp["sheet_mismatch"] is False and jp["all_time"]["revenue"] == 4100
     assert {d["name"] for d in jp["documents"] if d["group"] == "revenue"} == {"Turnover.xlsx › Turnover and WIH 2026 › C301 XYZ051 › Feb 2026"}
     assert {d["name"] for d in jp["documents"] if d["group"] == "invoice"} == {"INV 2001.pdf", "Vista Job Summary.xlsx › 301 › Invoice 2"}  # the job sheet's invoices: listed, not added (4,100 + 4,100 was the bug); the copy stands for Invoice 1 and is on the job through it
-    assert jp["docs"] == 2 and jp["revenue_by_file"] == [{"file": "Turnover.xlsx › Turnover and WIH 2026", "revenue": 4100, "rows": 1}]
+    assert jp["docs"] == 0 and jp["sales_docs"] == 2 and jp["by_supplier"] == [] and jp["revenue_by_file"] == [{"file": "Turnover.xlsx › Turnover and WIH 2026", "revenue": 4100, "rows": 1}]
     old_job = admin.get("/api/jobs", params={"name": "Old Depot (job 250)"}).json()
     assert old_job["revenue"] == 7000 and old_job["all_time"]["revenue"] == 7000  # no turnover workbook row: the job sheet's invoices are its turnover
     docs = {d["name"]: d for d in admin.get("/api/documents?limit=500&from=2000-01-01").json()}

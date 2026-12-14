@@ -228,9 +228,10 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "turnover_to_date": all_time["revenue"],  # every year's figures for the job
                                 "records": sum(1 for r in rows if r["group"] == "record"),
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
-                                **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in INVOICE_GROUPS),
-                                "categories": _by_category(rows),
-                                "suppliers": sorted({r["counterparty"] for r in rows if r["group"] in INVOICE_GROUPS and r["counterparty"]})})
+                                **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in COST_GROUPS),  # supplier invoices
+                                "sales_docs": sum(1 for r in rows if r["group"] in ("invoice", "quotes")),  # the invoices Cormac sent, and quotes: listed, not costs
+                                "categories": _by_category(rows), "by_supplier": _by_supplier(rows),
+                                "suppliers": sorted({r["counterparty"] for r in rows if r["group"] in COST_GROUPS and r["counterparty"]})})
         if documents:
             job_row["documents"] = rows
         c = out.setdefault(client, {"name": client, "jobs": [], "contract": 0.0, "variations": 0.0, "wih": 0.0, "turnover_to_date": 0.0, "revenue": 0.0,
@@ -258,6 +259,22 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
 
 
 INVOICE_GROUPS = ("invoice", "materials", "labour", "other_costs", "quotes")  # the documents behind a project, not the workbook's own rows
+COST_GROUPS = ("materials", "labour", "other_costs")  # the supplier invoices: what Cormac pays out on a job
+
+
+def _by_supplier(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Per supplier, the spend on the job: invoices, materials, labour, other and the total, largest first."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        if r["group"] not in COST_GROUPS:
+            continue
+        s = out.setdefault(r.get("counterparty") or "(supplier not read)", {"supplier": r.get("counterparty") or "(supplier not read)", "docs": 0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "expenses": 0.0})
+        s["docs"] += 1
+        s[r["group"]] += r.get("net_amount") or 0
+        s["expenses"] += r.get("net_amount") or 0
+    rows_ = [{**s, **{k: _r(s[k]) for k in ("materials", "labour", "other_costs", "expenses")}} for s in out.values()]
+    rows_.sort(key=lambda s: (-s["expenses"], s["supplier"]))
+    return rows_
 
 
 def _unread_row(d: dict[str, Any]) -> dict[str, Any]:
@@ -420,8 +437,10 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     totals, months, rows = _money(mine, date_from, date_to)
     out.update(totals)
     _with_margin(out)
-    out["months"], out["documents"], out["docs"] = months, rows, sum(1 for r in rows if r["group"] in INVOICE_GROUPS)
-    out["suppliers"] = sorted({r["counterparty"] for r in rows if r["group"] in INVOICE_GROUPS and r["counterparty"]})
+    out["months"], out["documents"], out["docs"] = months, rows, sum(1 for r in rows if r["group"] in COST_GROUPS)  # supplier invoices
+    out["sales_docs"] = sum(1 for r in rows if r["group"] in ("invoice", "quotes"))
+    out["suppliers"] = sorted({r["counterparty"] for r in rows if r["group"] in COST_GROUPS and r["counterparty"]})
+    out["by_supplier"] = _by_supplier(rows)
     out["categories"] = _by_category(rows)
     out["sheet_mismatch"] = out["sheet_value"] is not None and abs(out["sheet_value"] - out["revenue"]) > 1
     by_file: dict[str, dict[str, Any]] = {}  # "Book.xlsx › Turnover and WIH 2026" → its subtotal: how the figure is made up, file by file
