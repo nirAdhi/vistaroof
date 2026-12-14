@@ -1,0 +1,93 @@
+"""A cost type for a supplier invoice the reader left uncategorised.
+
+Cormac's split of money out is materials / labour / other (``jobs.cost_group``), and the small local reader often
+returns no cost category at all, which put every invoice of a job under "Other". Two fallbacks, in this order:
+
+* **the supplier's own history** — the category the same supplier's other invoices carry (a hand-corrected one
+  first, then the commonest the reader gave): set the category on one invoice of a subcontractor and all of
+  their invoices follow (``by_supplier``);
+* **words in the invoice** — the supplier's name, the file name, the summary and the line items: "membrane",
+  "slate", "battens" say materials; "labour", "day rate", "subcontract" say labour; "scaffold", "hire", "diesel",
+  "skip" say what they say (``guess``).
+
+What neither settles stays "other" and is shown as not categorised, so it can be set by hand once.
+"""
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from typing import Any
+
+# word → category; the first group that matches wins, so the more telling words come first
+_RULES: list[tuple[str, str]] = [
+    (r"\b(scaffold\w*|access tower|mobile tower|cherry ?picker|mewp|hoist)\b", "scaffolding_access"),
+    (r"\b(skip|waste|disposal|recycl\w*)\b", "waste_disposal"),
+    (r"\b(diesel|petrol|fuel|adblue|circle k|applegreen|maxol|dci|fuel card)\b", "vehicle_fuel"),
+    (r"\b(insurance|indemnity|underwrit\w*)\b", "insurance"),
+    (r"\b(hire|rental|rented|hired)\b", "equipment_hire"),
+    (r"\b(sub-?contract\w*|labour|labor|day ?rate|days? worked|roofer|roofing works?|fixing of|installation of|fitting of|man ?days?|per day|work(s)? done|works carried out)\b", "subcontractor"),
+    (r"\b(membrane|felt|slate\w*|tiles?|battens?|insulation|underlay|flashing|lead\b|leadwork|ridge|gutter\w*|fascia|soffit|sealant|primer|bitumen|torch[- ]on|fixings?|screws?|nails|timber|plywood|osb|ply\b|roofing (materials?|supplies)|iko\b|bauder|sika|kingspan|cembrit|marley|velux|rooflight\w*)\b", "materials_roofing"),
+    (r"\b(ppe|hi-?vis|harness|helmet|gloves|safety boots)\b", "safety_ppe"),
+    (r"\b(parking|toll|m50)\b", "travel"),
+    (r"\b(phone|mobile|broadband|eir\b|vodafone|three\b|software|subscription|licen[cs]e)\b", "software_phone"),
+    (r"\b(accountan\w*|solicitor|legal|consult\w*|engineer\w*|survey\w*)\b", "professional_fees"),
+    (r"\b(tools?|drill|saw|grinder|nail gun)\b", "tools"),
+    (r"\b(cement|concrete|sand|gravel|blocks?|bricks?|steel|rebar|paint|building (materials?|supplies)|hardware)\b", "materials_general"),
+]
+_COMPILED = [(re.compile(p, re.I), c) for p, c in _RULES]
+
+
+def guess(*texts: str | None) -> str | None:
+    """The cost category the words of the texts point at (supplier name, file name, summary, line items), or None."""
+    blob = " ".join(t for t in texts if t)
+    if not blob.strip():
+        return None
+    for rx, cat in _COMPILED:
+        if rx.search(blob):
+            return cat
+    return None
+
+
+def by_supplier(docs: list[dict[str, Any]]) -> dict[str, str]:
+    """{supplier: category} from the supplier's invoices that carry one: a hand-corrected category outranks the
+    reader's, among the reader's the commonest wins; "other" never speaks for a supplier."""
+    corrected: dict[str, Counter] = defaultdict(Counter)
+    read: dict[str, Counter] = defaultdict(Counter)
+    for d in docs:
+        cat, who = d.get("category"), (d.get("counterparty") or "").strip().lower()
+        if not who or not cat or cat == "other" or d.get("treatment") != "expense":
+            continue
+        (corrected if d.get("overridden") else read)[who][cat] += 1
+    out: dict[str, str] = {}
+    for who in set(corrected) | set(read):
+        c = corrected.get(who) or read.get(who)
+        out[who] = c.most_common(1)[0][0]
+    return out
+
+
+def _line_text(d: dict[str, Any]) -> str:
+    items = d.get("line_items")
+    if isinstance(items, str):
+        return items[:2000]
+    if isinstance(items, list):
+        return " ".join(str(i.get("description") or i.get("name") or "") if isinstance(i, dict) else str(i) for i in items)[:2000]
+    return ""
+
+
+def fill(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The documents with every uncategorised cost given a category where one can be told: ``category_from``
+    says how ("supplier" = the supplier's other invoices, "words" = words in the invoice); the rest keep None."""
+    known = by_supplier(docs)
+    out = []
+    for d in docs:
+        if d.get("treatment") == "expense" and (not d.get("category") or d.get("category") == "other") and not d.get("overridden"):
+            who = (d.get("counterparty") or "").strip().lower()
+            cat = known.get(who)
+            how = "supplier" if cat else None
+            if not cat:
+                cat = guess(d.get("counterparty"), d.get("name"), d.get("summary"), _line_text(d))
+                how = "words" if cat else None
+            if cat:
+                d = {**d, "category": cat, "category_from": how}
+        out.append(d)
+    return out

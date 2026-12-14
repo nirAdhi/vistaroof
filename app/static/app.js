@@ -776,7 +776,7 @@
     const cats = Object.entries(j.categories || {});
     const sup = j.by_supplier || [];
     return `<div class="kvs">${kv("Paid out on this job", j.expenses)}${kv("Materials", j.materials)}${kv("Labour", j.labour)}${kv("Other", j.other_costs)}${kv("Supplier invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}`)}</div>
-      ${cats.length ? `<div class="muted small" style="margin-top:12px">By category: ${cats.map(([k, v]) => `${esc(label(k))} ${money(v, false)}`).join(" · ")}</div>` : ""}
+      ${cats.length ? `<div class="muted small" style="margin-top:12px">By category: ${cats.map(([k, v]) => `${esc(label(k))} ${money(v, false)}`).join(" · ")}${j.categories && j.categories["not categorised"] ? ` — <span title="The reader gave these invoices no cost type and nothing in them tells it. Open one, set its category, and every invoice of that supplier follows.">not categorised: open one such invoice, set its category, and the supplier's other invoices follow</span>` : ""}</div>` : ""}
       ${sup.length ? `<h3 style="margin:16px 0 6px">Spend by supplier</h3><div class="table-scroll">${tableHtml([
         { key: "supplier", label: "Supplier", render: (s) => companyLink(s.supplier) },
         { key: "docs", label: "Invoices", num: true },
@@ -866,7 +866,7 @@
     { key: "date", label: "Date", render: (d) => d.date ? (d.undated ? `<span class="muted" title="No date on the document; placed by the file's date">~${fmtDate(d.date)}</span>` : fmtDate(d.date)) : "—" },
     ...(withProject ? [{ key: "job", label: "Project", render: (d) => d.job ? `<a href="#" data-job="${esc(d.job)}">${esc(jobLabel(d.job))}</a>` : "" }] : []),
     { key: "group", label: "What", render: (d) => `<span class="chip ${d.group === "revenue" ? "in" : d.group === "unread" ? "warn" : d.group === "quotes" || d.group === "record" || d.group === "document" ? "pipe" : "out"}">${GROUPS[d.group] || label(d.group)}</span>` },
-    { key: "counterparty", label: "Who", render: (d) => d.counterparty ? companyLink(d.counterparty) : "" },
+    { key: "counterparty", label: "Who", render: (d) => `${d.counterparty ? companyLink(d.counterparty) : ""}${d.category && COST_GROUPS.includes(d.group) ? `<div class="muted small" title="${d.category_from === "supplier" ? "Cost type taken from this supplier's other invoices" : d.category_from === "words" ? "Cost type told by words in the invoice" : "Cost type the reader gave"}">${esc(label(d.category))}${d.category_from ? "*" : ""}</div>` : ""}` },
     { key: "name", label: "Document", render: (d) => `${d.group === "unread" ? esc(d.name) : docLink(d)}${d.document_number ? `<div class="muted small">${esc(d.document_number)}</div>` : ""}${d.summary ? `<div class="muted small">${esc(d.summary)}</div>` : ""}` },
     { key: "web_link", label: "Link", render: (d) => d.web_link ? `<a href="${esc(d.web_link)}" target="_blank" rel="noopener" title="Open the file where it lives (SharePoint / Drive)">Open ↗</a>` : "" },
     { key: "net_amount", label: "Net", num: true, render: (d) => d.net_amount != null ? money(d.net_amount) : "" },

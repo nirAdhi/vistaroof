@@ -219,6 +219,16 @@ and the figures (``sales_docs`` keeps their number for the full dashboard). A pr
 Turnover, budget, progress, the workbook's rows and the year table stay behind Admin → Settings →
 "Show the full dashboard"; in the cost tree a year button is just the period.
 
+**A cost type for every supplier invoice.** The small local reader often returns no cost category, which
+put a job's whole spend under "Other". ``app/categorise.py`` fills the gap in two steps: the supplier's
+own history (the category the same supplier's other invoices carry — a hand-corrected one first, then
+the commonest the reader gave — so setting the category on one invoice of a subcontractor makes all of
+their invoices labour), then words in the invoice (supplier name, file name, summary: "membrane",
+"slates", "battens" → roofing materials; "labour", "day rate", "subcontract" → subcontractor;
+"scaffold", "hire", "diesel", "skip" → what they say). A row's cost type is shown under the supplier,
+with a star when it was filled in this way; what nothing settles is shown as "not categorised" with the
+hint to set it once.
+
 **The company's own costs.** Under the clients table sits one card for the invoices and payments that
 name no job (fuel, insurance, the office, hire with no job named): the company's running costs for the
 period, split materials / labour / other and summed by category, kept apart from the projects so the

@@ -31,6 +31,14 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert jobs.refs_in_text("Deliver to: Alpha Barracks, Town, Co Shire\nTotal 100", jobs=jd) == "job 242"  # the site's name in the text
     assert jobs.refs_in_text("Supplier Ltd, Riverton Road\nTotal 100", jobs=jd) == "" and jobs.refs_in_text("Beta Weir site\nTotal", jobs=jd) == ""  # one word is not enough; two jobs on one site name nothing
     assert jobs.refs_in_text("") == "" and jobs.refs_in_text("C150 is a product code") == "" and jobs.site_codes("XYZ 051 and QRS060, C274") == ["XYZ051", "QRS060"]
+    from app import categorise
+    assert categorise.guess("IKO Limited", "inv 1.pdf", None) == "materials_roofing" and categorise.guess("P. Donoi", "Invoice 12.03.pdf", "Labour for roofing works, 5 days") == "subcontractor"
+    assert categorise.guess("Acme Scaffolding", None, None) == "scaffolding_access" and categorise.guess("DCI", "diesel card march.pdf") == "vehicle_fuel" and categorise.guess("Somebody", "x.pdf", "") is None
+    docs_ = [{"counterparty": "P Donoi", "category": "subcontractor", "treatment": "expense", "overridden": 1}, {"counterparty": "p donoi", "category": "other", "treatment": "expense"},
+             {"counterparty": "Hire Co", "category": "equipment_hire", "treatment": "expense"}, {"counterparty": "Hire Co", "category": "tools", "treatment": "expense"}, {"counterparty": "Hire Co", "category": "tools", "treatment": "expense"}]
+    assert categorise.by_supplier(docs_) == {"p donoi": "subcontractor", "hire co": "tools"}  # a hand-set category outranks; else the commonest
+    filled = categorise.fill(docs_ + [{"counterparty": "p donoi", "category": None, "treatment": "expense", "name": "inv.pdf"}, {"counterparty": "New Co", "category": None, "treatment": "expense", "name": "skip hire.pdf"}])
+    assert (filled[-2]["category"], filled[-2]["category_from"], filled[-1]["category"], filled[-1]["category_from"]) == ("subcontractor", "supplier", "waste_disposal", "words")
     assert jobs.sheet_key("Turnover & WIH 2026 ") == "turnover and wih 2026" == jobs.sheet_key("TURNOVER AND WIH 2026")
     assert jobs.site_words("Alpha Barracks Town") == {"alpha", "barracks", "town"} and jobs.site_words("XYZ x 100nr") == {"xyz"} and jobs.site_words("The Site") == set()
     jd = {"1": {"words": {"alpha", "barracks", "town"}}, "2": {"words": {"weir", "place"}}, "3": {"words": {"place", "lane"}}}

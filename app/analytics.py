@@ -18,7 +18,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from . import db, jobs, settings
+from . import categorise, db, jobs, settings
 
 OPEN_STATUSES = {"unpaid", "partial", "overdue", "unknown"}
 VAT_MODES = ("excl", "incl")  # the one switch in the header: every figure before VAT (Cormac's default) or with VAT
@@ -29,6 +29,7 @@ def with_vat(docs: list[dict[str, Any]], vat: str) -> list[dict[str, Any]]:
     total where the document has one — when the header switch says so. ``net_excl`` keeps the before-VAT figure."""
     if vat not in VAT_MODES:
         raise ValueError("vat must be excl or incl")
+    docs = categorise.fill(docs)  # an uncategorised supplier invoice takes its supplier's category, else the words in it
     if vat == "excl":
         return docs
     return [{**d, "net_excl": d.get("net_amount"), "net_amount": d["total"] if d.get("total") is not None else d.get("net_amount")} for d in docs]
@@ -135,7 +136,8 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
         rows.append({"id": d["id"], "name": d["name"], "date": ed, "undated": not d.get("issue_date"), "doc_type": d.get("doc_type"), "treatment": d["treatment"],
                      "group": group, "counterparty": d.get("counterparty"), "document_number": d.get("document_number"), "category": d.get("category"),
                      "net_amount": None if record or paper else d.get("net_amount"), "total": None if record or paper else d.get("total"), "payment_status": d.get("payment_status"),
-                     "web_link": d.get("web_link"), "flags": d.get("flags") or [], "confidence": d.get("confidence"), "summary": d.get("summary") if record or paper else None})
+                     "web_link": d.get("web_link"), "flags": d.get("flags") or [], "confidence": d.get("confidence"), "summary": d.get("summary") if record or paper else None,
+                     "category_from": d.get("category_from")})
     rows.sort(key=lambda r: (r["group"] != "record", r["date"] or "", r["id"]), reverse=True)  # workbook rows first, then newest first
     totals = {k: _r(v) for k, v in totals.items()}
     month_rows = [{**m, "revenue": _r(m["revenue"]), "costs": _r(m["costs"])} for m in sorted(months.values(), key=lambda m: m["month"])]
@@ -147,7 +149,7 @@ def _by_category(rows: list[dict[str, Any]]) -> dict[str, float]:
     out: dict[str, float] = defaultdict(float)
     for r in rows:
         if r["group"] in ("materials", "labour", "other_costs"):
-            out[r.get("category") or "uncategorised"] += r.get("net_amount") or 0
+            out[r.get("category") or "not categorised"] += r.get("net_amount") or 0
     return {k: _r(v) for k, v in sorted(out.items(), key=lambda kv: -kv[1])}
 
 
