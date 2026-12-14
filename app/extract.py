@@ -587,6 +587,33 @@ def _validate_small(obj: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_REVERSE_CHARGE = re.compile(r"vat\s+(?:to\s+be\s+)?(?:applied|accounted\s+for|paid)\s+by\s+(?:the\s+)?princip(?:al|le)\s+contractor|reverse\s+charge|\brct\b", re.I)
+
+
+def reconcile_type(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
+    """The invoice's type follows the money, not the reader's label (fields before ``derive``). The small reader
+    calls a subcontractor's invoice to the company a "sales invoice" while saying the money goes out, and its summary
+    then reads "issued by the company to a customer" — wrong on the page even though the figure is counted as a cost.
+    A sales invoice with money out is a supplier invoice, a supplier invoice with money in a sales invoice; and
+    "VAT to be applied by the principal contractor" / "reverse charge" / RCT in the text is a subcontractor billing
+    the company, so money out whatever the reader said. The summary is rewritten and the change flagged."""
+    doc_type, direction = fields.get("doc_type"), fields.get("direction")
+    who = fields.get("counterparty") or "the supplier"
+    flags = list(fields.get("flags") or [])
+    out = dict(fields)
+    if text and _REVERSE_CHARGE.search(text) and doc_type in ("sales_invoice", "supplier_invoice", "other", None) and direction != "money_out":
+        out.update({"doc_type": "supplier_invoice", "direction": "money_out", "counterparty_role": "supplier",
+                    "summary": f"Invoice from {who} to the company under the VAT reverse charge (a subcontractor's bill: the money goes out).", "flags": flags + ["reverse_charge"]})
+        return out
+    if doc_type == "sales_invoice" and direction == "money_out":
+        out.update({"doc_type": "supplier_invoice", "counterparty_role": "supplier",
+                    "summary": f"Invoice from {who} to the company (the reader called it a sales invoice; the money goes out, so it is a cost).", "flags": flags + ["type_from_direction"]})
+    elif doc_type == "supplier_invoice" and direction == "money_in":
+        out.update({"doc_type": "sales_invoice", "counterparty_role": "customer",
+                    "summary": f"Invoice issued by the company to {who} (the reader called it a supplier invoice; the money comes in).", "flags": flags + ["type_from_direction"]})
+    return out
+
+
 def _small_to_fields(obj: dict[str, Any], truncated: bool) -> dict[str, Any]:
     """Map the small model's flat answer onto the ledger's field names (what ``derive`` expects)."""
     category, direction = obj["category"], obj["direction"]
@@ -690,7 +717,7 @@ def _extract_ollama(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any
         {"role": "user", "content": f"File name: {meta.name}\nFolder: {meta.folder}\n\n<document_text>\n{text}\n</document_text>\n\nReturn the JSON object."},
     ]
     obj, attempts = ollama.chat_json(messages, SMALL_SCHEMA, _validate_small, num_predict=700)
-    fields = statement_guard(meta.name, derive(fill_vat(_small_to_fields(obj, truncated), text)), text)
+    fields = statement_guard(meta.name, derive(fill_vat(reconcile_type(_small_to_fields(obj, truncated), text), text)), text)
     fields["raw"] = {**obj, "attempts": attempts}
     return fields, f"ollama/{config.OLLAMA_MODEL}"
 
@@ -790,6 +817,10 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
     from . import jobs  # here, not at the top: jobs imports db
 
     fields, model = _extract(meta, content)
+    if fields.get("doc_type") in ("sales_invoice", "supplier_invoice") and fields.get("direction") in ("money_in", "money_out"):
+        fixed = reconcile_type(fields)  # the big readers too: the type follows the money (the treatment is unchanged by it)
+        if fixed.get("doc_type") != fields.get("doc_type"):
+            fields = fixed
     known = jobs.cached_directory()
     if known:  # no jobs known yet (the workbook not read): left unsearched, the end of the sync searches it with the jobs known by then
         fields["text_refs"] = jobs.refs_in_text(plain_text(meta, content), jobs=known)

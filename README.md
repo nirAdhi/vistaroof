@@ -219,6 +219,15 @@ and the figures (``sales_docs`` keeps their number for the full dashboard). A pr
 Turnover, budget, progress, the workbook's rows and the year table stay behind Admin → Settings →
 "Show the full dashboard"; in the cost tree a year button is just the period.
 
+**An invoice's type follows the money.** The small reader calls a subcontractor's invoice to the company
+a "sales invoice" while saying the money goes out, and echoes "issued by the company to a customer" in
+its summary — wrong on the page even though the figure was counted as a cost. ``extract.reconcile_type``
+(every reader) makes a sales invoice with money out a supplier invoice and the reverse, rewrites the
+summary and flags it ("type_from_direction"); "VAT to be applied by the principal contractor", "reverse
+charge" or RCT in the text makes it a supplier invoice with money out whatever the reader said
+("reverse_charge"). Rows read before the rule existed are put right at start-up
+(``db.reconcile_invoice_types``), hand-corrected rows and the workbook's own rows left alone.
+
 **Always before VAT, no paid / unpaid.** The cost tree is the actual cost: every figure is the invoice's
 net line as read (the "Before VAT / With VAT" switch belongs to the full dashboard and is hidden), and
 the paid / unpaid status — the reader's guess per invoice, or the job sheet's PAID row for the invoices

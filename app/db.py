@@ -225,6 +225,27 @@ def init_db() -> None:
             for col, decl in additions:
                 if col not in existing:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")  # nosec B608
+    reconcile_invoice_types()
+
+
+def reconcile_invoice_types() -> int:
+    """Stored invoices whose type contradicts the money's direction (a "sales invoice" the reader said is money out:
+    a supplier's bill) get the type the money says, with a summary that reads right; hand-corrected rows and the
+    workbook's own rows are left. Run at start-up so a deploy puts the pages right without a re-read. Returns the count."""
+    with connect() as conn:
+        n = conn.execute(
+            "UPDATE documents SET doc_type='supplier_invoice', counterparty_role='supplier', "
+            "summary='Invoice from ' || COALESCE(counterparty, 'the supplier') || ' to the company (the reader called it a sales invoice; the money goes out, so it is a cost).' "
+            "WHERE doc_type='sales_invoice' AND direction='money_out' AND overridden=0 AND COALESCE(model, '') NOT IN ('jobsheet', 'jobtable', 'manual')"
+        ).rowcount
+        n += conn.execute(
+            "UPDATE documents SET doc_type='sales_invoice', counterparty_role='customer', "
+            "summary='Invoice issued by the company to ' || COALESCE(counterparty, 'the customer') || ' (the reader called it a supplier invoice; the money comes in).' "
+            "WHERE doc_type='supplier_invoice' AND direction='money_in' AND overridden=0 AND COALESCE(model, '') NOT IN ('jobsheet', 'jobtable', 'manual')"
+        ).rowcount
+    if n:
+        _touch()
+    return n
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

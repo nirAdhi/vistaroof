@@ -58,6 +58,26 @@ def test_text_invoice_is_classified_with_the_required_request_shape(monkeypatch,
     assert len(system) < 3500  # the small-model prompt stays short
 
 
+def test_an_invoice_type_follows_the_money(fresh_db):
+    from app import db
+    base = {"doc_type": "sales_invoice", "direction": "money_out", "counterparty": "P Donoi", "counterparty_role": "customer", "summary": "Invoice issued by the company to a customer (P Donoi)", "flags": []}
+    f = extract.reconcile_type(base)
+    assert (f["doc_type"], f["counterparty_role"], f["flags"]) == ("supplier_invoice", "supplier", ["type_from_direction"]) and f["summary"].startswith("Invoice from P Donoi to the company")
+    g = extract.reconcile_type({**base, "direction": "money_in"}, "Site: Alpha Barracks\nVat to be applied by the principle contractor\nTotal 3800")
+    assert (g["doc_type"], g["direction"], g["flags"]) == ("supplier_invoice", "money_out", ["reverse_charge"])  # a subcontractor billing the company
+    h = extract.reconcile_type({**base, "doc_type": "supplier_invoice", "direction": "money_in"})
+    assert (h["doc_type"], h["counterparty_role"]) == ("sales_invoice", "customer")
+    assert extract.reconcile_type({**base, "direction": "money_in"}) == {**base, "direction": "money_in"}  # a true sales invoice is left alone
+    # rows read before the rule existed are put right at start-up, hand-corrected ones left
+    with db.connect() as conn:
+        conn.execute("INSERT INTO documents (source, source_ref, source_id, name, mime, status, doc_type, direction, treatment, sign, counterparty, summary, overridden, model) VALUES ('local', 1, 'a', 'a.pdf', 'application/pdf', 'done', 'sales_invoice', 'money_out', 'expense', 1, 'P Donoi', 'Invoice issued by the company to a customer', 0, 'ollama/x')")
+        conn.execute("INSERT INTO documents (source, source_ref, source_id, name, mime, status, doc_type, direction, treatment, sign, counterparty, summary, overridden, model) VALUES ('local', 1, 'b', 'b.pdf', 'application/pdf', 'done', 'sales_invoice', 'money_out', 'expense', 1, 'Kept', 'by hand', 1, 'ollama/x')")
+    assert db.reconcile_invoice_types() == 1
+    with db.connect() as conn:
+        rows = {r["name"]: (r["doc_type"], r["summary"]) for r in conn.execute("SELECT name, doc_type, summary FROM documents WHERE name IN ('a.pdf', 'b.pdf')")}
+    assert rows["a.pdf"] == ("supplier_invoice", "Invoice from P Donoi to the company (the reader called it a sales invoice; the money goes out, so it is a cost).") and rows["b.pdf"][0] == "sales_invoice"
+
+
 def test_small_model_numbers_and_enums_are_normalised(monkeypatch, fresh_db):
     """Strings like "€121.16", capitalised enums and a missing confidence are tolerated, not retried."""
     fake = FakeOllama()
