@@ -30,7 +30,10 @@
   const vatQuery = (p) => { if (state.vat === "incl") p.set("vat", "incl"); return p; };
   const full = () => !!(state.config && state.config.full_dashboard);  // Admin → Dashboard → "Show the full dashboard"
   const SIMPLE_VIEWS = ["clients", "client", "job", "year", "folder"];  // the project tracker: clients → projects → documents, and a year's sheet
-  function applyMode() { document.body.classList.toggle("simple", !full()); }
+  function applyMode() {
+    document.body.classList.toggle("simple", !full());
+    if (!full()) state.vat = "excl";  // the cost tree is always before VAT: the actual cost, the VAT is the accountant's business
+  }
   function applyVatLabels() {
     $("#vatBtn").textContent = state.vat === "incl" ? "With VAT" : "Before VAT";
     $("#vatBtn").classList.toggle("on", state.vat === "incl");
@@ -449,8 +452,8 @@
         ${row("Net (ex VAT)", d.subtotal != null ? money(d.subtotal) : null)}
         ${row("VAT", d.vat_amount != null ? money(d.vat_amount) : null)}
         ${row("Total", d.total != null ? `<b>${money(d.total)}</b>` : null)}
-        ${row("Paid", d.payment_status && d.payment_status !== "not_applicable" ? statusChip(d.payment_status) + (d.amount_paid ? ` · ${money(d.amount_paid)} received` : "") : null)}
-        ${row("Outstanding", outstanding ? `<b class="neg">${money(outstanding)}</b>` : null)}
+        ${full() ? row("Paid", d.payment_status && d.payment_status !== "not_applicable" ? statusChip(d.payment_status) + (d.amount_paid ? ` · ${money(d.amount_paid)} received` : "") : null) : ""}
+        ${full() ? row("Outstanding", outstanding ? `<b class="neg">${money(outstanding)}</b>` : null) : ""}
         ${row("Confidence", d.confidence != null ? `${(d.confidence * 100).toFixed(0)}%` + ((d.flags || []).length ? " · " + d.flags.map((f) => `<span class="flag">${esc(label(f))}</span>`).join(" ") : "") : null)}
         ${row("File", `${esc(d.name)}<div class="muted small">${esc(d.source_name || "")}${d.folder ? " · " + esc(d.folder) : ""}</div>`)}
       </dl>
@@ -1138,7 +1141,7 @@
         <dt>VAT</dt><dd>${field("vat_amount", "number")}</dd>
         <dt>Total</dt><dd>${field("total", "number", manual ? "amount including VAT" : "")}</dd>
         <dt>Amount paid</dt><dd>${field("amount_paid", "number")}</dd>
-        <dt>Payment status</dt><dd><select name="payment_status">${opt(m.payment_statuses, d.payment_status, manual, "Unknown")}</select></dd>
+        ${full() ? `<dt>Payment status</dt><dd><select name="payment_status">${opt(m.payment_statuses, d.payment_status, manual, "Unknown")}</select></dd>` : ""}
         <dt>Category</dt><dd><select name="category"><option value="">—</option><optgroup label="Income">${m.income_categories.map((v) => `<option value="${v}" ${v === d.category ? "selected" : ""}>${label(v)}</option>`).join("")}</optgroup><optgroup label="Costs">${m.expense_categories.map((v) => `<option value="${v}" ${v === d.category ? "selected" : ""}>${label(v)}</option>`).join("")}</optgroup></select></dd>
         <dt>Job / site</dt><dd>${field("project")}</dd>
         <dt>Summary</dt><dd><textarea name="summary">${esc(d.summary || "")}</textarea></dd>

@@ -219,6 +219,13 @@ and the figures (``sales_docs`` keeps their number for the full dashboard). A pr
 Turnover, budget, progress, the workbook's rows and the year table stay behind Admin → Settings →
 "Show the full dashboard"; in the cost tree a year button is just the period.
 
+**Always before VAT, no paid / unpaid.** The cost tree is the actual cost: every figure is the invoice's
+net line as read (the "Before VAT / With VAT" switch belongs to the full dashboard and is hidden), and
+the paid / unpaid status — the reader's guess per invoice, or the job sheet's PAID row for the invoices
+sent — is shown nowhere in it, not in the document window nor in the edit form. The "VAT?" marker stays:
+it means the reader found only a gross total on that invoice and no net line, so the figure may include
+VAT (subcontractor invoices under the reverse charge carry none; merchants' invoices do).
+
 **A cost type for every supplier invoice.** The small local reader often returns no cost category, which
 put a job's whole spend under "Other". ``app/categorise.py`` fills the gap in two steps: the supplier's
 own history (the category the same supplier's other invoices carry — a hand-corrected one first, then
