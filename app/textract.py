@@ -220,6 +220,62 @@ _NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|net\s*(?:total|amount|value)?|tot
 _VAT_LINE = re.compile(r"\bvat\b(?!\s*(?:no|reg|number|registration|id))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d)?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)
 
 
+_TOTAL_LABEL = re.compile(r"(?:invoice\s+total|grand\s+total|total\s+(?:amount\s+)?(?:due|payable)|amount\s+due|balance\s+due|total\s+(?:incl?|including|inc)\.?\s*vat|total\s+to\s+pay)\b[^0-9\-\n]*(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
+_NET_LABEL = re.compile(r"(?:sub\s*-?\s*total|net\s+total|total\s+(?:excl?|excluding|ex)\.?\s*vat|total\s+net)\b[^0-9\-\n]*(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
+_SITE_LINE = re.compile(r"^\s*site\s*[:\-]\s*(.+?)\s*$", re.I | re.M)
+_LINE_AMOUNT = re.compile(r"(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$")
+
+
+def _amount(s: str) -> float | None:
+    """"4,300.00" / "4 300" / "250" → the number, None when it is not one."""
+    t = re.sub(r"[\s,]", "", s or "")
+    try:
+        return round(float(t), 2)
+    except ValueError:
+        return None
+
+
+def invoice_total(text: str) -> float | None:
+    """The total the invoice itself states on a line labelled Invoice Total, Grand total, Total due, Amount due,
+    Balance due, Total incl. VAT or Total to pay — the last such line, so the one at the bottom wins. None when
+    the document has no such line (a plain "Total" is not enough: every section has one)."""
+    hits = [_amount(m.group(1)) for m in _TOTAL_LABEL.finditer(text or "")]
+    hits = [h for h in hits if h is not None and h != 0]
+    return hits[-1] if hits else None
+
+
+def invoice_net(text: str) -> float | None:
+    """The net total the invoice states (Subtotal, Net total, Total excl. VAT), the last such line, else None."""
+    hits = [_amount(m.group(1)) for m in _NET_LABEL.finditer(text or "")]
+    hits = [h for h in hits if h is not None and h != 0]
+    return hits[-1] if hits else None
+
+
+def site_sections(text: str, total: float | None) -> list[dict[str, Any]] | None:
+    """An invoice that covers more than one site ("Site: Beta Quay Town" … "Site: Alpha Barracks Town"): per site the
+    sum of the amounts that end the lines of its section. Only when there are two sites or more and the sections
+    add up to the invoice's total (to the euro), so a split is never guessed: [{"site", "amount"}], else None."""
+    if not text or total is None:
+        return None
+    marks = list(_SITE_LINE.finditer(text))
+    if len(marks) < 2:
+        return None
+    out: list[dict[str, Any]] = []
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        amount = 0.0
+        for line in text[m.end():end].splitlines():
+            if _TOTAL_LABEL.search(line) or _NET_LABEL.search(line) or re.search(r"\bvat\b", line, re.I):
+                continue  # the invoice's own total line and VAT lines are not a section's amounts
+            a = _LINE_AMOUNT.search(line.rstrip())
+            if a and (v := _amount(a.group(1))) is not None and abs(v) >= 1:
+                amount += v
+        out.append({"site": m.group(1).strip(" .:-"), "amount": round(amount, 2)})
+    if abs(sum(s["amount"] for s in out) - total) > 1 or any(s["amount"] <= 0 for s in out):
+        return None
+    return out
+
+
 def vat_breakdown(text: str, total: float) -> tuple[float, float, str] | None:
     """(net, VAT, flag) for a document whose reader gave only the gross total: the net and VAT lines of the text when
     they add up to the total ("vat_from_text"), else the net implied by the one VAT rate the text states

@@ -537,8 +537,8 @@
       <div class="modal-body">
         <div class="stats">
           ${isCustomer ? stat("Invoiced to them (net)", revenue) : stat("Spent with them (net)", expenses)}
-          ${stat("Gross incl. VAT", gross)}
-          ${stat(isCustomer ? "They still owe" : "We still owe", outstanding, outstanding ? "neg" : "")}
+          ${full() ? stat("Gross incl. VAT", gross) : ""}
+          ${full() ? stat(isCustomer ? "They still owe" : "We still owe", outstanding, outstanding ? "neg" : "") : ""}
           ${pipeline ? stat(isCustomer ? "Quoted, not yet invoiced" : "On order, not yet billed", pipeline) : ""}
           ${isCustomer && expenses ? stat("Also spent with them", expenses) : !isCustomer && revenue ? stat("Also invoiced to them", revenue) : ""}
         </div>
@@ -547,8 +547,9 @@
             { key: "issue_date", label: "Date", render: (r) => fmtDate(r.issue_date) },
             { key: "doc_type", label: "Type", render: (r) => r.status === "done" ? esc(label(r.doc_type)) : `<span class="chip">${esc(label(r.status))}</span>` },
             { key: "document_number", label: "Number", render: (r) => esc(r.document_number || "") },
-            { key: "payment_status", label: "Paid?", render: (r) => r.payment_status && r.payment_status !== "not_applicable" ? statusChip(r.payment_status) : "" },
-            { key: "total", label: "Total", num: true, render: (r) => r.total != null ? money(r.total) : "" },
+            ...(full() ? [{ key: "payment_status", label: "Paid?", render: (r) => r.payment_status && r.payment_status !== "not_applicable" ? statusChip(r.payment_status) : "" },
+                          { key: "total", label: "Total", num: true, render: (r) => r.total != null ? money(r.total) : "" }]
+                       : [{ key: "net_amount", label: "Net", num: true, render: (r) => r.net_amount != null ? money(r.net_amount) : "" }]),
           ], docs, { empty: "No documents", rowAttr: (r) => `class="row-link" data-sel="${r.id}"` })}</div>
           <div class="pane" id="companyPane"><div class="empty">Select a document to see it</div></div>
         </div>

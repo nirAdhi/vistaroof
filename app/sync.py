@@ -37,7 +37,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
-from . import db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, settings, textract
+from . import config, db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, settings, textract
 from .sources import SUPPORTED_MIMES, FileContent, FileMeta, open_source
 
 log = logging.getLogger(__name__)
@@ -260,14 +260,26 @@ def _scan_refs(src: dict[str, Any]) -> int:
                         folder=row["folder"], web_link=row["web_link"], size=row["size"], modified_at=row["modified_at"])
         _set(current_file=row["name"], message=f"Finding job references in files of {src['name']} read before: {i} of {len(todo)}")
         try:
-            refs = jobs.refs_in_text(extract.plain_text(meta, textract.fetch_part(source, meta)), jobs=jd)
+            text = extract.plain_text(meta, textract.fetch_part(source, meta))
+            refs = jobs.refs_in_text(text, jobs=jd)
+            if not row.get("overridden") and row.get("treatment") in ("revenue", "expense"):
+                try:
+                    flags = json.loads(row.get("flags") or "[]")
+                except ValueError:
+                    flags = []
+                stored = {"treatment": row["treatment"], "total": row.get("total"), "subtotal": row.get("subtotal"), "vat_amount": row.get("vat_amount"), "net_amount": row.get("net_amount"), "flags": flags}
+                fixed = extract.apply_text_total(stored, text)
+                if fixed is not stored and fixed.get("total") != stored.get("total"):
+                    db.apply_text_total(row["id"], fixed)  # the invoice's own total line over the reader's misread figure
+                    row = {**row, "total": fixed["total"]}
+            split = textract.site_sections(text, row.get("total")) if row.get("treatment") in ("revenue", "expense") else None
         except Exception as exc:  # the file could not be fetched right now: left unsearched for the next run
             failed += 1
             first_failure = first_failure or f"{row['name']}: {str(exc)[:200]}"
             if failed == 1:
                 log.warning("%s: job references not searched (%s)", row["name"], exc)
             continue
-        db.set_text_refs(row["id"], refs)
+        db.set_text_refs(row["id"], refs, split)
         done += 1
         found += 1 if refs else 0
     outcome = f"job references searched in {done} files of {src['name']} read before, found in {found}"
@@ -792,7 +804,8 @@ def start_scheduler() -> None:
                 if time.monotonic() - last_llm >= LLM_STATUS_EVERY:
                     last_llm = time.monotonic()
                     llm.refresh_status()  # keeps the "Ollama connected / unreachable" badge current
-                auto_refs()  # no reader needed: files read before the text search existed get searched by themselves
+                if config.AUTO_REFS:
+                    auto_refs()  # no reader needed: files read before the text search existed get searched by themselves
                 if not settings.llm_ready() or not llm.status().get("ok", True):
                     continue  # nothing to read with; the watcher would only produce failed runs
                 watch_every = settings.get_int("watch_interval_seconds", 120)

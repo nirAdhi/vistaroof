@@ -77,6 +77,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     (folder / "scaffold.pdf").write_bytes(b"%PDF-1.4 scaff")                      # no number, no code: the reader named the site
     (folder / "felt.txt").write_text("INVOICE 9001\nYour ref: C274 Cherrywood\nItem C120 felt 10 rolls 300.00\nTotal 300.00")  # the job number only in the document's own text
     (folder / "slates note.txt").write_text("DELIVERY NOTE 12\nDelivered to: Dutch Embassy, Dublin 4\n40 slates")  # the site's name only in the document's own text
+    (folder / "two sites.txt").write_text("INVOICE 55\nFrom: Roof Crew\nTo: The Company\nSite: Cherrywood T3 Dublin\nDay work 2 nr 300.00 600.00\nSite: Dutch Embassy Dublin\nFelt 1 nr 400.00 400.00\nInvoice Total 1,000.00\nVat to be applied by the principle contractor")  # one invoice, two sites
     (folder / "C274 delivery note.pdf").write_bytes(b"%PDF-1.4 dn")               # no money in it: still on the job, with its link
     (folder / "C274 site photo.jpg").write_bytes(b"\xff\xd8 photo")               # cannot be read by the fake reader: on the job as not read yet
     sub = folder / "C266 Dutch Embassy"; sub.mkdir(); (sub / "roofer.pdf").write_bytes(b"%PDF-1.4 roofer")  # job number in the folder
@@ -88,6 +89,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     fake_claude.by_name["C274 delivery note.pdf"] = {**CANNED["bank"], "doc_type": "delivery_note", "counterparty": "Fixfast", "counterparty_role": "supplier", "summary": "Delivery note for fixings.", "project": None}
     fake_claude.fail_for.add("C274 site photo.jpg")
     fake_claude.by_name["slates note.txt"] = {**CANNED["bank"], "doc_type": "delivery_note", "counterparty": "Slate Co", "counterparty_role": "supplier", "summary": "Delivery note for slates.", "project": None}
+    fake_claude.by_name["two sites.txt"] = {**BILL, "counterparty": "Roof Crew", "document_number": "55", "category": "subcontractor", "project": None, "subtotal": 950, "vat_amount": 0, "total": 950}  # the reader's 950 is wrong: the invoice says 1,000
     fake_claude.by_name["felt.txt"] = {**BILL, "counterparty": "Felt Co", "document_number": "9001", "category": "materials_roofing", "project": None, "subtotal": 300, "vat_amount": 0, "total": 300}
     fake_claude.by_name["hire.pdf"] = {**BILL, "counterparty": "HSS Hire", "document_number": "H-1", "category": "equipment_hire", "project": None, "subtotal": 500, "vat_amount": 115, "total": 615}
     fake_claude.by_name["roofer.pdf"] = {**BILL, "counterparty": "Slate Co", "document_number": "S-1", "category": "materials_roofing", "project": "Dutch Embassy roof", "subtotal": 4000, "vat_amount": 920, "total": 4920}
@@ -125,7 +127,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     folders = {f["folder"]: f for f in admin.get("/api/folders").json()}  # the Clients page's Folders table: is every folder considered, and how far
     assert set(folders) == {"Office", "Office/C266 Dutch Embassy"} and folders["Office/C266 Dutch Embassy"] == {"folder": "Office/C266 Dutch Embassy", "files": 1, "read": 1, "on_project": 1, "no_project": 0, "unread": 0}
     office = folders["Office"]
-    assert (office["files"], office["read"], office["on_project"], office["no_project"], office["unread"]) == (11, 10, 7, 3, 1)  # hire.pdf, the statement and the invoice naming a job the workbook has not got sit on no project; the photo is not read
+    assert (office["files"], office["read"], office["on_project"], office["no_project"], office["unread"]) == (12, 11, 8, 3, 1)  # hire.pdf, the statement and the invoice naming a job the workbook has not got sit on no project; the photo is not read
     fp = admin.get("/api/folders", params={"name": "Office"}).json()
     assert {d["name"] for d in fp["documents"] if not d["job"] and d["group"] != "unread"} == {"hire.pdf", "Chadwicks statement March.pdf", "INV-77.pdf"} and fp["no_project"] == 3
     assert [d["job"] == "" for d in fp["documents"]][:3] == [True, True, True] and fp["documents"][-1]["job"] != "" and next(d for d in fp["documents"] if d["group"] == "unread")["job"] == "Cherrywood T3 (job 274)"
@@ -139,26 +141,30 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     jobs_ = {p["name"]: p for p in s["projects"]}
     cw = jobs_["Cherrywood T3 (job 274)"]
     assert cw["client"] == "Glenveagh" and cw["contract"] == 184000 and cw["quoted_margin"] == 28 and cw["variations"] == 13000 and cw["wih"] == 104000
-    assert cw["revenue"] == 80000 and cw["materials"] == 1300 and cw["labour"] == 20000 and cw["other_costs"] == 0 and cw["expenses"] == 21300
+    assert cw["revenue"] == 80000 and cw["materials"] == 1300 and cw["labour"] == 20600 and cw["other_costs"] == 0 and cw["expenses"] == 21900
     assert s["totals"]["revenue"] == 100000 + 9000  # the summary (full dashboard) counts the invoice; the tracker does not
-    assert cw["profit"] == 58700 and cw["margin"] == 73.38
+    assert cw["profit"] == 58100 and cw["margin"] == 72.62
     de = jobs_["Dutch Embassy (job 266)"]
     assert de["revenue"] == 20000 and de["materials"] == 4000 and de["other_costs"] == 700 and de["contract"] == 177000 and de["quoted_margin"] == 30
-    assert jobs_["(no project stated)"]["other_costs"] == 500 and s["totals"]["expenses"] == 26500  # the statement counts nothing
+    assert jobs_["(no project stated)"]["other_costs"] == 500 and s["totals"]["expenses"] == 27500  # the statement counts nothing; the two-site invoice counts its stated 1,000
     none = next(c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json() if c["name"] == "(no client)")  # the company's own costs, by category
     assert none["expenses"] == 500 and [pj["categories"] for pj in none["jobs"] if pj["name"] == "(no project stated)"] == [{"equipment_hire": 500}]
     assert "Oak Drive" not in jobs_
     # the job's own page: the workbook's figures, the split, the months and every document behind the costs
     jp = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31"}).json()
     assert jp["client"] == "Glenveagh" and jp["contract"] == 184000 and jp["quoted_margin"] == 28 and jp["vat"] == "excl" and jp["wih"] == 104000
-    assert (jp["revenue"], jp["materials"], jp["labour"], jp["profit"], jp["margin"]) == (80000, 1300, 20000, 58700, 73.38)
-    assert jp["categories"] == {"subcontractor": 20000, "materials_roofing": 1300}  # the project page's "by category" line
-    assert [(s["supplier"], s["docs"], s["expenses"]) for s in jp["by_supplier"]] == [("Joe Bloggs Roofing", 1, 20000), ("Chadwicks", 1, 1000), ("Felt Co", 1, 300)]  # spend by supplier, largest first
+    assert (jp["revenue"], jp["materials"], jp["labour"], jp["profit"], jp["margin"]) == (80000, 1300, 20600, 58100, 72.62)
+    assert jp["categories"] == {"subcontractor": 20600, "materials_roofing": 1300}  # the project page's "by category" line; 600 = this job's part of the two-site invoice
+    two = next(d for d in jp["documents"] if d["name"].startswith("two sites.txt"))
+    assert (two["name"], two["net_amount"], two["group"]) == ("two sites.txt › Cherrywood T3 Dublin", 600, "labour") and "2 sites" in two["summary"]
+    de_page = admin.get("/api/jobs", params={"name": "Dutch Embassy (job 266)"}).json()
+    assert next(d["net_amount"] for d in de_page["documents"] if d["name"].startswith("two sites.txt")) == 400  # the other site's part on the other job
+    assert [(s["supplier"], s["docs"], s["expenses"]) for s in jp["by_supplier"]] == [("Joe Bloggs Roofing", 1, 20000), ("Chadwicks", 1, 1000), ("Roof Crew", 1, 600), ("Felt Co", 1, 300)]  # spend by supplier, largest first; the two-site invoice for its part
     assert jp["record"]["valuations_to_date"] == 80000 and jp["record"]["paid_to_date"] == 80000 and jp["record"]["retention_due"] == 0 and jp["record"]["sheet"] == "Retention"
-    assert [(m["month"], m["revenue"], m["costs"]) for m in jp["months"]] == [("2026-01", 50000, 0), ("2026-02", 30000, 0), ("2026-03", 0, 21300)]
+    assert [(m["month"], m["revenue"], m["costs"]) for m in jp["months"]] == [("2026-01", 50000, 0), ("2026-02", 30000, 0), ("2026-03", 0, 21900)]
     groups = {(d["name"], d["group"]) for d in jp["documents"]}
-    assert ("C274 Fixfast inv 4471.pdf", "materials") in groups and ("labour.pdf", "labour") in groups and jp["docs"] == 3 and jp["suppliers"] == ["Chadwicks", "Felt Co", "Joe Bloggs Roofing"]
-    assert ("C274 delivery note.pdf", "document") in groups and ("C274 site photo.jpg", "unread") in groups and jp["unread"] == 1 and len(jp["documents"]) == 8
+    assert ("C274 Fixfast inv 4471.pdf", "materials") in groups and ("labour.pdf", "labour") in groups and jp["docs"] == 4 and jp["suppliers"] == ["Chadwicks", "Felt Co", "Joe Bloggs Roofing", "Roof Crew"]
+    assert ("C274 delivery note.pdf", "document") in groups and ("C274 site photo.jpg", "unread") in groups and jp["unread"] == 1 and len(jp["documents"]) == 9
     photo = next(d for d in jp["documents"] if d["group"] == "unread")
     assert photo["status"] in ("error", "skipped") and photo["net_amount"] is None and docs["C274 delivery note.pdf"]["project"] == "Cherrywood T3 (job 274)"
     page = admin.get("/api/clients", params={"name": "Glenveagh", "from": "2026-01-01", "to": "2026-12-31"}).json()
@@ -167,15 +173,15 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert admin.get("/api/jobs", params={"name": "No Such Job"}).status_code == 404
     # the header switch: every figure with VAT instead
     jv = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31", "vat": "incl"}).json()
-    assert jv["materials"] == 1530 and jv["labour"] == 20000 and jv["revenue"] == 80000 and jv["vat"] == "incl"  # the turnover rows carry no VAT
+    assert jv["materials"] == 1530 and jv["labour"] == 20600 and jv["revenue"] == 80000 and jv["vat"] == "incl"  # the turnover rows carry no VAT
     sv = admin.get("/api/summary?from=2026-01-01&to=2026-12-31&vat=incl").json()["totals"]
-    assert sv["expenses"] == 26500 + 230 + 115 + 920 + 161 and sv["expenses_net"] == 26500 and sv["vat"] == "incl"
+    assert sv["expenses"] == 27500 + 230 + 115 + 920 + 161 and sv["expenses_net"] == 27500 and sv["vat"] == "incl"
     assert admin.get("/api/summary?vat=gross").status_code == 422
     assert {c["name"]: c["expenses"] for c in admin.get("/api/companies?vat=incl").json() if c["name"] == "HSS Hire"} == {"HSS Hire": 615}
     # the client tree: every client, their projects with the sheet's figures and the month-by-month turnover, the documents
     cl = {c["name"]: c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json()}
     g = cl["Glenveagh"]
-    assert [pj["name"] for pj in g["jobs"]] == ["Cherrywood T3 (job 274)"] and g["contract"] == 184000 and g["revenue"] == 80000 and g["expenses"] == 21300
+    assert [pj["name"] for pj in g["jobs"]] == ["Cherrywood T3 (job 274)"] and g["contract"] == 184000 and g["revenue"] == 80000 and g["expenses"] == 21900
     assert "C199 Fargaristown" not in cl  # a 2026 invoice document for a job on no sheet does not make a project for 2026
     pj = g["jobs"][0]
     assert (pj["job_no"], pj["contract_value"], pj["variations"], pj["contract"], pj["quoted_margin"], pj["carry_over"]) == ("C274", 171000, 13000, 184000, 28, 104000)
@@ -185,7 +191,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert [(m["month"], m["revenue"]) for m in g["months"]] == [("2026-01", 50000), ("2026-02", 30000), ("2026-03", 0)]
     assert admin.get("/api/clients?from=2025-01-01&to=2025-12-31").json() == []  # 2026 projects do not show for 2025, a 2025 cost alone does not list one
     allc = {c["name"]: c for c in admin.get("/api/clients").json()}
-    assert allc["Glenveagh"]["jobs"][0]["labour"] == 20500 and allc["Glenveagh"]["jobs"][0]["sheet_year"] == 2026  # all time: the 2025 cost counts
+    assert allc["Glenveagh"]["jobs"][0]["labour"] == 21100 and allc["Glenveagh"]["jobs"][0]["sheet_year"] == 2026  # all time: the 2025 cost counts
     assert {c["name"] for c in admin.get("/api/clients").json()} == {"Glenveagh", "Clonlough", "(no client)"}  # all time
     inv = [d for d in admin.get("/api/clients", params={"name": "(no client)"}).json()["jobs"] if d["name"] == "C199 Fargaristown"]
     assert inv and inv[0]["revenue"] == 0 and inv[0]["documents"][0]["group"] == "invoice"  # all time: listed under its own name, no turnover from it
@@ -203,14 +209,14 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     cw = r["Cherrywood T3 (job 274)"]
     assert (cw["job_no"], cw["client"], cw["budget_margin"], cw["contract_value"], cw["variations"], cw["contract"]) == ("C274", "Glenveagh", 28, 171000, 13000, 184000)
     assert cw["months"] == {"2026-01": 50000, "2026-02": 30000} and cw["value"] == 80000 and cw["sheet_value"] == 80000
-    assert (cw["gross_profit"], cw["carry_over"], cw["wih"], cw["expenses"], cw["materials"], cw["labour"]) == (22400, 104000, 104000, 21300, 1300, 20000)
-    assert cw["other"] == {} and cw["on_sheet"] is True and cw["margin"] == 73.38
+    assert (cw["gross_profit"], cw["carry_over"], cw["wih"], cw["expenses"], cw["materials"], cw["labour"]) == (22400, 104000, 104000, 21900, 1300, 20600)
+    assert cw["other"] == {} and cw["on_sheet"] is True and cw["margin"] == 72.62
     t = yt["totals"]
     assert t["by_month"]["2026-01"] == 50000 and t["by_month"]["2026-02"] == 50000 and t["by_month"]["2026-12"] == 0
     assert (t["value"], t["contract"], t["variations"], t["gross_profit"], t["carry_over"], t["wih"]) == (100000, 361000, 13000, 28400, 261000, 261000)
-    assert t["sheet_margin"] == 28.4 and t["expenses"] == 26000 and t["profit"] == 74000
+    assert t["sheet_margin"] == 28.4 and t["expenses"] == 27000 and t["profit"] == 73000
     assert admin.get("/api/year?year=2025").json()["rows"] == [] and admin.get("/api/year?year=1999").status_code == 422
-    assert admin.get("/api/year?year=2026&vat=incl").json()["rows"][0]["expenses"] in (21530, 4920 + 861)
+    assert admin.get("/api/year?year=2026&vat=incl").json()["rows"][0]["expenses"] in (22130, 4920 + 861 + 400)
     # a hand correction of the project is kept through the next refresh
     fid = docs["C274 Fixfast inv 4471.pdf"]["id"]
     assert admin.patch(f"/api/documents/{fid}", json={"project": "Cherrywood T3 (job 274) - snagging"}).status_code == 200

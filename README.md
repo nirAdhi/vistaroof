@@ -219,6 +219,19 @@ and the figures (``sales_docs`` keeps their number for the full dashboard). A pr
 Turnover, budget, progress, the workbook's rows and the year table stay behind Admin → Settings →
 "Show the full dashboard"; in the cost tree a year button is just the period.
 
+**The invoice's own total over the reader's figure.** The small reader misreads spreadsheet invoices
+(a stated total read as a fraction of itself). When the document states its total on a line labelled Invoice Total,
+Grand total, Total due, Amount due, Balance due or Total to pay, that figure stands (``textract.invoice_total``,
+``extract.apply_text_total``), the net following it: the stated net line when there is one, the total less
+the VAT the reader found, or the total itself under the reverse charge; flagged ``total_from_text``.
+Rows read before get the same correction in the end-of-sync search (``db.apply_text_total``), hand-corrected
+rows never. **One invoice, several sites.** A subcontractor's invoice with "Site: …" sections for two or
+more sites, whose sections add up to the invoice's total (``textract.site_sections``, stored as
+``site_split``), is on each site's job for that site's part — the figure counted once, each project charged
+its share ("Invoice 19.11.2026.xlsx › Alpha Barracks Town"); a part naming no job stays with the invoice's
+own job. In the cost tree a supplier's window shows what was spent with them net, nothing of VAT or
+paid / unpaid.
+
 **An invoice's type follows the money.** The small reader calls a subcontractor's invoice to the company
 a "sales invoice" while saying the money goes out, and echoes "issued by the company to a customer" in
 its summary — wrong on the page even though the figure was counted as a cost. ``extract.reconcile_type``

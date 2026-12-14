@@ -821,10 +821,40 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
         fixed = reconcile_type(fields)  # the big readers too: the type follows the money (the treatment is unchanged by it)
         if fixed.get("doc_type") != fields.get("doc_type"):
             fields = fixed
+    text = plain_text(meta, content)
+    fields = apply_text_total(fields, text)
+    fields["site_split"] = textract.site_sections(text, fields.get("total"))
     known = jobs.cached_directory()
     if known:  # no jobs known yet (the workbook not read): left unsearched, the end of the sync searches it with the jobs known by then
-        fields["text_refs"] = jobs.refs_in_text(plain_text(meta, content), jobs=known)
+        fields["text_refs"] = jobs.refs_in_text(text, jobs=known)
     return fields, model
+
+
+def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
+    """The total the invoice states ("Invoice Total 4,300.00") over the reader's figure when the two differ: the
+    small reader misreads spreadsheet invoices. Fields after ``derive``. The net follows: the stated net line when
+    there is one, the total less the VAT the reader found, or the total itself under the reverse charge / with no
+    VAT line; flagged ``total_from_text``. Hand-entered figures never come here."""
+    if fields.get("treatment") not in ("revenue", "expense") or not text:
+        return fields
+    stated = textract.invoice_total(text)
+    if stated is None or (fields.get("total") is not None and abs(stated - float(fields["total"])) <= 1):
+        return fields  # the same object: "nothing to change" for the callers
+    out = dict(fields)
+    net = textract.invoice_net(text)
+    vat = fields.get("vat_amount")
+    flags = list(fields.get("flags") or [])
+    if net is not None and net <= stated:
+        out.update({"subtotal": net, "vat_amount": round(stated - net, 2), "total": stated})
+    elif "reverse_charge" in flags or textract.vat_breakdown(text, stated) is None and not vat:
+        out.update({"subtotal": stated, "vat_amount": 0.0 if "reverse_charge" in flags else vat, "total": stated})
+    elif vat:
+        out.update({"subtotal": round(stated - float(vat), 2), "total": stated})
+    else:
+        out.update({"subtotal": stated, "total": stated})
+    out["net_amount"] = out.get("subtotal") if out.get("subtotal") is not None else stated
+    out["flags"] = [f for f in flags if f != "vat_unknown"] + ["total_from_text"]
+    return out
 
 
 def _extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:

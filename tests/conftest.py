@@ -25,6 +25,7 @@ os.environ["ADMIN_EMAIL"] = ""  # explicit empty: the developer's .env / .env.pr
 os.environ["ADMIN_PASSWORD"] = ""
 os.environ["LLM_PROVIDER"] = "claude"  # the suite fakes Claude; tests/test_ollama.py switches the provider itself
 os.environ["LLM_FALLBACK"] = "0"
+os.environ["AUTO_REFS"] = "0"  # the scheduler must not start a reference search under a test's feet; tests call sync.auto_refs() themselves
 os.environ["OLLAMA_BASE_URL"] = "http://ollama.test:11434"  # never a real host: the Ollama tests route httpx through a fake
 os.environ["GEMINI_BASE_URL"] = "https://gemini.test/v1beta"  # same for Gemini
 os.environ["GEMINI_API_KEY"] = ""

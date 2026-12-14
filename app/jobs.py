@@ -122,18 +122,14 @@ def site_hits(text: str | None, jobs: dict[str, dict[str, Any]] | None) -> list[
 _directory_cache: tuple[float, str, dict[str, dict[str, Any]]] | None = None
 
 
-def cached_directory(max_age: float = 30.0) -> dict[str, dict[str, Any]]:
-    """The job directory for the readers: rebuilt when the ledger changed and at most every ``max_age`` seconds (a
-    sync reads thousands of files; the workbook's jobs do not change between two of them)."""
+def cached_directory() -> dict[str, dict[str, Any]]:
+    """The job directory for the readers: rebuilt only when the ledger changed (one cheap query per call; a sync reads
+    thousands of files and the workbook's jobs do not change between two of them)."""
     global _directory_cache
     import time
-    now = time.monotonic()
-    if _directory_cache is None or now - _directory_cache[0] > max_age:
-        stamp = f"{config.DB_PATH}|{db.ledger_version()}"
-        if _directory_cache is None or _directory_cache[1] != stamp:
-            _directory_cache = (now, stamp, directory(db.all_done_documents()))
-        else:
-            _directory_cache = (now, stamp, _directory_cache[2])
+    stamp = f"{config.DB_PATH}|{db.ledger_version()}"
+    if _directory_cache is None or _directory_cache[1] != stamp:
+        _directory_cache = (time.monotonic(), stamp, directory(db.all_done_documents()))
     return _directory_cache[2]
 
 

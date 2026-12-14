@@ -157,7 +157,8 @@ _MIGRATIONS = {
                 ("workbook_layout", "TEXT")],  # which workbook layout carries the revenue: auto / jobsheets / jobtable (app/jobtable.py)
     "documents": [("uploaded_by", "TEXT"), ("attempts", "INTEGER NOT NULL DEFAULT 0"),
                   ("duplicate_of", "INTEGER"),  # a job-sheet invoice row that doubles an invoice document: counted once (app/dedupe.py)
-                  ("text_refs", "TEXT")],  # job numbers / site codes found in the document's own text when it was read (app/jobs.py)
+                  ("text_refs", "TEXT"),  # job numbers / site codes found in the document's own text when it was read (app/jobs.py)
+                  ("site_split", "TEXT")],  # JSON [{site, amount}] when one invoice covers several sites (textract.site_sections); "[]" = looked, one site
     "sync_runs": [("source_ref", "INTEGER"), ("source_name", "TEXT"), ("force", "INTEGER DEFAULT 0"), ("message", "TEXT"),
                   ("removed", "INTEGER DEFAULT 0"), ("trigger", "TEXT"), ("files", "TEXT")],
 }
@@ -320,7 +321,7 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='error') AS error_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='skipped') AS skipped_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status IN ('pending', 'processing')) AS waiting_count,
-                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND d.text_refs IS NULL AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
+                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
                FROM sources s ORDER BY s.position IS NULL, s.position, s.id"""  # the card order is the sync order (sync.start)
         ).fetchall()
         # the last run of each source, for the card's "100% complete · N read · finished at" line
@@ -586,18 +587,32 @@ def documents_without_refs(source_ref: int, limit: int = 100000) -> list[dict[st
     existed): what the scan needs to fetch the file again. Sheet rows and hand-entered figures are not files."""
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, source, source_ref, source_id, name, mime, folder, web_link, size, modified_at FROM documents "
-            "WHERE source_ref=? AND status='done' AND text_refs IS NULL AND model != ? AND source != 'demo' AND source_id NOT LIKE ? "
+            "SELECT id, source, source_ref, source_id, name, mime, folder, web_link, size, modified_at, treatment, total, subtotal, vat_amount, net_amount, flags, overridden FROM documents "
+            "WHERE source_ref=? AND status='done' AND (text_refs IS NULL OR site_split IS NULL) AND model != ? AND source != 'demo' AND source_id NOT LIKE ? "
             "ORDER BY modified_at DESC LIMIT ?",
             (source_ref, MANUAL_MODEL, "%" + SHEET_SEP + "%", limit),
         ).fetchall()
         return [dict(r) for r in rows]
 
 
-def set_text_refs(doc_id: int, refs: str) -> None:
-    """The job references found in the document's own text ("" when none): scanned, whatever was found."""
+def set_text_refs(doc_id: int, refs: str, site_split: list[dict[str, Any]] | None = None) -> None:
+    """The job references found in the document's own text ("" when none) and the sites it covers: scanned,
+    whatever was found. A hand-corrected row keeps its project but gets the references too."""
     with connect() as conn:
-        conn.execute("UPDATE documents SET text_refs=? WHERE id=?", (refs, doc_id))
+        conn.execute("UPDATE documents SET text_refs=?, site_split=? WHERE id=?", (refs, json.dumps(site_split or []), doc_id))
+
+
+def apply_text_total(doc_id: int, fields: dict[str, Any]) -> bool:
+    """A stored invoice whose figures the invoice's own total line corrects (extract.apply_text_total on the stored
+    row): the new net, VAT, total and flags are written; a hand-corrected row is left. Returns whether written."""
+    with connect() as conn:
+        row = conn.execute("SELECT overridden FROM documents WHERE id=?", (doc_id,)).fetchone()
+        if row is None or row["overridden"]:
+            return False
+        conn.execute("UPDATE documents SET subtotal=?, vat_amount=?, total=?, net_amount=?, flags=? WHERE id=?",
+                     (fields.get("subtotal"), fields.get("vat_amount"), fields.get("total"), fields.get("net_amount"), json.dumps(fields.get("flags") or []), doc_id))
+    _touch()
+    return True
 
 
 def error_reasons(source_ref: int, limit: int = 6) -> list[dict[str, Any]]:
@@ -668,7 +683,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
                 doc_type=?, direction=?, treatment=?, sign=?, counterparty=?, counterparty_role=?,
                 document_number=?, issue_date=?, due_date=?, currency=?, subtotal=?, vat_amount=?, total=?,
                 net_amount=?, amount_paid=?, payment_status=?, category=?, project=?, summary=?, confidence=?,
-                flags=?, line_items=?, raw=?, text_refs=?
+                flags=?, line_items=?, raw=?, text_refs=?, site_split=?
                WHERE id=?""",
             (
                 now_iso(), model,
@@ -679,6 +694,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
                 fields.get("payment_status"), fields.get("category"), fields.get("project"), fields.get("summary"),
                 fields.get("confidence"), json.dumps(fields.get("flags") or []),
                 json.dumps(fields.get("line_items") or []), json.dumps(fields.get("raw") or {}), fields.get("text_refs") if "text_refs" in fields else None,
+                json.dumps(fields.get("site_split") or []) if "site_split" in fields else None,
                 doc_id,
             ),
         )
@@ -806,7 +822,7 @@ def all_done_documents() -> list[dict[str, Any]]:
             """SELECT id, source_ref, source_id, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
                       counterparty_role, document_number, issue_date, due_date, currency, subtotal, vat_amount, total,
                       net_amount, amount_paid, payment_status, category, project, summary, confidence, flags, modified_at,
-                      model, duplicate_of, overridden, text_refs,
+                      model, duplicate_of, overridden, text_refs, site_split,
                       CASE WHEN model IN ('jobtable', 'jobsheet') THEN raw END AS raw
                FROM documents WHERE status='done'"""
         ).fetchall()  # raw only for the workbook rows (small: the parsed row), where the job's contract and margin live

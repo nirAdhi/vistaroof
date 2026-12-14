@@ -58,11 +58,34 @@ def test_text_invoice_is_classified_with_the_required_request_shape(monkeypatch,
     assert len(system) < 3500  # the small-model prompt stays short
 
 
+def test_the_invoice_total_line_corrects_the_reader_and_two_sites_split_it(fresh_db):
+    from app import db
+    text = ("Invoice\nDate: 19.11.2026\nTo: The Company\nFrom: J Roofer\nDescription Cost Total\nSite: Beta Quay Town\nDay work\n1 Men / Skilled felters 1 nr 300.00 300.00\n"
+            "Due to pay 450.00\nTravel expenses 3 nr 50.00 150.00\nSite: Alpha Barracks Town\nBlock L\nCold roofs, primer, underlay 6nr 250.00 1500.00\nBlock M\n"
+            "Built up roof system 2nr 950.00 1,900.00\nInvoice Total 4,300.00\nVat. No 1234567XX\nVat to be applied by the principle contractor\n")
+    assert textract.invoice_total(text) == 4300 and textract.invoice_net(text) is None
+    assert textract.site_sections(text, 4300) == [{"site": "Beta Quay Town", "amount": 900}, {"site": "Alpha Barracks Town", "amount": 3400}]
+    assert textract.site_sections(text, 4000) is None and textract.site_sections("Site: One\nx 10", 10) is None  # the sections must add up; one site is no split
+    read = {"treatment": "expense", "total": 2600.0, "subtotal": 2200.0, "vat_amount": 400.0, "net_amount": 2200.0, "flags": ["reverse_charge"]}
+    fixed = extract.apply_text_total(read, text)
+    assert (fixed["total"], fixed["subtotal"], fixed["vat_amount"], fixed["net_amount"]) == (4300, 4300, 0.0, 4300) and "total_from_text" in fixed["flags"]
+    assert extract.apply_text_total({**read, "total": 4300.5}, text) == {**read, "total": 4300.5}  # within a euro: the reader's figure stands
+    with_vat = extract.apply_text_total({"treatment": "expense", "total": 100.0, "subtotal": 81.3, "vat_amount": 18.7, "flags": []}, "Goods 1000.00\nSubtotal 1,000.00\nVAT 23% 230.00\nInvoice total 1,230.00")
+    assert (with_vat["subtotal"], with_vat["vat_amount"], with_vat["total"]) == (1000, 230, 1230)
+    with db.connect() as conn:
+        conn.execute("INSERT INTO documents (source, source_ref, source_id, name, mime, status, doc_type, direction, treatment, sign, counterparty, total, subtotal, net_amount, flags, overridden, model) VALUES ('local', 1, 'c', 'c.xlsx', 'x', 'done', 'supplier_invoice', 'money_out', 'expense', 1, 'J Roofer', 2600, 2200, 2200, '[]', 0, 'ollama/x')")
+        did = conn.execute("SELECT id FROM documents WHERE name='c.xlsx'").fetchone()["id"]
+    assert db.apply_text_total(did, fixed) is True
+    db.set_text_refs(did, "", textract.site_sections(text, 4300))
+    row = db.get_document(did)
+    assert (row["total"], row["net_amount"]) == (4300, 4300) and json.loads(row["site_split"])[1]["amount"] == 3400
+
+
 def test_an_invoice_type_follows_the_money(fresh_db):
     from app import db
-    base = {"doc_type": "sales_invoice", "direction": "money_out", "counterparty": "P Donoi", "counterparty_role": "customer", "summary": "Invoice issued by the company to a customer (P Donoi)", "flags": []}
+    base = {"doc_type": "sales_invoice", "direction": "money_out", "counterparty": "J Roofer", "counterparty_role": "customer", "summary": "Invoice issued by the company to a customer (J Roofer)", "flags": []}
     f = extract.reconcile_type(base)
-    assert (f["doc_type"], f["counterparty_role"], f["flags"]) == ("supplier_invoice", "supplier", ["type_from_direction"]) and f["summary"].startswith("Invoice from P Donoi to the company")
+    assert (f["doc_type"], f["counterparty_role"], f["flags"]) == ("supplier_invoice", "supplier", ["type_from_direction"]) and f["summary"].startswith("Invoice from J Roofer to the company")
     g = extract.reconcile_type({**base, "direction": "money_in"}, "Site: Alpha Barracks\nVat to be applied by the principle contractor\nTotal 3800")
     assert (g["doc_type"], g["direction"], g["flags"]) == ("supplier_invoice", "money_out", ["reverse_charge"])  # a subcontractor billing the company
     h = extract.reconcile_type({**base, "doc_type": "supplier_invoice", "direction": "money_in"})
@@ -70,12 +93,12 @@ def test_an_invoice_type_follows_the_money(fresh_db):
     assert extract.reconcile_type({**base, "direction": "money_in"}) == {**base, "direction": "money_in"}  # a true sales invoice is left alone
     # rows read before the rule existed are put right at start-up, hand-corrected ones left
     with db.connect() as conn:
-        conn.execute("INSERT INTO documents (source, source_ref, source_id, name, mime, status, doc_type, direction, treatment, sign, counterparty, summary, overridden, model) VALUES ('local', 1, 'a', 'a.pdf', 'application/pdf', 'done', 'sales_invoice', 'money_out', 'expense', 1, 'P Donoi', 'Invoice issued by the company to a customer', 0, 'ollama/x')")
+        conn.execute("INSERT INTO documents (source, source_ref, source_id, name, mime, status, doc_type, direction, treatment, sign, counterparty, summary, overridden, model) VALUES ('local', 1, 'a', 'a.pdf', 'application/pdf', 'done', 'sales_invoice', 'money_out', 'expense', 1, 'J Roofer', 'Invoice issued by the company to a customer', 0, 'ollama/x')")
         conn.execute("INSERT INTO documents (source, source_ref, source_id, name, mime, status, doc_type, direction, treatment, sign, counterparty, summary, overridden, model) VALUES ('local', 1, 'b', 'b.pdf', 'application/pdf', 'done', 'sales_invoice', 'money_out', 'expense', 1, 'Kept', 'by hand', 1, 'ollama/x')")
     assert db.reconcile_invoice_types() == 1
     with db.connect() as conn:
         rows = {r["name"]: (r["doc_type"], r["summary"]) for r in conn.execute("SELECT name, doc_type, summary FROM documents WHERE name IN ('a.pdf', 'b.pdf')")}
-    assert rows["a.pdf"] == ("supplier_invoice", "Invoice from P Donoi to the company (the reader called it a sales invoice; the money goes out, so it is a cost).") and rows["b.pdf"][0] == "sales_invoice"
+    assert rows["a.pdf"] == ("supplier_invoice", "Invoice from J Roofer to the company (the reader called it a sales invoice; the money goes out, so it is a cost).") and rows["b.pdf"][0] == "sales_invoice"
 
 
 def test_small_model_numbers_and_enums_are_normalised(monkeypatch, fresh_db):

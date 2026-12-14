@@ -85,6 +85,7 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 PROVIDERS = ("ollama", "claude", "gemini")
 PROVIDER_LABELS = {"ollama": "Ollama", "claude": "Claude", "gemini": "Gemini"}
 LLM_PROVIDER = (os.getenv("LLM_PROVIDER", "ollama").strip().lower() or "ollama")
+AUTO_REFS = os.getenv("AUTO_REFS", "1").strip() != "0"  # the scheduler starts the job-reference search by itself (off in the tests: they drive it)
 if LLM_PROVIDER not in PROVIDERS:
     raise RuntimeError(f"LLM_PROVIDER must be one of {', '.join(PROVIDERS)}, not {LLM_PROVIDER!r}")
 _fb = os.getenv("LLM_FALLBACK", "").strip().lower()

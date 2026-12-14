@@ -14,6 +14,7 @@ Conventions
 """
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -136,8 +137,8 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
         rows.append({"id": d["id"], "name": d["name"], "date": ed, "undated": not d.get("issue_date"), "doc_type": d.get("doc_type"), "treatment": d["treatment"],
                      "group": group, "counterparty": d.get("counterparty"), "document_number": d.get("document_number"), "category": d.get("category"),
                      "net_amount": None if record or paper else d.get("net_amount"), "total": None if record or paper else d.get("total"), "payment_status": d.get("payment_status"),
-                     "web_link": d.get("web_link"), "flags": d.get("flags") or [], "confidence": d.get("confidence"), "summary": d.get("summary") if record or paper else None,
-                     "category_from": d.get("category_from")})
+                     "web_link": d.get("web_link"), "flags": d.get("flags") or [], "confidence": d.get("confidence"), "summary": d.get("summary") if record or paper or d.get("part") else None,
+                     "category_from": d.get("category_from"), "part": d.get("part")})
     rows.sort(key=lambda r: (r["group"] != "record", r["date"] or "", r["id"]), reverse=True)  # workbook rows first, then newest first
     totals = {k: _r(v) for k, v in totals.items()}
     month_rows = [{**m, "revenue": _r(m["revenue"]), "costs": _r(m["costs"])} for m in sorted(months.values(), key=lambda m: m["month"])]
@@ -166,13 +167,47 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
     old = jobs.superseded(docs)
     per_job: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for d in docs:
-        if not d.get("duplicate_of") and d["id"] not in old:
-            per_job[linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT].append(d)
+        if d.get("duplicate_of") or d["id"] in old:
+            continue
+        parts = _site_parts(d, job_dir)
+        if parts:
+            for p in parts:  # one invoice, several sites: each site's job gets its part, the rest stays with the invoice's own job
+                per_job[p.get("_job") or linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT].append(p)
+            continue
+        per_job[linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT].append(d)
     only = invoice_only_ids(per_job)
     for name, mine in per_job.items():
         if any(d["id"] in only for d in mine):
             per_job[name] = [{**d, "invoice_only": True} if d["id"] in only else d for d in mine]
     return job_dir, per_job
+
+
+def _site_parts(d: dict[str, Any], job_dir: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """An invoice that covers several sites (``site_split``, from the invoice's own "Site:" lines) as one document
+    per site with that site's amount — the whole figure counted once, each job charged its share. The site names
+    the job by its description or site code; a part naming no job stays with the invoice's own job."""
+    raw = d.get("site_split")
+    if not raw or d.get("treatment") not in ("revenue", "expense"):
+        return []
+    try:
+        split = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    if not isinstance(split, list) or len(split) < 2 or not d.get("net_amount"):
+        return []
+    whole = sum(float(s.get("amount") or 0) for s in split) or 1.0
+    scale = float(d["net_amount"]) / whole  # the net as stored (before or with VAT) spread in the sites' proportions
+    by_code = {j["code"]: k for k, j in job_dir.items() if j.get("code")}
+    out = []
+    for n, s in enumerate(split, 1):
+        site = str(s.get("site") or "")
+        key = jobs.by_site_name(site, job_dir) or next((by_code[c] for c in jobs.site_codes(site) if c in by_code), None) or jobs.ref_from(site)
+        job = job_dir[key]["name"] if key and key in job_dir else None
+        amount = _r(float(s.get("amount") or 0) * scale)
+        out.append({**d, "part": n, "name": f"{d['name']} › {site}", "net_amount": amount, "net_excl": _r(float(d.get("net_excl") or d["net_amount"]) * float(s.get("amount") or 0) / whole) if d.get("net_excl") is not None else None,
+                    "total": _r(float(d["total"]) * float(s.get("amount") or 0) / whole) if d.get("total") is not None else None,
+                    "summary": f"{site}: this site's part of an invoice covering {len(split)} sites.", "_job": job})
+    return out
 
 
 def invoice_only_ids(per_job: dict[str, list[dict[str, Any]]]) -> set[int]:
@@ -465,6 +500,8 @@ def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
     docs = with_vat([d for d in docs if d["id"] not in old], vat)  # an older copy of a workbook counts nowhere
     only = invoice_only_ids(_docs_by_job(docs)[1])  # a job sheet's invoice columns on a job the turnover workbook already covers
     docs = [{**d, "treatment": "none"} if d["id"] in only else d for d in docs]
+    job_dir = jobs.directory(docs)
+    docs = [{**p, "project": p.get("_job") or d.get("project")} for d in docs for p in (_site_parts(d, job_dir) or [d])]  # one invoice over several sites: each job its part
     today = today or date.today()
     today_s = today.isoformat()
 
