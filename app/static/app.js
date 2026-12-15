@@ -808,23 +808,21 @@
    *  documents behind it. */
   const monthProof = (j, docs) => {
     const byMonth = {};
-    docs.filter((d) => COST_GROUPS.includes(d.group) && d.date).forEach((d) => {
-      const k = d.date.slice(0, 7);
-      (byMonth[k] = byMonth[k] || { month: k, invoices: [] }).invoices.push(d);
-    });
+    const add = (d, before) => { const k = d.date.slice(0, 7); (byMonth[k] = byMonth[k] || { month: k, before, invoices: [] }).invoices.push(d); };
+    (j.documents_before || []).filter((d) => d.date).forEach((d) => add(d, true));  // the invoices dated before the period, under their own months
+    docs.filter((d) => COST_GROUPS.includes(d.group) && d.date).forEach((d) => add(d, false));
     const rows = Object.values(byMonth).sort((a, b) => a.month.localeCompare(b.month));
     if (!rows.length) return "";
     const sumInv = (r) => r.invoices.reduce((a, d) => a + (d.net_amount || 0), 0);
-    const before = j.all_time && j.all_time.expenses != null ? Math.max(j.all_time.expenses - (j.expenses || 0), 0) : 0;  // paid out before the period: the running total and the budget start from it
-    let running = before;
-    const totInv = rows.reduce((a, r) => a + sumInv(r), 0);
+    const before = rows.filter((r) => r.before).reduce((a, r) => a + sumInv(r), 0);
+    let running = 0;
+    const totInv = rows.filter((r) => !r.before).reduce((a, r) => a + sumInv(r), 0);
     return `<div class="card" style="margin-bottom:14px"><div class="card-head"><div><h2>Spend by month</h2>
       <div class="sub">What suppliers billed on this job each month, before VAT, with every invoice of the month named so it can be opened and checked, and the running total beside it.</div></div></div>
       <div class="table-scroll"><table><thead><tr><th>Month</th><th class="num">Supplier invoices</th><th class="num">Paid out to date</th><th>The invoices</th></tr></thead><tbody>
-      ${before > 0.005 ? `<tr><td class="muted">Before ${esc(periodLabel())}</td><td class="num">${money(before)}</td><td class="num">${money(before)}</td><td class="small">${(j.documents_before || []).map((d) => `${docLink(d)} <span class="muted">${d.date ? fmtDate(d.date) + " · " : ""}${d.counterparty ? esc(d.counterparty) + " · " : ""}${money(d.net_amount)}</span> ${previewBtn(d)}`).join("<br>") || "<span class=\"muted\">paid out on this job before the period</span>"}</td></tr>` : ""}
-      ${rows.map((r) => { const s = sumInv(r); running += s; return `<tr><td>${esc(monthLabel(r.month))}</td><td class="num">${money(s)}</td><td class="num">${money(running)}</td>
-        <td class="small">${r.invoices.map((d) => `${docLink(d)} <span class="muted">${d.counterparty ? esc(d.counterparty) + " · " : ""}${money(d.net_amount)}</span> ${previewBtn(d)}`).join("<br>")}</td></tr>`; }).join("")}
-      <tr class="total-row"><td><b>Total</b></td><td class="num"><b>${money(before + totInv)}</b></td><td class="num"><b>${money(before + totInv)}</b></td><td class="small muted">${rows.reduce((a, r) => a + r.invoices.length, 0)} supplier invoices in the period</td></tr>
+      ${rows.map((r) => { const s = sumInv(r); running += s; return `<tr class="${r.before ? "muted" : ""}"><td>${esc(monthLabel(r.month))}${r.before ? ` <span class="muted small">(before the period)</span>` : ""}</td><td class="num">${money(s)}</td><td class="num">${money(running)}</td>
+        <td class="small">${r.invoices.map((d) => `${docLink(d)} <span class="muted">${d.date ? fmtDate(d.date) + " · " : ""}${d.counterparty ? esc(d.counterparty) + " · " : ""}${money(d.net_amount)}</span> ${previewBtn(d)}`).join("<br>")}</td></tr>`; }).join("")}
+      <tr class="total-row"><td><b>Total</b></td><td class="num"><b>${money(before + totInv)}</b></td><td class="num"><b>${money(before + totInv)}</b></td><td class="small muted">${rows.reduce((a, r) => a + r.invoices.length, 0)} supplier invoices on this job${before > 0.005 ? `: ${money(before, false)} dated before the period, ${money(totInv, false)} in it` : ""}</td></tr>
       </tbody></table></div></div>`;
   };
   const costKvs = (j, kv) => {
