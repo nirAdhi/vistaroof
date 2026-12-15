@@ -417,6 +417,31 @@ def test_slow_photo_goes_to_the_fallback_reader(monkeypatch, fresh_db, fake_clau
     assert model == "fake-model" and len(fake_claude.calls) == 1
 
 
+def test_a_bad_answer_from_ollama_goes_to_gemini_and_old_errors_get_another_go(admin, fresh_db, monkeypatch, tmp_path):
+    from fake_gemini import FakeGemini, install_fake_gemini
+    fake = FakeOllama()
+    install_fake_ollama(monkeypatch, fake)
+    folder = tmp_path / "Docs"; folder.mkdir()
+    (folder / "INV-1.txt").write_text(INVOICE_TEXT, encoding="utf-8")
+    src = admin.post("/api/admin/sources", json={"kind": "local", "name": "Docs", "local_folder": str(folder)}).json()
+    fake.answers += ["nope", "still nope", "{}"] * 3  # three syncs × three attempts: Ollama never answers usably
+    for _ in range(3):
+        admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    d = {x["name"]: x for x in admin.get("/api/documents?limit=100").json()}["INV-1.txt"]
+    assert d["status"] == "error" and d["error"].startswith("RuntimeError: Ollama") and "gave up" in d["error"]
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()  # the sync leaves it alone now
+    assert len(fake.requests) == 9
+    # a fallback reader with a key: the next sync gives the file another go, Ollama fails again and Gemini reads it
+    g = FakeGemini(); install_fake_gemini(monkeypatch, g, as_provider=False)
+    settings.set_value("llm_fallback", "gemini")
+    fake.answers += ["nope", "still nope", "{}"]
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    d = {x["name"]: x for x in admin.get("/api/documents?limit=100").json()}["INV-1.txt"]
+    assert d["status"] == "done" and d["model"].startswith("gemini") and d["doc_type"] == "sales_invoice" and len(g.requests) == 1
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()  # read: not read again
+    assert len(g.requests) == 1
+
+
 def test_a_failing_file_is_retried_three_times_then_left_alone(admin, fresh_db, monkeypatch, tmp_path, fake_claude):
     settings.set_value("llm_provider", "claude")
     folder = tmp_path / "Docs"

@@ -362,8 +362,23 @@ def _run_source(src: dict[str, Any], force: bool, trigger: str) -> None:
         # since learnt to read (a still-unsupported type is skipped again in a millisecond, no download involved).
         retry = ("unsupported file type", "text file too large") + ((extract.NEEDS_VISION_PREFIX,) if extract.vision_available() else ())
         # ("text file too large": the wording before spreadsheet rows were trimmed; such files may fit now)
+        fb = settings.llm_fallback_provider()
+        retry_errors = extract.OLLAMA_ERROR_PREFIXES if settings.llm_provider() == "ollama" and fb and fb != "ollama" and settings.provider_ready(fb) else None
+        if retry_errors:
+            log.info("%s: files the small reader failed on get another go: %s is the fallback reader", src["name"], fb)
+        # The workbooks first, on their own, before the pool: the jobs they name must be known before any invoice
+        # is read beside them (with several workers an invoice could otherwise be read while the sheets are
+        # half written and be searched against a half-built job list).
+        books = [m for m in files if m.name.lower().endswith((".xlsx", ".xlsm", ".ods"))]
+        for meta in books:
+            if _state["stop_requested"]:
+                break
+            try:
+                _process_one(source, meta, force, retry, retry_errors)
+            except Exception as exc:  # pragma: no cover - _process_one already catches
+                _note_error(meta.name, str(exc))
         with ThreadPoolExecutor(max_workers=workers()) as pool:
-            futures = {pool.submit(_process_one, source, meta, force, retry): meta for meta in files}
+            futures = {pool.submit(_process_one, source, meta, force, retry, retry_errors): meta for meta in files if meta not in books}
             for fut in as_completed(futures):
                 if fut.cancelled():
                     continue
@@ -420,13 +435,13 @@ def workers() -> int:
     return max(1, settings.get_int("concurrency", 3))
 
 
-def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[str, ...] | None = None) -> str:
+def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[str, ...] | None = None, retry_errors: tuple[str, ...] | None = None) -> str:
     """Read one file if needed. Returns the resulting status."""
     if _state["stop_requested"]:
         return "stopped"  # not even recorded: the next sync sees it as a new file
     doc_id = db.upsert_file_metadata(meta.as_dict())
     sid = meta.source_ref
-    if not db.needs_processing(doc_id, force=force, retry_prefix=retry_prefix):
+    if not db.needs_processing(doc_id, force=force, retry_prefix=retry_prefix, retry_errors=retry_errors):
         _bump("skipped")
         _src_bump(sid, "checked"); _src_bump(sid, "unchanged")
         return "unchanged"

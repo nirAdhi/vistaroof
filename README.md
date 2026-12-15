@@ -255,6 +255,16 @@ the month named beside it (open it, preview it). The sheet's own contract figure
 ("Contract on the sheet (Total Contract / Carry Over)", "Total on the sheet"). This is the proof Cormac
 asked for: every figure next to the documents behind it.
 
+**The fallback reader takes what the small model cannot.** With a second reader chosen in Admin →
+Document reader (Gemini or Claude, its key saved), a file Ollama answers unusably (no JSON after its
+retries, a 500, a repeat-limit abort) is handed to it, as photos, scans, slow files and an unreachable
+Ollama already were; and the files already in error from the small reader ("RuntimeError: Ollama …",
+connection errors) get one more go on the next sync, even after the sync had given up on them, so the
+backlog of unreadable scans drains by itself once the fallback is set. A file the fallback fails on
+too stays an error with the fallback's own message. The workbooks of a source are read first, on their
+own, before the pool of other files, so the jobs they name are known when the invoices beside them are
+read.
+
 **A cost type for every supplier invoice.** The small local reader often returns no cost category, which
 put a job's whole spend under "Other". ``app/categorise.py`` fills the gap in two steps: the supplier's
 own history (the category the same supplier's other invoices carry — a hand-corrected one first, then

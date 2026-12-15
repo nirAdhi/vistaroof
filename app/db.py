@@ -549,11 +549,14 @@ def mark_split(doc_id: int, sheets: int, detail: str = "") -> None:
     _touch()
 
 
-def needs_processing(doc_id: int, force: bool = False, retry_prefix: str | tuple[str, ...] | None = None) -> bool:
+def needs_processing(doc_id: int, force: bool = False, retry_prefix: str | tuple[str, ...] | None = None,
+                     retry_errors: tuple[str, ...] | None = None) -> bool:
     """Decide whether a file must be (re-)read. Hand-edited documents are never re-read automatically.
 
     ``retry_prefix``: a skipped file whose reason starts with one of these is read again (photos / scans
-    skipped by a text-only reader once vision is available; types the app has since learnt to read)."""
+    skipped by a text-only reader once vision is available; types the app has since learnt to read).
+    ``retry_errors``: a file in error whose error starts with one of these is read again even after the sync gave up
+    on it (the small reader's own failures, once a fallback reader that can take the file is usable)."""
     if isinstance(retry_prefix, str):
         retry_prefix = (retry_prefix,)
     with connect() as conn:
@@ -568,6 +571,8 @@ def needs_processing(doc_id: int, force: bool = False, retry_prefix: str | tuple
         return True
     if row["status"] == "skipped" and retry_prefix and (row["error"] or "").startswith(tuple(retry_prefix)):
         return True
+    if row["status"] == "error" and retry_errors and (row["error"] or "").startswith(tuple(retry_errors)):
+        return True  # the small reader failed on it; a fallback reader can take it now
     if row["status"] == "skipped" and (row["error"] or "").startswith(TOO_SLOW_PREFIX) and (row["attempts"] or 0) < MAX_ATTEMPTS:
         return True  # the model ran out of time on it: worth another go (less queue, no model swap), up to MAX_ATTEMPTS
     if row["status"] == "split" and ": " not in (row["error"] or ""):

@@ -884,6 +884,14 @@ def _extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]
             log.warning("%s: %s — handing it to %s (fallback reader)", meta.name, exc, fb)
             return _with_fallback(fb, meta, content)
         raise
+    except RuntimeError as exc:  # Ollama answered, but not usably (no JSON after the retries, a 500, a repeat-limit abort): the file defeats the small model
+        if fb and primary == "ollama" and str(exc).startswith("Ollama"):
+            log.warning("%s: %s — handing it to %s (fallback reader)", meta.name, exc, fb)
+            return _with_fallback(fb, meta, content)
+        raise
+
+
+OLLAMA_ERROR_PREFIXES = ("RuntimeError: Ollama", "ConnectError", "ReadTimeout", "TimeoutException")  # as stored in documents.error: the small reader's own failures
 
 
 def _with_fallback(fb: str, meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
