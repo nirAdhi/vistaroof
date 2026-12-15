@@ -220,7 +220,7 @@ _NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|net\s*(?:total|amount|value)?|tot
 _VAT_LINE = re.compile(r"\bvat\b(?!\s*(?:no|reg|number|registration|id))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d{1,2})?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)  # a rate may read "23.00%"
 
 
-_TOTAL_LABEL = re.compile(r"(?:invoice\s+total|grand\s+total|total\s+(?:amount\s+)?(?:due|payable)|amount\s+due|balance\s+due|total\s+(?:incl?|including|inc)\.?\s*vat|total\s+to\s+pay)\b[^0-9\-\n]*(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
+_TOTAL_LABEL = re.compile(r"(?:invoice\s+total|grand\s+total|total\s*(?:eur|gbp|€|£)|total\s+(?:amount\s+)?(?:due|payable)|amount\s+due|balance\s+due|total\s+(?:incl?|including|inc)\.?\s*vat|total\s+to\s+pay)\b[^0-9\-\n]*(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
 _NET_LABEL = re.compile(r"(?:sub\s*-?\s*total|net\s+total|total\s+(?:excl?|excluding|ex)\.?\s*vat|total\s+net)\b[^0-9\-\n]*(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
 _SITE_LINE = re.compile(r"^\s*site\s*[:\-]\s*(.+?)\s*$", re.I | re.M)
 _LINE_AMOUNT = re.compile(r"(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$")
@@ -296,6 +296,9 @@ def vat_triple(text: str) -> tuple[float, float, float] | None:
         return None
     nets = [v for v in (_amount(m.group(1)) for m in _NET_LINE.finditer(text)) if v is not None]
     vats = [v for v in (_amount(m.group(2)) for m in _VAT_LINE.finditer(text)) if v is not None]
+    for line in text.splitlines():  # every amount on a VAT line: "VAT payable by main contractor 0% of 5,210.40   0.00" holds the 0.00 last
+        if re.search(r"\bvat\b", line, re.I) and not re.search(r"\bvat\s*(?:no|reg|number|registration|id)\b", line, re.I):
+            vats += [v for v in (_amount(m.group(1)) for m in re.finditer(_AMT, line)) if v is not None]
     totals = [v for v in (_amount(m.group(1)) for m in re.finditer(r"\btotal\b[^0-9\-\n]{0,40}(" + _AMT + r")", text, re.I)) if v is not None]
     best = None
     for n in nets:

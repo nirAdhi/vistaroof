@@ -79,6 +79,12 @@ def test_the_invoice_total_line_corrects_the_reader_and_two_sites_split_it(fresh
     assert (box["total"], box["subtotal"], box["vat_amount"], box["net_amount"]) == (2060.5, 1675.2, 385.3, 1675.2) and "total_from_text" in box["flags"]  # the document's own VAT box over a figure written nowhere in it
     doubt = extract.apply_text_total(made_up, "Goods delivered\nThanks for your order")
     assert doubt["total"] == 261278.0 and "total_not_in_text" in doubt["flags"]  # nothing to take it from: marked
+    md = "INV-9001\nSubtotal excl taxes 5,210.40\nVAT PAYABLE BY MAIN CONTRACTOR 0% of 5,210.40 0.00\nTotal EUR 5,210.40\nTotal taxes 0.00 EUR"
+    assert textract.vat_triple(md) == (5210.4, 0.0, 5210.4) and textract.invoice_total(md) == 5210.4  # a 0.00 VAT line; "Total EUR" is a labelled total
+    md_read = extract.apply_text_total({"treatment": "expense", "total": 6100.0, "subtotal": 6100.0, "vat_amount": 0.0, "net_amount": 6100.0, "flags": []}, md)
+    assert (md_read["total"], md_read["subtotal"], md_read["vat_amount"]) == (5210.4, 5210.4, 0.0) and "reverse_charge" in md_read["flags"]
+    romat = "INVOICE # 77\n1.00 50.00 50.00\nSUBTOTAL 6,420.00\nTOTAL GROSS\nTOTAL PAYABLE € 6,420.00\nTHANK YOU FOR YOUR BUSINESS!"
+    assert textract.invoice_total(romat) == 6420.0 and extract.apply_text_total({"treatment": "expense", "total": 4900.0, "subtotal": 4900.0, "vat_amount": 0.0, "net_amount": 4900.0, "flags": []}, romat)["total"] == 6420.0
     plain = {"treatment": "expense", "total": 123.0, "subtotal": 100.0, "vat_amount": 23.0, "flags": []}
     assert extract.apply_text_total(plain, "Goods 100.00\nVAT 23.00\nInvoice Total 123.00") is plain  # no reverse charge, within a euro: untouched
     cat = extract.category_from_text({"treatment": "expense", "category": "roof_installation", "counterparty": "J Roofer", "summary": "Invoice", "flags": []}, text)
@@ -429,6 +435,28 @@ def test_slow_photo_goes_to_the_fallback_reader(monkeypatch, fresh_db, fake_clau
     fake.slow_models.add("qwen3-vl:2b")
     fields, model = extract.extract(_meta("handwritten.jpg", "image/jpeg"), FileContent(mime="image/jpeg", data=jpeg_bytes()))
     assert model == "fake-model" and len(fake_claude.calls) == 1
+
+
+def test_an_invoice_the_document_does_not_confirm_is_read_again_by_the_fallback(admin, fresh_db, monkeypatch, tmp_path):
+    from fake_gemini import FakeGemini, install_fake_gemini
+    from app import db
+    fake = FakeOllama()
+    install_fake_ollama(monkeypatch, fake)
+    folder = tmp_path / "Docs"; folder.mkdir()
+    (folder / "INV-7.txt").write_text("INVOICE INV-7\nFrom Bolt Co to the company\nGoods delivered\nThanks for your order", encoding="utf-8")  # no total written anywhere
+    fake.answers.append(json.dumps({**CANNED["receipt"], "category": "supplier_invoice", "counterparty": "Bolt Co", "total": 777.0, "subtotal": 777.0, "vat_amount": 0, "document_number": "INV-7"}))  # the small reader invents 777
+    src = admin.post("/api/admin/sources", json={"kind": "local", "name": "Docs", "local_folder": str(folder)}).json()
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    d = {x["name"]: x for x in admin.get("/api/documents?limit=100").json()}["INV-7.txt"]
+    assert d["total"] == 777.0 and "total_not_in_text" in d["flags"]  # marked, no fallback yet
+    g = FakeGemini(); install_fake_gemini(monkeypatch, g, as_provider=False)
+    settings.set_value("llm_fallback", "gemini")
+    with db.connect() as conn:
+        conn.execute("UPDATE documents SET scan_version=0 WHERE name='INV-7.txt'")  # as after a deploy that brought a new pass
+    assert sync.start_refs(src["id"]) is True; wait_sync()
+    d = {x["name"]: x for x in admin.get("/api/documents?limit=100").json()}["INV-7.txt"]
+    assert d["model"].startswith("gemini") and len(g.requests) == 1  # the better reader had a go at the doubtful file
+    assert "read again by gemini" in sync.status()["message"]
 
 
 def test_a_bad_answer_from_ollama_goes_to_gemini_and_old_errors_get_another_go(admin, fresh_db, monkeypatch, tmp_path):

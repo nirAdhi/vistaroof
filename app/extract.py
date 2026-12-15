@@ -587,7 +587,7 @@ def _validate_small(obj: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-_REVERSE_CHARGE = re.compile(r"vat\s+(?:to\s+be\s+)?(?:applied|accounted\s+for|paid)\s+by\s+(?:the\s+)?princip(?:al|le)\s+contractor|reverse\s+charge|\brct\b", re.I)
+_REVERSE_CHARGE = re.compile(r"vat\s+(?:to\s+be\s+)?(?:applied|accounted\s+for|paid|payable|chargeable)\s+by\s+(?:the\s+)?(?:princip(?:al|le)|main)\s+contractor|reverse\s+charge|\brct\b", re.I)
 
 
 def reconcile_type(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
@@ -879,13 +879,18 @@ def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
     flags = list(fields.get("flags") or [])
     if net is not None and net <= stated:
         out.update({"subtotal": net, "vat_amount": round(stated - net, 2), "total": stated})
-    elif "reverse_charge" in flags or textract.vat_breakdown(text, stated) is None and not vat:
-        out.update({"subtotal": stated, "vat_amount": 0.0 if "reverse_charge" in flags else vat, "total": stated})
+    elif "reverse_charge" in flags or _REVERSE_CHARGE.search(text) or (textract.vat_breakdown(text, stated) is None and not vat):
+        rc = "reverse_charge" in flags or bool(_REVERSE_CHARGE.search(text))
+        out.update({"subtotal": stated, "vat_amount": 0.0 if rc else vat, "total": stated})
+        if rc and "reverse_charge" not in flags:
+            flags.append("reverse_charge")
     elif vat:
         out.update({"subtotal": round(stated - float(vat), 2), "total": stated})
     else:
         out.update({"subtotal": stated, "total": stated})
     out["net_amount"] = out.get("subtotal") if out.get("subtotal") is not None else stated
+    if _REVERSE_CHARGE.search(text) and "reverse_charge" not in flags:
+        flags.append("reverse_charge")  # the wording is on the invoice whichever branch set the figures
     out["flags"] = [f for f in flags if f != "vat_unknown"] + ["total_from_text"]
     return out
 

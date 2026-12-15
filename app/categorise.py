@@ -38,7 +38,7 @@ _COMPILED = [(re.compile(p, re.I), c) for p, c in _RULES]
 
 
 _HEADER_ONLY = {"software_phone", "professional_fees", "travel", "insurance"}  # told by who the supplier is, never by words inside an invoice: every invoice carries a phone number, an address, a payment term
-_REVERSE_CHARGE = re.compile(r"vat\s+(?:to\s+be\s+)?(?:applied|accounted\s+for|paid)\s+by\s+(?:the\s+)?princip(?:al|le)\s+contractor|reverse\s+charge|\brct\b", re.I)
+_REVERSE_CHARGE = re.compile(r"vat\s+(?:to\s+be\s+)?(?:applied|accounted\s+for|paid|payable|chargeable)\s+by\s+(?:the\s+)?(?:princip(?:al|le)|main)\s+contractor|reverse\s+charge|\brct\b", re.I)
 
 
 def guess(counterparty: str | None = None, name: str | None = None, summary: str | None = None, text: str | None = None) -> str | None:
@@ -111,6 +111,24 @@ def looks_like_person(name: str | None) -> bool:
     return 2 <= len(words) <= 3 and all(re.fullmatch(r"[A-Z][A-Za-z'\-]*\.?", w) or re.fullmatch(r"[A-Z]\.", w) for w in words)
 
 
+_NAME_RULES: list[tuple[str, str]] = [
+    (r"\bscaffold\w*\b", "scaffolding_access"), (r"\b(skips?|waste|recycl\w*)\b", "waste_disposal"),
+    (r"\b(hire|rentals?)\b", "equipment_hire"), (r"\binsurance\b", "insurance"),
+    (r"\b(accountants?|solicitors?|auditors?)\b", "professional_fees"), (r"\b(fuels?|oils?|petroleum|diesel)\b", "vehicle_fuel"),
+    (r"\b(construction|contractors?|contracting|roofing|roofers?|builders?|civils?|cladding|plastering|carpentry|joinery)\b", "subcontractor"),
+]
+_NAME_COMPILED = [(re.compile(p, re.I), c) for p, c in _NAME_RULES]
+
+
+def name_category(counterparty: str | None) -> str | None:
+    """A cost category the supplier's own name settles ("Acme Scaffolding", "Beta Construction Ltd", "City Skips"), or
+    None. Stronger than the small reader's label, weaker than a category set by hand."""
+    for rx, cat in _NAME_COMPILED:
+        if rx.search(counterparty or ""):
+            return cat
+    return None
+
+
 def valid_cost_category(cat: str | None) -> bool:
     return bool(cat) and cat in EXPENSE_CATEGORIES and cat != "other"
 
@@ -123,7 +141,10 @@ def fill(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for d in docs:
         guessed = "category_from_text" in (d.get("flags") or [])
-        if d.get("treatment") == "expense" and (not valid_cost_category(d.get("category")) or guessed) and not d.get("overridden"):
+        by_name = name_category(d.get("counterparty")) if d.get("treatment") == "expense" and not d.get("overridden") else None
+        if by_name and by_name != d.get("category") and known_hand.get((d.get("counterparty") or "").strip().lower()) is None:
+            d = {**d, "category": by_name, "category_from": "name"}  # the supplier's name settles it: a construction company is not "vehicle fuel"
+        elif d.get("treatment") == "expense" and (not valid_cost_category(d.get("category")) or guessed) and not d.get("overridden"):
             who = (d.get("counterparty") or "").strip().lower()
             cat = known.get(who)  # the supplier's own history outranks a guess from the text
             how = "supplier" if cat else None

@@ -41,6 +41,9 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert categorise.guess("R Mic", "Invoice R Mic 08.12.xlsx", None, sub) == "subcontractor"  # the reverse charge: a subcontractor, whatever roof words describe the work
     assert categorise.guess("Someone", "inv.pdf", None, "Mobile: 087 123\nGoods\nTotal 10") is None  # a phone number in the text is not a phone bill
     assert categorise.guess("Eir", "bill.pdf", None, None) == "software_phone" and categorise.guess("Someone", "inv.pdf", None, "underlay and battens") == "materials_roofing"
+    assert categorise.name_category("Beta Construction Limited") == "subcontractor" and categorise.name_category("City Skips") == "waste_disposal" and categorise.name_category("Acme Supplies") is None
+    named = categorise.fill([{"counterparty": "Beta Construction Limited", "category": "vehicle_fuel", "treatment": "expense", "flags": []}])
+    assert (named[0]["category"], named[0]["category_from"]) == ("subcontractor", "name")  # a construction company is not vehicle fuel
     assert categorise.looks_like_person("Tomas Reed") and categorise.looks_like_person("P. Bloggs") and not categorise.looks_like_person("IKO Limited") and not categorise.looks_like_person("Reed Bros Roofing") and not categorise.looks_like_person("J & B Supplies") and not categorise.looks_like_person("DCI")
     person = categorise.fill([{"counterparty": "Tomas Reed", "category": "materials_general", "treatment": "expense", "flags": []}, {"counterparty": "IKO Limited", "category": "materials_roofing", "treatment": "expense", "flags": []}])
     assert (person[0]["category"], person[0]["category_from"], person[1]["category"]) == ("subcontractor", "person", "materials_roofing")  # a person billing "materials" is a subcontractor; a company is not

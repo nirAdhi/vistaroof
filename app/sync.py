@@ -233,7 +233,26 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 4  # bump when the text scan learns something new, so files scanned before get the new pass (4: a total not written in the document is replaced or marked)
+SCAN_VERSION = 5  # bump when the text scan learns something new, so files scanned before get the new pass (5: currency-tagged totals, 0.00 VAT lines, doubtful figures re-read by the fallback reader)
+
+
+def _doubtful(row: dict[str, Any], text: str) -> bool:
+    """Whether a read invoice's figures are the reader's own rather than the document's: the total is written nowhere
+    in the text, or net and total imply a VAT rate that is not an Irish one. Such a file is worth the better reader."""
+    if row.get("treatment") not in ("expense", "revenue"):
+        return False
+    fresh = db.get_document(row["id"]) or {}
+    total, net = fresh.get("total"), fresh.get("subtotal") if fresh.get("subtotal") is not None else fresh.get("net_amount")
+    flags = fresh.get("flags") if isinstance(fresh.get("flags"), list) else []
+    if "total_not_in_text" in flags:
+        return True
+    if total is not None and text and not textract.amount_in_text(text, total):
+        return True
+    if net and total and net > 0:
+        rate = (float(total) - float(net)) / float(net)
+        if rate < -0.005 or all(abs(rate - r) > 0.006 for r in (0.0, 0.09, 0.135, 0.23)):
+            return True
+    return False
 
 
 def _scan_refs(src: dict[str, Any]) -> int:
@@ -244,9 +263,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
     todo = db.documents_without_refs(src["id"], scan_version=SCAN_VERSION)
     if not todo:
         return 0
-    jd = jobs.directory(db.all_done_documents())  # the sites' names, so "Deliver to: Alpha Barracks" names the job too
-    if not jd:
-        return 0  # no workbook read yet: nothing to match against, the files stay unsearched until there is
+    jd = jobs.directory(db.all_done_documents())  # the sites' names, so "Deliver to: Alpha Barracks" names the job too (empty until a workbook is read: the figures are still checked)
     try:
         source = open_source(src)
     except Exception as exc:  # the source is not usable right now: next sync
@@ -255,8 +272,10 @@ def _scan_refs(src: dict[str, Any]) -> int:
     _set(phase="references", current_source=src["name"], current_source_id=src["id"],
          message=f"Finding job references in {len(todo)} files of {src['name']} read before…")
     _src_update(src["id"], phase="references")
-    done = found = failed = 0
+    done = found = failed = reread = 0
     first_failure: str | None = None
+    fb = settings.llm_fallback_provider()
+    fb_reader = fb if fb and fb != settings.llm_provider() and settings.provider_ready(fb) else None  # Gemini / Claude, when set and keyed
     for i, row in enumerate(todo, 1):
         if _state["stop_requested"] and _state["stop_reason"] == ADMIN_STOP:  # a reader that went away does not stop this: no reader is used
             break
@@ -288,15 +307,23 @@ def _scan_refs(src: dict[str, Any]) -> int:
                 log.warning("%s: job references not searched (%s)", row["name"], exc)
             continue
         db.set_text_refs(row["id"], refs, split, SCAN_VERSION)
+        if fb_reader and _doubtful(row, text) and not row.get("overridden"):
+            try:  # the figure is the reader's own, unconfirmed by the document: the better reader has a go at the file
+                reprocess(row["id"], provider=fb_reader)
+                reread += 1
+            except Exception as exc:
+                log.warning("%s: re-read by %s failed (%s)", row["name"], fb_reader, exc)
         done += 1
         found += 1 if refs else 0
     outcome = f"job references searched in {done} files of {src['name']} read before, found in {found}"
+    if reread:
+        outcome += f"; {reread} invoices whose figures the document did not confirm were read again by {fb_reader}"
     if failed:
         outcome += f"; {failed} could not be fetched ({first_failure})"
     log.info(outcome)
-    _src_update(src["id"], refs_outcome=outcome)
+    _src_update(src["id"], refs_outcome=outcome, phase="done")  # the source's own card phase: the pass is part of its run
     with _lock:
-        _state["refs_outcome"] = outcome
+        _state["refs_outcome"] = outcome if (found or reread or failed) else None  # nothing found, nothing re-read, nothing failed: the pass stays quiet
     return done
 
 

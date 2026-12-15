@@ -243,6 +243,16 @@ every invoice already read in the sync's text pass. **A supplier's window opened
 that project's documents first ("on <job>"), with every document of that supplier, every job, a click
 away.
 
+**The doubtful ones go to the better reader by themselves.** With Gemini or Claude set as the fallback
+reader, the sync's text pass sends every invoice whose figures the document does not confirm — the total
+written nowhere in its text, or net and total implying a VAT rate that is not an Irish one — back through
+that reader (``sync._doubtful``, ``reprocess(provider=…)``), and the closing message says how many. The
+text checks also know "TOTAL PAYABLE", "Total EUR" and a VAT line reading "0% … 0.00" under the reverse
+charge ("VAT payable by main contractor" counts as reverse-charge wording). Strong words in a supplier's
+name settle its cost type over the reader's label (``categorise.name_category``: scaffolding, skips, hire,
+insurance, accountants, fuel, construction / contractors / roofing → subcontractor), starred on the row,
+weaker only than a category set by hand. The supplier's window gives the invoice itself most of the room.
+
 **An invoice's type follows the money.** The small reader calls a subcontractor's invoice to the company
 a "sales invoice" while saying the money goes out, and echoes "issued by the company to a customer" in
 its summary — wrong on the page even though the figure was counted as a cost. ``extract.reconcile_type``
