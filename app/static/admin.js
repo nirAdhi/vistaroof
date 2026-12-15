@@ -441,7 +441,8 @@
     const mb = (p.bytes / 1048576).toFixed(1);
     $("#previewsStatus").textContent = p.files ? `${p.files} file cop${p.files === 1 ? "y" : "ies"} stored (${mb} MB).` : "No document files are stored on this server.";
     $("#cachePreviews").checked = !!p.enabled;
-    api("/api/config").then((c) => { $("#fullDashboard").checked = !!c.full_dashboard; }).catch(() => {});
+    api("/api/config").then((c) => { $("#fullDashboard").checked = !!c.full_dashboard; $("#readFromYear").value = c.read_from_year || ""; }).catch(() => {});
+    $("#readFromYear").addEventListener("change", (e) => run(api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ read_from_year: +e.target.value || 0 }) }), e.target.value ? `Documents before ${e.target.value} are left unread from the next sync` : "Every document is read"));
     $("#clearPreviews").style.display = p.files ? "" : "none";
   }
   $("#fullDashboard").addEventListener("change", (e) => run(api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ full_dashboard: e.target.checked }) }), e.target.checked ? "Full dashboard on" : "Project tracker only (Jobs)"));

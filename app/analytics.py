@@ -137,7 +137,7 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
         rows.append({"id": d["id"], "name": d["name"], "date": ed, "undated": not d.get("issue_date"), "doc_type": d.get("doc_type"), "treatment": d["treatment"],
                      "group": group, "counterparty": d.get("counterparty"), "document_number": d.get("document_number"), "category": d.get("category"),
                      "net_amount": None if record or paper else d.get("net_amount"), "total": None if record or paper else d.get("total"), "payment_status": d.get("payment_status"),
-                     "web_link": d.get("web_link"), "flags": d.get("flags") or [], "confidence": d.get("confidence"), "summary": d.get("summary") if record or paper or d.get("part") else None,
+                     "web_link": d.get("web_link"), "flags": _flags(d), "confidence": d.get("confidence"), "summary": d.get("summary") if record or paper or d.get("part") else None,
                      "category_from": d.get("category_from"), "part": d.get("part")})
     rows.sort(key=lambda r: (r["group"] != "record", r["date"] or "", r["id"]), reverse=True)  # workbook rows first, then newest first
     totals = {k: _r(v) for k, v in totals.items()}
@@ -152,6 +152,21 @@ def _by_category(rows: list[dict[str, Any]]) -> dict[str, float]:
         if r["group"] in ("materials", "labour", "other_costs"):
             out[r.get("category") or "not categorised"] += r.get("net_amount") or 0
     return {k: _r(v) for k, v in sorted(out.items(), key=lambda kv: -kv[1])}
+
+
+IRISH_VAT_RATES = (0.0, 0.09, 0.135, 0.23)
+
+
+def _flags(d: dict[str, Any]) -> list[str]:
+    """The document's flags, plus ``vat_odd`` when its net and total imply a VAT rate that is not an Irish one
+    (net 250, total 375 = 50%: the reader misread one of the two)."""
+    flags = list(d.get("flags") or [])
+    net, total = d.get("net_excl") if d.get("net_excl") is not None else d.get("net_amount"), d.get("total")
+    if net and total and d.get("treatment") in ("expense", "revenue") and d.get("model") not in jobs.SHEET_MODELS:
+        rate = (float(total) - float(net)) / float(net)
+        if rate < -0.005 or all(abs(rate - r) > 0.006 for r in IRISH_VAT_RATES):
+            flags.append("vat_odd")
+    return flags
 
 
 def _with_margin(p: dict[str, Any]) -> dict[str, Any]:
@@ -265,7 +280,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "turnover_to_date": all_time["revenue"],  # every year's figures for the job
                                 "records": sum(1 for r in rows if r["group"] == "record"),
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
-                                **_budget_cost(contract, quoted, all_time["expenses"]),
+                                **_budget_cost(contract, quoted, all_time["expenses"]), "paid_out_to_date": all_time["expenses"],
                                 **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in COST_GROUPS),  # supplier invoices
                                 "sales_docs": sum(1 for r in rows if r["group"] in ("invoice", "quotes")),  # the invoices Cormac sent, and quotes: listed, not costs
                                 "categories": _by_category(rows), "by_supplier": _by_supplier(rows),

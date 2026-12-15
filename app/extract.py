@@ -823,11 +823,26 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
             fields = fixed
     text = plain_text(meta, content)
     fields = apply_text_total(fields, text)
+    fields = category_from_text(fields, text)
     fields["site_split"] = textract.site_sections(text, fields.get("total"))
     known = jobs.cached_directory()
     if known:  # no jobs known yet (the workbook not read): left unsearched, the end of the sync searches it with the jobs known by then
         fields["text_refs"] = jobs.refs_in_text(text, jobs=known)
     return fields, model
+
+
+def category_from_text(fields: dict[str, Any], text: str) -> dict[str, Any]:
+    """A cost the reader gave no usable category (none, "other", or an income category by mistake) takes the one the
+    words of the invoice point at — supplier name, file name, summary and the text itself ("day work", "skilled
+    felters", "membrane", "scaffold"): app/categorise.py; flagged ``category_from_text``. Fields after ``derive``."""
+    from . import categorise
+
+    if fields.get("treatment") != "expense" or categorise.valid_cost_category(fields.get("category")):
+        return fields
+    cat = categorise.guess(fields.get("counterparty"), fields.get("summary"), (text or "")[:6000])
+    if not cat:
+        return fields
+    return {**fields, "category": cat, "flags": [f for f in (fields.get("flags") or []) if f != "category_from_text"] + ["category_from_text"]}
 
 
 def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:

@@ -158,7 +158,8 @@ _MIGRATIONS = {
     "documents": [("uploaded_by", "TEXT"), ("attempts", "INTEGER NOT NULL DEFAULT 0"),
                   ("duplicate_of", "INTEGER"),  # a job-sheet invoice row that doubles an invoice document: counted once (app/dedupe.py)
                   ("text_refs", "TEXT"),  # job numbers / site codes found in the document's own text when it was read (app/jobs.py)
-                  ("site_split", "TEXT")],  # JSON [{site, amount}] when one invoice covers several sites (textract.site_sections); "[]" = looked, one site
+                  ("site_split", "TEXT"),  # JSON [{site, amount}] when one invoice covers several sites (textract.site_sections); "[]" = looked, one site
+                  ("scan_version", "INTEGER")],  # which pass of the text scan (sync._scan_refs, SCAN_VERSION) last looked at the file
     "sync_runs": [("source_ref", "INTEGER"), ("source_name", "TEXT"), ("force", "INTEGER DEFAULT 0"), ("message", "TEXT"),
                   ("removed", "INTEGER DEFAULT 0"), ("trigger", "TEXT"), ("files", "TEXT")],
 }
@@ -321,7 +322,7 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='error') AS error_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='skipped') AS skipped_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status IN ('pending', 'processing')) AS waiting_count,
-                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
+                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 2) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
                FROM sources s ORDER BY s.position IS NULL, s.position, s.id"""  # the card order is the sync order (sync.start)
         ).fetchall()
         # the last run of each source, for the card's "100% complete · N read · finished at" line
@@ -587,24 +588,40 @@ def needs_processing(doc_id: int, force: bool = False, retry_prefix: str | tuple
 MAX_ATTEMPTS = 3  # automatic reads of a failing file before the sync leaves it alone
 
 
-def documents_without_refs(source_ref: int, limit: int = 100000) -> list[dict[str, Any]]:
+def documents_without_refs(source_ref: int, limit: int = 100000, scan_version: int = 1) -> list[dict[str, Any]]:
     """The read documents of a source whose own text was never searched for a job reference (read before the search
     existed): what the scan needs to fetch the file again. Sheet rows and hand-entered figures are not files."""
     with connect() as conn:
         rows = conn.execute(
-            "SELECT id, source, source_ref, source_id, name, mime, folder, web_link, size, modified_at, treatment, total, subtotal, vat_amount, net_amount, flags, overridden FROM documents "
-            "WHERE source_ref=? AND status='done' AND (text_refs IS NULL OR site_split IS NULL) AND model != ? AND source != 'demo' AND source_id NOT LIKE ? "
+            "SELECT id, source, source_ref, source_id, name, mime, folder, web_link, size, modified_at, treatment, total, subtotal, vat_amount, net_amount, flags, overridden, "
+            "category, counterparty, summary FROM documents "
+            "WHERE source_ref=? AND status='done' AND (text_refs IS NULL OR site_split IS NULL OR COALESCE(scan_version, 0) < ?) AND model != ? AND source != 'demo' AND source_id NOT LIKE ? "
             "ORDER BY modified_at DESC LIMIT ?",
-            (source_ref, MANUAL_MODEL, "%" + SHEET_SEP + "%", limit),
+            (source_ref, scan_version, MANUAL_MODEL, "%" + SHEET_SEP + "%", limit),
         ).fetchall()
         return [dict(r) for r in rows]
 
 
-def set_text_refs(doc_id: int, refs: str, site_split: list[dict[str, Any]] | None = None) -> None:
+def set_text_refs(doc_id: int, refs: str, site_split: list[dict[str, Any]] | None = None, scan_version: int = 1) -> None:
     """The job references found in the document's own text ("" when none) and the sites it covers: scanned,
     whatever was found. A hand-corrected row keeps its project but gets the references too."""
     with connect() as conn:
-        conn.execute("UPDATE documents SET text_refs=?, site_split=? WHERE id=?", (refs, json.dumps(site_split or []), doc_id))
+        conn.execute("UPDATE documents SET text_refs=?, site_split=?, scan_version=? WHERE id=?", (refs, json.dumps(site_split or []), scan_version, doc_id))
+
+
+def set_category(doc_id: int, category: str, flag: str) -> bool:
+    """A cost's category told by its text (sync's scan over files read before); a hand-corrected row is left."""
+    with connect() as conn:
+        row = conn.execute("SELECT overridden, flags FROM documents WHERE id=?", (doc_id,)).fetchone()
+        if row is None or row["overridden"]:
+            return False
+        try:
+            flags = json.loads(row["flags"] or "[]")
+        except ValueError:
+            flags = []
+        conn.execute("UPDATE documents SET category=?, flags=? WHERE id=?", (category, json.dumps([f for f in flags if f != flag] + [flag]), doc_id))
+    _touch()
+    return True
 
 
 def apply_text_total(doc_id: int, fields: dict[str, Any]) -> bool:
@@ -814,7 +831,8 @@ def unread_documents() -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute(
             "SELECT id, source_ref, name, folder, web_link, status, error, modified_at FROM documents "
-            "WHERE status IN ('error', 'skipped', 'pending', 'processing') AND source != 'demo' AND source_id NOT LIKE ?",
+            "WHERE status IN ('error', 'skipped', 'pending', 'processing') AND source != 'demo' AND source_id NOT LIKE ? "
+            "AND NOT (status = 'skipped' AND error LIKE 'before the start year%')",  # left unread on purpose: not missing
             ("%" + SHEET_SEP + "%",),
         ).fetchall()
         return [dict(r) for r in rows]

@@ -25,7 +25,7 @@ _RULES: list[tuple[str, str]] = [
     (r"\b(diesel|petrol|fuel|adblue|circle k|applegreen|maxol|dci|fuel card)\b", "vehicle_fuel"),
     (r"\b(insurance|indemnity|underwrit\w*)\b", "insurance"),
     (r"\b(hire|rental|rented|hired)\b", "equipment_hire"),
-    (r"\b(sub-?contract\w*|labour|labor|day ?rate|days? worked|roofer|roofing works?|fixing of|installation of|fitting of|man ?days?|per day|work(s)? done|works carried out)\b", "subcontractor"),
+    (r"\b(sub-?contract\w*|labour|labor|day ?rate|days? worked|day ?work|roofers?|roofing works?|fixing of|installation of|fitting of|man ?days?|per day|work(s)? done|works carried out|skilled (felters?|roofers?|men)|\d+\s*men\b)\b", "subcontractor"),
     (r"\b(membrane|felt|slate\w*|tiles?|battens?|insulation|underlay|flashing|lead\b|leadwork|ridge|gutter\w*|fascia|soffit|sealant|primer|bitumen|torch[- ]on|fixings?|screws?|nails|timber|plywood|osb|ply\b|roofing (materials?|supplies)|iko\b|bauder|sika|kingspan|cembrit|marley|velux|rooflight\w*)\b", "materials_roofing"),
     (r"\b(ppe|hi-?vis|harness|helmet|gloves|safety boots)\b", "safety_ppe"),
     (r"\b(parking|toll|m50)\b", "travel"),
@@ -55,7 +55,7 @@ def by_supplier(docs: list[dict[str, Any]]) -> dict[str, str]:
     read: dict[str, Counter] = defaultdict(Counter)
     for d in docs:
         cat, who = d.get("category"), (d.get("counterparty") or "").strip().lower()
-        if not who or not cat or cat == "other" or d.get("treatment") != "expense":
+        if not who or not valid_cost_category(cat) or d.get("treatment") != "expense":
             continue
         (corrected if d.get("overridden") else read)[who][cat] += 1
     out: dict[str, str] = {}
@@ -74,13 +74,25 @@ def _line_text(d: dict[str, Any]) -> str:
     return ""
 
 
+EXPENSE_CATEGORIES = {
+    "materials_roofing", "materials_general", "equipment_purchase", "equipment_hire", "tools", "subcontractor",
+    "labour_wages", "vehicle_fuel", "vehicle_other", "insurance", "scaffolding_access", "waste_disposal",
+    "safety_ppe", "office_admin", "software_phone", "professional_fees", "marketing", "rent_utilities",
+    "tax_levies", "travel", "other",
+}  # app/extract.py's list; an income category ("roof_installation") on a cost is the reader's mistake, not a type
+
+
+def valid_cost_category(cat: str | None) -> bool:
+    return bool(cat) and cat in EXPENSE_CATEGORIES and cat != "other"
+
+
 def fill(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The documents with every uncategorised cost given a category where one can be told: ``category_from``
     says how ("supplier" = the supplier's other invoices, "words" = words in the invoice); the rest keep None."""
     known = by_supplier(docs)
     out = []
     for d in docs:
-        if d.get("treatment") == "expense" and (not d.get("category") or d.get("category") == "other") and not d.get("overridden"):
+        if d.get("treatment") == "expense" and not valid_cost_category(d.get("category")) and not d.get("overridden"):
             who = (d.get("counterparty") or "").strip().lower()
             cat = known.get(who)
             how = "supplier" if cat else None

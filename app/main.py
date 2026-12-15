@@ -369,7 +369,7 @@ def get_config(request: Request) -> dict[str, Any]:
         "sources": srcs, "counts": db.status_counts(), "demo_loaded": demo.count() > 0,
         "watch_interval_seconds": settings.get_int("watch_interval_seconds", 120),
         "auto_sync_minutes": settings.get_int("auto_sync_minutes", 0), "role": current_role(request), "version": db.ledger_version(),
-        "full_dashboard": settings.get("full_dashboard") == "1", "code_updated": CODE_UPDATED,
+        "full_dashboard": settings.get("full_dashboard") == "1", "code_updated": CODE_UPDATED, "read_from_year": settings.get_int("read_from_year", 0),
         "user": current_identity(request).public(),  # type: ignore[union-attr]  (require_login guarantees a session)
     }
 
@@ -862,6 +862,7 @@ class SettingsPatch(BaseModel):
     gemini_model: str | None = Field(None, max_length=80)
     cache_previews: bool | None = None  # keep viewable copies of files on the server (default off)
     full_dashboard: bool | None = None  # off (default): the project tracker only — Jobs, Costs, Overview, Documents
+    read_from_year: int | None = Field(None, ge=0, le=2100)  # 0 = every file; else files from earlier years are left unread
     smtp_host: str | None = Field(None, max_length=200)
     smtp_port: int | None = Field(None, ge=1, le=65535)
     smtp_security: str | None = Field(None, max_length=10)  # starttls | ssl | none
@@ -882,6 +883,8 @@ def admin_update_settings(body: SettingsPatch) -> dict[str, Any]:
     changes = body.model_dump(exclude_unset=True)
     if "full_dashboard" in changes:
         changes["full_dashboard"] = "1" if changes["full_dashboard"] else "0"
+    if "read_from_year" in changes:
+        changes["read_from_year"] = str(int(changes["read_from_year"] or 0))
     if "cache_previews" in changes:
         changes["cache_previews"] = "1" if changes["cache_previews"] else "0"
         if changes["cache_previews"] == "0":

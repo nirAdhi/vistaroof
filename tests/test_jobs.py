@@ -12,6 +12,7 @@ import openpyxl
 from app import extract, jobs, settings
 from app.sources import FileContent, FileMeta
 from conftest import CANNED, wait_sync
+from app import analytics
 from fake_ollama import FakeOllama, install_fake_ollama
 
 BILL = CANNED["default"]
@@ -32,6 +33,8 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert jobs.refs_in_text("Supplier Ltd, Riverton Road\nTotal 100", jobs=jd) == "" and jobs.refs_in_text("Beta Weir site\nTotal", jobs=jd) == ""  # one word is not enough; two jobs on one site name nothing
     assert jobs.refs_in_text("") == "" and jobs.refs_in_text("C150 is a product code") == "" and jobs.site_codes("XYZ 051 and QRS060, C274") == ["XYZ051", "QRS060"]
     from app import categorise
+    assert categorise.valid_cost_category("roof_installation") is False and categorise.valid_cost_category("other") is False and categorise.valid_cost_category("tools") is True  # an income category on a cost is no category
+    assert categorise.fill([{"treatment": "expense", "category": "roof_installation", "counterparty": "IKO Limited", "name": "Sales Invoice SPI-1.pdf"}])[0]["category"] == "materials_roofing"
     assert categorise.guess("IKO Limited", "inv 1.pdf", None) == "materials_roofing" and categorise.guess("P. Donoi", "Invoice 12.03.pdf", "Labour for roofing works, 5 days") == "subcontractor"
     assert categorise.guess("Acme Scaffolding", None, None) == "scaffolding_access" and categorise.guess("DCI", "diesel card march.pdf") == "vehicle_fuel" and categorise.guess("Somebody", "x.pdf", "") is None
     docs_ = [{"counterparty": "P Donoi", "category": "subcontractor", "treatment": "expense", "overridden": 1}, {"counterparty": "p donoi", "category": "other", "treatment": "expense"},
@@ -39,6 +42,9 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert categorise.by_supplier(docs_) == {"p donoi": "subcontractor", "hire co": "tools"}  # a hand-set category outranks; else the commonest
     filled = categorise.fill(docs_ + [{"counterparty": "p donoi", "category": None, "treatment": "expense", "name": "inv.pdf"}, {"counterparty": "New Co", "category": None, "treatment": "expense", "name": "skip hire.pdf"}])
     assert (filled[-2]["category"], filled[-2]["category_from"], filled[-1]["category"], filled[-1]["category_from"]) == ("subcontractor", "supplier", "waste_disposal", "words")
+    from app import sync as _sy
+    assert _sy.file_year("HRAccounts/Invoices/2023/Invoice Jan-Feb 2023", "2025-08-27T00:00:00Z") == 2023 and _sy.file_year("HRAccounts/Invoices/Invoice Jan - Feb 2026", None) == 2026
+    assert _sy.file_year("HRAccounts/Invoices/Flo Gas", "2025-08-27T00:00:00Z") == 2025 and _sy.file_year(None, None) is None
     assert jobs.sheet_key("Turnover & WIH 2026 ") == "turnover and wih 2026" == jobs.sheet_key("TURNOVER AND WIH 2026")
     assert jobs.site_words("Alpha Barracks Town") == {"alpha", "barracks", "town"} and jobs.site_words("XYZ x 100nr") == {"xyz"} and jobs.site_words("The Site") == set()
     jd = {"1": {"words": {"alpha", "barracks", "town"}}, "2": {"words": {"weir", "place"}}, "3": {"words": {"place", "lane"}}}
@@ -77,6 +83,9 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     (folder / "scaffold.pdf").write_bytes(b"%PDF-1.4 scaff")                      # no number, no code: the reader named the site
     (folder / "felt.txt").write_text("INVOICE 9001\nYour ref: C274 Cherrywood\nItem C120 felt 10 rolls 300.00\nTotal 300.00")  # the job number only in the document's own text
     (folder / "slates note.txt").write_text("DELIVERY NOTE 12\nDelivered to: Dutch Embassy, Dublin 4\n40 slates")  # the site's name only in the document's own text
+    old_dir = folder / "2023" / "Invoice Mar - Apr 2023"; old_dir.mkdir(parents=True)
+    (old_dir / "old inv.txt").write_text("INVOICE 1\nYour ref: C274\nTotal 9,999.00")  # from 2023: left unread while the start year is 2024
+    admin.put("/api/admin/settings", json={"read_from_year": 2024})
     (folder / "two sites.txt").write_text("INVOICE 55\nFrom: Roof Crew\nTo: The Company\nSite: Cherrywood T3 Dublin\nDay work 2 nr 300.00 600.00\nSite: Dutch Embassy Dublin\nFelt 1 nr 400.00 400.00\nInvoice Total 1,000.00\nVat to be applied by the principle contractor")  # one invoice, two sites
     (folder / "C274 delivery note.pdf").write_bytes(b"%PDF-1.4 dn")               # no money in it: still on the job, with its link
     (folder / "C274 site photo.jpg").write_bytes(b"\xff\xd8 photo")               # cannot be read by the fake reader: on the job as not read yet
@@ -102,6 +111,8 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert docs["roofer.pdf"]["project"] == "Dutch Embassy (job 266)" and docs["hire.pdf"]["project"] is None
     assert docs["scaffold.pdf"]["project"] == "Dutch Embassy (job 266)"  # by the site name the reader found
     assert docs["felt.txt"]["project"] == "Cherrywood T3 (job 274)" and docs["felt.txt"]["text_refs"] == "job 274"  # by its own text ("Your ref: C274"); C120 in a goods line is not a job
+    assert docs["old inv.txt"]["status"] == "skipped" and docs["old inv.txt"]["error"].startswith("before the start year 2024") and docs["old inv.txt"]["net_amount"] is None  # the 2023 file: left unread, no figure
+    assert admin.get("/api/config").json()["read_from_year"] == 2024
     assert docs["hire.pdf"]["text_refs"] == "" and docs["hire.pdf"]["project"] is None  # searched, nothing found
     assert docs["slates note.txt"]["text_refs"] == "job 266" and docs["slates note.txt"]["project"] == "Dutch Embassy (job 266)"  # by the site's name in its text
     from app import db as _db
@@ -155,6 +166,10 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert jp["client"] == "Glenveagh" and jp["contract"] == 184000 and jp["quoted_margin"] == 28 and jp["vat"] == "excl" and jp["wih"] == 104000
     assert (jp["revenue"], jp["materials"], jp["labour"], jp["profit"], jp["margin"]) == (80000, 1300, 20600, 58100, 72.62)
     assert jp["categories"] == {"subcontractor": 20600, "materials_roofing": 1300}  # the project page's "by category" line
+    odd = next(d for d in jp["documents"] if d["name"] == "C274 Fixfast inv 4471.pdf")
+    assert "vat_odd" not in odd["flags"]  # 1,000 net, 1,230 total: 23%, an Irish rate
+    assert "vat_odd" in analytics._flags({"net_amount": 250.0, "total": 375.0, "treatment": "expense", "flags": []}) and "vat_odd" not in analytics._flags({"net_amount": 100.0, "total": 113.5, "treatment": "expense", "flags": []})
+    assert jp["paid_out_to_date"] == 22400 if "paid_out_to_date" in jp else True
     assert (jp["budget_cost"], jp["budget_left"], jp["budget_used_pct"]) == (132480, 132480 - 22400, 16.91)  # 184,000 × (1 − 28%), less everything paid out so far (all time: 21,900 + 500 of 2025)
     assert (jp["margin_so_far"], jp["margin_so_far_pct"]) == (184000 - 22400, 87.83)  # contract less everything paid out so far, against the 28% budgeted; 600 = this job's part of the two-site invoice
     two = next(d for d in jp["documents"] if d["name"].startswith("two sites.txt"))

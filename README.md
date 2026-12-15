@@ -270,13 +270,23 @@ too stays an error with the fallback's own message. The workbooks of a source ar
 own, before the pool of other files, so the jobs they name are known when the invoices beside them are
 read.
 
+**Read documents from a year onwards.** Admin → Settings → "Read documents from … onwards": a file whose
+folder path or date puts it in an earlier year ("Invoices/2023/…") is left unread, with no download and no
+reader time, marked "before the start year", not counted as missing, and looked at again every sync so
+lowering the year reads it. **A VAT rate that is not an Irish one** (net 250, total 375) is marked "VAT?"
+on the row: the reader misread one of the two figures. **"Paid out to date"** on a project row is every
+supplier invoice on it whatever its date; the budget columns work from it, while "Paid out" is the
+period's.
+
 **A cost type for every supplier invoice.** The small local reader often returns no cost category, which
 put a job's whole spend under "Other". ``app/categorise.py`` fills the gap in two steps: the supplier's
 own history (the category the same supplier's other invoices carry — a hand-corrected one first, then
 the commonest the reader gave — so setting the category on one invoice of a subcontractor makes all of
-their invoices labour), then words in the invoice (supplier name, file name, summary: "membrane",
-"slates", "battens" → roofing materials; "labour", "day rate", "subcontract" → subcontractor;
-"scaffold", "hire", "diesel", "skip" → what they say). A row's cost type is shown under the supplier,
+their invoices labour), then words in the invoice (supplier name, file name, summary and, when the file is read or scanned, its own text: "membrane",
+"slates", "battens" → roofing materials; "labour", "day work", "skilled felters", "subcontract" →
+subcontractor; "scaffold", "hire", "diesel", "skip" → what they say; ``extract.category_from_text``,
+flagged ``category_from_text``). An income category on a cost ("roof_installation") is the reader's
+mistake and counts as no category. A row's cost type is shown under the supplier,
 with a star when it was filled in this way; what nothing settles is shown as "not categorised" with the
 hint to set it once.
 

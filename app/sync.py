@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import traceback
@@ -232,12 +233,15 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
+SCAN_VERSION = 2  # bump when the text scan learns something new, so files scanned before get the new pass (2: cost categories from the text)
+
+
 def _scan_refs(src: dict[str, Any]) -> int:
     """Files of the source read before the app searched a document's own text for its job ("Your ref: C242") get
     that search now, without the reader: the file is fetched again, its text searched, the references kept
     (documents.text_refs, "" when none) and the linking refreshed. Cheap per file, so it runs at the end of every
     sync until nothing is left. Returns how many files were scanned."""
-    todo = db.documents_without_refs(src["id"])
+    todo = db.documents_without_refs(src["id"], scan_version=SCAN_VERSION)
     if not todo:
         return 0
     jd = jobs.directory(db.all_done_documents())  # the sites' names, so "Deliver to: Alpha Barracks" names the job too
@@ -273,13 +277,17 @@ def _scan_refs(src: dict[str, Any]) -> int:
                     db.apply_text_total(row["id"], fixed)  # the invoice's own total line over the reader's misread figure
                     row = {**row, "total": fixed["total"]}
             split = textract.site_sections(text, row.get("total")) if row.get("treatment") in ("revenue", "expense") else None
+            if row.get("treatment") == "expense" and not row.get("overridden"):
+                guessed = extract.category_from_text({"treatment": "expense", "category": row.get("category"), "counterparty": row.get("counterparty"), "summary": row.get("summary"), "flags": []}, text)
+                if "category_from_text" in (guessed.get("flags") or []):
+                    db.set_category(row["id"], guessed["category"], "category_from_text")
         except Exception as exc:  # the file could not be fetched right now: left unsearched for the next run
             failed += 1
             first_failure = first_failure or f"{row['name']}: {str(exc)[:200]}"
             if failed == 1:
                 log.warning("%s: job references not searched (%s)", row["name"], exc)
             continue
-        db.set_text_refs(row["id"], refs, split)
+        db.set_text_refs(row["id"], refs, split, SCAN_VERSION)
         done += 1
         found += 1 if refs else 0
     outcome = f"job references searched in {done} files of {src['name']} read before, found in {found}"
@@ -360,7 +368,8 @@ def _run_source(src: dict[str, Any], force: bool, trigger: str) -> None:
         base = dict(processed=_state["processed"], skipped=_state["skipped"], errors=_state["errors"])
         # Skipped files worth another look: photos / scans once a vision reader exists, and file types the app has
         # since learnt to read (a still-unsupported type is skipped again in a millisecond, no download involved).
-        retry = ("unsupported file type", "text file too large") + ((extract.NEEDS_VISION_PREFIX,) if extract.vision_available() else ())
+        retry = ("unsupported file type", "text file too large", BEFORE_START_PREFIX) + ((extract.NEEDS_VISION_PREFIX,) if extract.vision_available() else ())
+        # (BEFORE_START_PREFIX: a file left unread for its year is looked at again every sync, cheaply, so lowering the start year reads it)
         # ("text file too large": the wording before spreadsheet rows were trimmed; such files may fit now)
         fb = settings.llm_fallback_provider()
         retry_errors = extract.OLLAMA_ERROR_PREFIXES if settings.llm_provider() == "ollama" and fb and fb != "ollama" and settings.provider_ready(fb) else None
@@ -435,6 +444,21 @@ def workers() -> int:
     return max(1, settings.get_int("concurrency", 3))
 
 
+BEFORE_START_PREFIX = "before the start year"
+_YEAR_IN_PATH = re.compile(r"(?<!\d)(20[0-9]{2})(?!\d)")
+
+
+def file_year(folder: str | None, modified_at: str | None) -> int | None:
+    """The year a file belongs to: the last year written in its folder path ("Invoices/2023/Invoice Jan-Feb 2023",
+    "Invoice Jan - Feb 2026"), else the year of its last change. None when neither says."""
+    years = _YEAR_IN_PATH.findall(folder or "")
+    if years:
+        return int(years[-1])
+    if modified_at and len(modified_at) >= 4 and modified_at[:4].isdigit():
+        return int(modified_at[:4])
+    return None
+
+
 def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[str, ...] | None = None, retry_errors: tuple[str, ...] | None = None) -> str:
     """Read one file if needed. Returns the resulting status."""
     if _state["stop_requested"]:
@@ -451,6 +475,12 @@ def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[
     try:
         if meta.mime not in SUPPORTED_MIMES:
             db.mark_skipped(doc_id, f"unsupported file type ({meta.mime})")
+            _bump("skipped")
+            return (result := "skipped")
+        floor = settings.get_int("read_from_year", 0)
+        year = file_year(meta.folder, meta.modified_at) if floor else None
+        if floor and year and year < floor:  # Admin → Settings → "Read documents from": older years are left unread, no download
+            db.mark_skipped(doc_id, f"{BEFORE_START_PREFIX} {floor} (the file is from {year}; Admin → Settings)")
             _bump("skipped")
             return (result := "skipped")
         max_mb = settings.get_float("max_file_mb", 25)

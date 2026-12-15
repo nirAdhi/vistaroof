@@ -70,6 +70,9 @@ def test_the_invoice_total_line_corrects_the_reader_and_two_sites_split_it(fresh
     fixed = extract.apply_text_total(read, text)
     assert (fixed["total"], fixed["subtotal"], fixed["vat_amount"], fixed["net_amount"]) == (4300, 4300, 0.0, 4300) and "total_from_text" in fixed["flags"]
     assert extract.apply_text_total({**read, "total": 4300.5}, text) == {**read, "total": 4300.5}  # within a euro: the reader's figure stands
+    cat = extract.category_from_text({"treatment": "expense", "category": "roof_installation", "counterparty": "J Roofer", "summary": "Invoice", "flags": []}, text)
+    assert cat["category"] == "subcontractor" and cat["flags"] == ["category_from_text"]  # "Day work", "Skilled felters": labour, whatever income category the reader gave
+    assert extract.category_from_text({"treatment": "expense", "category": "tools", "flags": []}, text)["category"] == "tools"  # a usable category stands
     with_vat = extract.apply_text_total({"treatment": "expense", "total": 100.0, "subtotal": 81.3, "vat_amount": 18.7, "flags": []}, "Goods 1000.00\nSubtotal 1,000.00\nVAT 23% 230.00\nInvoice total 1,230.00")
     assert (with_vat["subtotal"], with_vat["vat_amount"], with_vat["total"]) == (1000, 230, 1230)
     with db.connect() as conn:
