@@ -94,6 +94,23 @@ EXPENSE_CATEGORIES = {
 }  # app/extract.py's list; an income category ("roof_installation") on a cost is the reader's mistake, not a type
 
 
+_COMPANY_WORDS = re.compile(r"\b(ltd|limited|plc|llc|inc|co|company|group|supplies|supply|merchants?|hire|services?|roofing|contractors?|construction|"
+                            r"builders?|building|systems?|solutions|trading|industries|international|ireland|uk|europe|direct|centre|center|store|"
+                            r"shop|motors?|garage|fuels?|oil|gas|energy|insurance|bank|council|revenue|scaffold\w*|skips?|waste|tools?|"
+                            r"electric\w*|plumbing|steel|timber|glass|paint\w*|cement|concrete|products?|equipment|rentals?|leasing|logistics|"
+                            r"transport|couriers?|express|telecom\w*|mobile|broadband|media|design|print\w*|clean\w*|security|safety)\b", re.I)
+
+
+def looks_like_person(name: str | None) -> bool:
+    """A supplier that is a person, not a company: two or three capitalised words, no company word, no digits, no
+    "&" ("Tomas Reed", "P. Bloggs"; not "IKO Limited", "Reed Bros Roofing", "J & B Supplies")."""
+    n = (name or "").strip()
+    if not n or _COMPANY_WORDS.search(n) or re.search(r"[\d&@/]", n):
+        return False
+    words = [w for w in re.split(r"\s+", n) if w]
+    return 2 <= len(words) <= 3 and all(re.fullmatch(r"[A-Z][A-Za-z'\-]*\.?", w) or re.fullmatch(r"[A-Z]\.", w) for w in words)
+
+
 def valid_cost_category(cat: str | None) -> bool:
     return bool(cat) and cat in EXPENSE_CATEGORIES and cat != "other"
 
@@ -102,6 +119,7 @@ def fill(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The documents with every uncategorised cost given a category where one can be told: ``category_from``
     says how ("supplier" = the supplier's other invoices, "words" = words in the invoice); the rest keep None."""
     known = by_supplier(docs)
+    known_hand = by_supplier([x for x in docs if x.get("overridden")])  # the categories set by hand, per supplier
     out = []
     for d in docs:
         guessed = "category_from_text" in (d.get("flags") or [])
@@ -114,5 +132,10 @@ def fill(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 how = "words" if cat else None
             if cat:
                 d = {**d, "category": cat, "category_from": how}
+        elif (d.get("treatment") == "expense" and not d.get("overridden") and str(d.get("category") or "").startswith("materials_")
+              and looks_like_person(d.get("counterparty")) and known_hand.get((d.get("counterparty") or "").strip().lower()) is None):
+            # A person, not a company, billing for "materials": a subcontractor describing roof work in roofing words.
+            # Labour, starred as a guess; a hand-set category for the supplier (known_hand) overrides it.
+            d = {**d, "category": "subcontractor", "category_from": "person"}
         out.append(d)
     return out

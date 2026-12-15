@@ -303,6 +303,10 @@ and an address, so those never make a phone bill — and "VAT to be applied by t
 "reverse charge" or RCT in the text makes it a subcontractor's invoice (labour) whatever roof words
 describe the work, and makes its net the total (no VAT on it). A category guessed from the text does not
 vote for the supplier and yields to the supplier's history once the reader or a hand edit has given one.
+A supplier that is a person, not a company (two or three capitalised words, no company word:
+``categorise.looks_like_person``), billing for "materials" is a subcontractor describing roof work in
+roofing words: labour, starred as a guess; a category set by hand on any invoice of that supplier
+overrides it.
 A project's "Spend by month" opens with what was paid out before the period, so its running total and
 "left of budget" agree with the figures at the top of the page. A row's cost type is shown under the supplier,
 with a star when it was filled in this way; what nothing settles is shown as "not categorised" with the
