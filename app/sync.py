@@ -233,7 +233,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 3  # bump when the text scan learns something new, so files scanned before get the new pass (3: the reverse charge says labour and net = total)
+SCAN_VERSION = 4  # bump when the text scan learns something new, so files scanned before get the new pass (4: a total not written in the document is replaced or marked)
 
 
 def _scan_refs(src: dict[str, Any]) -> int:
@@ -273,7 +273,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
                     flags = []
                 stored = {"treatment": row["treatment"], "total": row.get("total"), "subtotal": row.get("subtotal"), "vat_amount": row.get("vat_amount"), "net_amount": row.get("net_amount"), "flags": flags}
                 fixed = extract.apply_text_total(stored, text)
-                if fixed is not stored and (fixed.get("total") != stored.get("total") or fixed.get("subtotal") != stored.get("subtotal")):
+                if fixed is not stored and (fixed.get("total") != stored.get("total") or fixed.get("subtotal") != stored.get("subtotal") or fixed.get("flags") != stored.get("flags")):
                     db.apply_text_total(row["id"], fixed)  # the invoice's own total line over the reader's misread figure
                     row = {**row, "total": fixed["total"]}
             split = textract.site_sections(text, row.get("total")) if row.get("treatment") in ("revenue", "expense") else None

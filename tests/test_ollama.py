@@ -71,6 +71,14 @@ def test_the_invoice_total_line_corrects_the_reader_and_two_sites_split_it(fresh
     assert (fixed["total"], fixed["subtotal"], fixed["vat_amount"], fixed["net_amount"]) == (4300, 4300, 0.0, 4300) and "total_from_text" in fixed["flags"]
     rc = extract.apply_text_total({**read, "total": 4300.5, "subtotal": 3900.0}, text)  # within a euro: the reader's total stands, but the reverse charge makes the net the total
     assert (rc["total"], rc["subtotal"], rc["vat_amount"], rc["net_amount"]) == (4300.5, 4300.5, 0.0, 4300.5) and "reverse_charge" in rc["flags"]
+    assert textract.amount_in_text("Ex VAT 1,675.20 VAT 385.30 Total 2,060.50 EUR", 2060.5) and textract.amount_in_text("Total 2060.50", 2060.5) and textract.amount_in_text("Total 2 060,50", 2060.5)
+    assert not textract.amount_in_text("Ex VAT 1,675.20 VAT 385.30 Total 2,060.50 EUR", 261278.0) and textract.amount_in_text("Due 500", 500.0) and not textract.amount_in_text("", 5.0)
+    assert textract.vat_triple("S1675.2020.9480.00\nEx VAT 1,675.20\nVAT 23.00% 385.30\nTotal 2,060.50 EUR") == (1675.2, 385.3, 2060.5) and textract.vat_triple("nothing here 12") is None
+    made_up = {"treatment": "expense", "total": 261278.0, "subtotal": 261278.0, "vat_amount": 0.0, "net_amount": 261278.0, "flags": ["text_only_model"]}
+    box = extract.apply_text_total(made_up, "SALES INVOICE S1675.2020.9480.00\nEx VAT 1,675.20\nVAT 23.00% 385.30\nTotal 2,060.50 EUR")
+    assert (box["total"], box["subtotal"], box["vat_amount"], box["net_amount"]) == (2060.5, 1675.2, 385.3, 1675.2) and "total_from_text" in box["flags"]  # the document's own VAT box over a figure written nowhere in it
+    doubt = extract.apply_text_total(made_up, "Goods delivered\nThanks for your order")
+    assert doubt["total"] == 261278.0 and "total_not_in_text" in doubt["flags"]  # nothing to take it from: marked
     plain = {"treatment": "expense", "total": 123.0, "subtotal": 100.0, "vat_amount": 23.0, "flags": []}
     assert extract.apply_text_total(plain, "Goods 100.00\nVAT 23.00\nInvoice Total 123.00") is plain  # no reverse charge, within a euro: untouched
     cat = extract.category_from_text({"treatment": "expense", "category": "roof_installation", "counterparty": "J Roofer", "summary": "Invoice", "flags": []}, text)

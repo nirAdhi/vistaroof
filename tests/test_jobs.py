@@ -285,10 +285,14 @@ def test_vat_is_taken_from_the_text_when_the_reader_gives_only_a_gross_total(mon
     fake.answers.append(_answer(total=800.0))
     f, _ = extract.extract(_meta("till.txt"), FileContent(mime="text/plain", text="CHADWICKS\nSlates 800.00\nThank you"))
     assert f["net_amount"] == 800 and f["subtotal"] == 800 and f["vat_amount"] is None and "vat_unknown" in f["flags"]
-    # a reader that gave the breakdown is left alone
+    # a reader that gave a breakdown written nowhere in the document: the document's own box wins
     fake.answers.append(_answer(subtotal=900.0, vat_amount=207.0, total=1107.0))
     f, _ = extract.extract(_meta("ok.txt"), FileContent(mime="text/plain", text="Subtotal 1,000.00\nVAT 230.00\nTotal 1,230.00"))
-    assert (f["subtotal"], f["vat_amount"]) == (900, 207) and not [x for x in f["flags"] if x.startswith("vat_")]
+    assert (f["subtotal"], f["vat_amount"], f["total"]) == (1000, 230, 1230) and "total_from_text" in f["flags"] and not [x for x in f["flags"] if x.startswith("vat_")]
+    # a reader whose total is in the document is left alone
+    fake.answers.append(_answer(subtotal=1000.0, vat_amount=230.0, total=1230.0))
+    f, _ = extract.extract(_meta("ok2.txt"), FileContent(mime="text/plain", text="Subtotal 1,000.00\nVAT 230.00\nTotal 1,230.00"))
+    assert (f["subtotal"], f["vat_amount"], f["total"]) == (1000, 230, 1230) and "total_from_text" not in f["flags"]
     # the text says it is a statement of account
     fake.answers.append(_answer(total=11070.0))
     f, _ = extract.extract(_meta("chadwicks march.txt"), FileContent(mime="text/plain", text="CHADWICKS\nStatement of Account\nAccount 44512 Period March 2026\nInvoice 100 1,230.00\nInvoice 101 9,840.00\nBalance 11,070.00"))

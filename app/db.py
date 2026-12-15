@@ -322,7 +322,7 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='error') AS error_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='skipped') AS skipped_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status IN ('pending', 'processing')) AS waiting_count,
-                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 3) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
+                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 4) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
                FROM sources s ORDER BY s.position IS NULL, s.position, s.id"""  # the card order is the sync order (sync.start)
         ).fetchall()
         # the last run of each source, for the card's "100% complete · N read · finished at" line
@@ -632,7 +632,8 @@ def apply_text_total(doc_id: int, fields: dict[str, Any]) -> bool:
         if row is None or row["overridden"]:
             return False
         conn.execute("UPDATE documents SET subtotal=?, vat_amount=?, total=?, net_amount=?, flags=? WHERE id=?",
-                     (fields.get("subtotal"), fields.get("vat_amount"), fields.get("total"), fields.get("net_amount"), json.dumps(fields.get("flags") or []), doc_id))
+                     (fields.get("subtotal"), fields.get("vat_amount"), fields.get("total"), fields.get("net_amount") if fields.get("net_amount") is not None else fields.get("subtotal"),
+                      json.dumps(fields.get("flags") or []), doc_id))
     _touch()
     return True
 

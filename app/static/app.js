@@ -423,7 +423,7 @@
   const previewBtn = (d) => `<button class="eye" data-preview="${d.id}" title="See the actual document">👁 Preview</button>`;
   const companyLink = (name) => name ? `<button class="link-btn" data-company="${esc(name)}">${esc(name)}</button>` : "—";
   function bindPreviews(root, list) { $$("[data-preview]", root).forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); openPreview(+b.dataset.preview, list); })); }
-  function bindCompanies(root) { $$("[data-company]", root).forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); openCompany(b.dataset.company); })); }
+  function bindCompanies(root) { $$("[data-company]", root).forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); openCompany(b.dataset.company, $("#view-job").classList.contains("active") ? state.job : null); })); }
 
   // ------------------------------------------------------------ preview viewer (the actual file)
   const viewer = $("#viewerModal"), viewerBackdrop = $("#viewerBackdrop");
@@ -512,8 +512,10 @@
   companyBackdrop.addEventListener("click", closeCompany);
   /** Company window: all-time totals computed client-side from that counterparty's documents, a document
    *  list on the left and the selected document's file + facts on the right. */
-  async function openCompany(name) {
-    const docs = await api(`/api/documents?counterparty=${encodeURIComponent(name)}&limit=5000`);
+  async function openCompany(name, job = null, all = false) {
+    const everything = await api(`/api/documents?counterparty=${encodeURIComponent(name)}&limit=5000`);
+    const onJob = job ? everything.filter((d) => d.project === job) : everything;
+    const docs = all || !job ? everything : onJob;  // from a project's page: that project's documents, the rest a click away
     const done = docs.filter((d) => d.status === "done");
     const open = new Set(["unpaid", "partial", "overdue", "unknown"]);
     const sum = (f) => done.reduce((a, d) => a + (f(d) || 0), 0);
@@ -531,7 +533,7 @@
     const mix = Object.entries(typeCounts).sort((a, b) => b[1] - a[1]).map(([t, c]) => `${c} ${label(t).toLowerCase()}${c > 1 ? "s" : ""}`).join(", ");
     companyModal.innerHTML = `
       <div class="modal-head">
-        <div><h2>${esc(name)}</h2><div class="muted small">${esc(label(role))} · ${docs.length} document${docs.length === 1 ? "" : "s"}${mix ? ` (${esc(mix)})` : ""}${dates.length ? ` · ${fmtDate(dates[0])} to ${fmtDate(dates[dates.length - 1])}` : ""} · all time</div></div>
+        <div><h2>${esc(name)}${job && !all ? ` <span class="muted" style="font-weight:normal">on ${esc(jobLabel(job))}</span>` : ""}</h2><div class="muted small">${job && !all ? `${onJob.length} document${onJob.length === 1 ? "" : "s"} on this project · <button class="link-btn" id="companyAll">show all ${everything.length} with this supplier, every job</button>` : `${esc(label(role))} · ${docs.length} document${docs.length === 1 ? "" : "s"}${mix ? ` (${esc(mix)})` : ""}`}${dates.length ? ` · ${fmtDate(dates[0])} to ${fmtDate(dates[dates.length - 1])}` : ""} · all time</div></div>
         <button class="icon-btn" id="companyClose" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
@@ -555,6 +557,8 @@
         </div>
       </div>`;
     $("#companyClose").addEventListener("click", closeCompany);
+    const allBtn = $("#companyAll");
+    if (allBtn) allBtn.addEventListener("click", () => openCompany(name, job, true));
     const select = async (id) => {
       $$("#companyModal tr[data-sel]").forEach((tr) => tr.classList.toggle("selected", +tr.dataset.sel === id));
       const d = await fullDoc(id);
@@ -923,7 +927,7 @@
     { key: "web_link", label: "Link", render: (d) => d.web_link ? `<a href="${esc(d.web_link)}" target="_blank" rel="noopener" title="Open the file where it lives (SharePoint / Drive)">Open ↗</a>` : "" },
     { key: "net_amount", label: "Net", num: true, render: (d) => d.net_amount != null ? money(d.net_amount) : "" },
     { key: "total", label: "Total", num: true, render: (d) => d.total != null ? money(d.total) : "" },
-    { key: "id", label: "", render: (d) => ((d.flags || []).includes("vat_unknown") ? `<span class="flag" title="The reader found no VAT breakdown; this figure may include VAT">VAT?</span> ` : (d.flags || []).includes("vat_odd") ? `<span class="flag" title="Net and total imply a VAT rate that is not an Irish one: the reader misread one of the two. Open the preview and correct the figure.">VAT?</span> ` : "") + previewBtn(d) },
+    { key: "id", label: "", render: (d) => ((d.flags || []).includes("vat_unknown") ? `<span class="flag" title="The reader found no VAT breakdown; this figure may include VAT">VAT?</span> ` : (d.flags || []).includes("vat_odd") ? `<span class="flag" title="Net and total imply a VAT rate that is not an Irish one: the reader misread one of the two. Open the preview and correct the figure.">VAT?</span> ` : (d.flags || []).includes("total_not_in_text") ? `<span class="flag" title="The total the reader gave is written nowhere in the document and the document has no VAT box to take it from: the figure is doubtful. Open the preview and correct it.">Figure?</span> ` : "") + previewBtn(d) },
   ];
   async function openClient(name) {
     state.client = name;

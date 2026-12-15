@@ -216,8 +216,8 @@ def _cell_text(v) -> str:
 
 _AMT = r"(\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+\.\d{2}|\d+)(?!\d|[.,]\d|\s*%)"  # a whole amount, never a rate or part of one
 _NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|net\s*(?:total|amount|value)?|total\s*(?:excl|exc|ex|before|net\s+of)\.?\w*\s*vat|goods(?:\s*(?:total|value))?"
-                       r"|amount\s*(?:excl|exc|ex)\.?\w*\s*vat)\b[^\d\n]{0,40}?" + _AMT, re.I)
-_VAT_LINE = re.compile(r"\bvat\b(?!\s*(?:no|reg|number|registration|id))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d)?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)
+                       r"|amount\s*(?:excl|exc|ex)\.?\w*\s*vat|(?:excl|exc|ex)\.?\s*vat)\b[^\d\n]{0,40}?" + _AMT, re.I)  # "Ex VAT 1,675.20" on its own is a net line too
+_VAT_LINE = re.compile(r"\bvat\b(?!\s*(?:no|reg|number|registration|id))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d{1,2})?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)  # a rate may read "23.00%"
 
 
 _TOTAL_LABEL = re.compile(r"(?:invoice\s+total|grand\s+total|total\s+(?:amount\s+)?(?:due|payable)|amount\s+due|balance\s+due|total\s+(?:incl?|including|inc)\.?\s*vat|total\s+to\s+pay)\b[^0-9\-\n]*(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
@@ -274,6 +274,36 @@ def site_sections(text: str, total: float | None) -> list[dict[str, Any]] | None
     if abs(sum(s["amount"] for s in out) - total) > 1 or any(s["amount"] <= 0 for s in out):
         return None
     return out
+
+
+def amount_in_text(text: str, amount: float | None) -> bool:
+    """Whether the amount is written somewhere in the text, as "2,060.50", "2060.50", "2 060,50" or "2060" (whole
+    euros when it has no cents). A figure the reader gives that is nowhere in the document is the reader's own."""
+    if not text or amount is None:
+        return False
+    a = abs(float(amount))
+    plain = re.sub(r"[\s\u00a0]", "", text)
+    forms = {f"{a:.2f}", f"{a:,.2f}", f"{a:.2f}".replace(".", ","), f"{a:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")}  # 2060.50 / 2,060.50 / 2060,50 / 2.060,50 (spaces squeezed out above)
+    if a == int(a):
+        forms |= {str(int(a)), f"{int(a):,}"}
+    return any(f.replace(" ", "") in plain for f in forms)
+
+
+def vat_triple(text: str) -> tuple[float, float, float] | None:
+    """The document's own VAT box: a net line, a VAT line and a total that add up ("Ex VAT 1,675.20 / VAT 385.30 /
+    Total 2,060.50"), the last consistent triple in the text. None when there is none."""
+    if not text:
+        return None
+    nets = [v for v in (_amount(m.group(1)) for m in _NET_LINE.finditer(text)) if v is not None]
+    vats = [v for v in (_amount(m.group(2)) for m in _VAT_LINE.finditer(text)) if v is not None]
+    totals = [v for v in (_amount(m.group(1)) for m in re.finditer(r"\btotal\b[^0-9\-\n]{0,40}(" + _AMT + r")", text, re.I)) if v is not None]
+    best = None
+    for n in nets:
+        for v in vats:
+            for t in totals:
+                if abs(n + v - t) <= 0.05 and t > 0:
+                    best = (round(n, 2), round(v, 2), round(t, 2))
+    return best
 
 
 def vat_breakdown(text: str, total: float) -> tuple[float, float, str] | None:

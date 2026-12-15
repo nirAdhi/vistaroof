@@ -854,6 +854,18 @@ def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
     if fields.get("treatment") not in ("revenue", "expense") or not text:
         return fields
     stated = textract.invoice_total(text)
+    reader_total = fields.get("total")
+    if stated is None and reader_total is not None and not textract.amount_in_text(text, reader_total):
+        # The reader's total is written nowhere in the document: the small model made it up (261,278 on an invoice
+        # whose VAT box reads 2,060.50). The document's own VAT box replaces it; failing that the figure is marked.
+        triple = textract.vat_triple(text)
+        flags = [f for f in (fields.get("flags") or []) if f not in ("total_not_in_text", "vat_unknown")]
+        if triple:
+            net, vat, tot = triple
+            return {**fields, "subtotal": net, "vat_amount": vat, "total": tot, "net_amount": net, "flags": flags + ["total_from_text"]}
+        if fields.get("subtotal") is not None and textract.amount_in_text(text, fields["subtotal"]):
+            return fields  # the net is in the document: the total is the odd one, the figures count by the net
+        return {**fields, "flags": flags + ["total_not_in_text"]}
     if stated is None or (fields.get("total") is not None and abs(stated - float(fields["total"])) <= 1):
         # the reader's total stands; under the reverse charge the net is the total too (no VAT on the invoice)
         if _REVERSE_CHARGE.search(text) and fields.get("total") is not None and (fields.get("subtotal") is None or abs(float(fields["subtotal"]) - float(fields["total"])) > 0.01):

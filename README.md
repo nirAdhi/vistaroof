@@ -232,6 +232,17 @@ its share ("Invoice 19.11.2026.xlsx › Alpha Barracks Town"); a part naming no 
 own job. In the cost tree a supplier's window shows what was spent with them net, nothing of VAT or
 paid / unpaid.
 
+**A total the reader gives must be written in the document.** The small reader invents figures on
+some invoices (261,278 on an invoice whose VAT box reads 2,060.50). When the reader's total appears
+nowhere in the document's text (``textract.amount_in_text``, any of the usual spellings) and the
+document has no labelled total line, the document's own VAT box — a net line, a VAT line and a total
+that add up (``textract.vat_triple``) — replaces the reader's figures (``total_from_text``); when the net
+alone is written in the document the figures count by the net; when nothing can be taken from the
+document the row is marked "Figure?" (``total_not_in_text``) so it is looked at. The same rule runs over
+every invoice already read in the sync's text pass. **A supplier's window opened from a project** shows
+that project's documents first ("on <job>"), with every document of that supplier, every job, a click
+away.
+
 **An invoice's type follows the money.** The small reader calls a subcontractor's invoice to the company
 a "sales invoice" while saying the money goes out, and echoes "issued by the company to a customer" in
 its summary — wrong on the page even though the figure was counted as a cost. ``extract.reconcile_type``
