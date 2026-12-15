@@ -154,7 +154,9 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     jp = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31"}).json()
     assert jp["client"] == "Glenveagh" and jp["contract"] == 184000 and jp["quoted_margin"] == 28 and jp["vat"] == "excl" and jp["wih"] == 104000
     assert (jp["revenue"], jp["materials"], jp["labour"], jp["profit"], jp["margin"]) == (80000, 1300, 20600, 58100, 72.62)
-    assert jp["categories"] == {"subcontractor": 20600, "materials_roofing": 1300}  # the project page's "by category" line; 600 = this job's part of the two-site invoice
+    assert jp["categories"] == {"subcontractor": 20600, "materials_roofing": 1300}  # the project page's "by category" line
+    assert (jp["budget_cost"], jp["budget_left"], jp["budget_used_pct"]) == (132480, 132480 - 22400, 16.91)  # 184,000 × (1 − 28%), less everything paid out so far (all time: 21,900 + 500 of 2025)
+    assert (jp["margin_so_far"], jp["margin_so_far_pct"]) == (184000 - 22400, 87.83)  # contract less everything paid out so far, against the 28% budgeted; 600 = this job's part of the two-site invoice
     two = next(d for d in jp["documents"] if d["name"].startswith("two sites.txt"))
     assert (two["name"], two["net_amount"], two["group"]) == ("two sites.txt › Cherrywood T3 Dublin", 600, "labour") and "2 sites" in two["summary"]
     de_page = admin.get("/api/jobs", params={"name": "Dutch Embassy (job 266)"}).json()

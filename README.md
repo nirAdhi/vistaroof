@@ -248,12 +248,17 @@ sent — is shown nowhere in it, not in the document window nor in the edit form
 it means the reader found only a gross total on that invoice and no net line, so the figure may include
 VAT (subcontractor invoices under the reverse charge carry none; merchants' invoices do).
 
-**Month by month: the sheet against the invoices.** A project's page in the cost tree carries a table
-with one row per month: the figure the "Turnover and WIH" sheet holds for the job in that month's column,
-the supplier invoices dated that month (their sum, before VAT) and the difference, with every invoice of
-the month named beside it (open it, preview it). The sheet's own contract figures head the page
-("Contract on the sheet (Total Contract / Carry Over)", "Total on the sheet"). This is the proof Cormac
-asked for: every figure next to the documents behind it.
+**Budgeted cost against the invoices: over or under, profitable or not.** The turnover sheet holds no
+actual cost; its only cost figure is planned: Total × (1 − Budget Margin) for the whole contract
+(``analytics._budget_cost`` → ``budget_cost``). Every project in the cost tree shows that budgeted cost
+beside what the supplier invoices on it add up to so far (all time), what is left of the budget (negative
+= over, with a bar), and the margin so far (contract less what suppliers billed) against the sheet's
+budget margin ("at or above" / "below"). A project's page has "Spend by month": what suppliers billed each
+month, the running total, what is left of the budget after it, and every invoice of the month named with
+its preview. A client's page and the Clients table carry the client's track record from its projects'
+own figures, nothing pooled: how many projects are within or over the budgeted cost and the plain average
+of their margins so far against the budgeted ones — the basis for deciding whether to take the next job
+from that client.
 
 **The fallback reader takes what the small model cannot.** With a second reader chosen in Admin →
 Document reader (Gemini or Claude, its key saved), a file Ollama answers unusably (no JSON after its
