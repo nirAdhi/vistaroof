@@ -776,10 +776,33 @@
     { key: "other_costs", label: "Other", num: true, render: (pj) => pj.other_costs ? money(pj.other_costs) : "" },
     { key: "expenses", label: "Paid out", num: true, render: (pj) => `<b>${money(pj.expenses)}</b>` },
   ];
+  /** The proof Cormac asked for: month by month, the figure the turnover sheet carries for the job next to the
+   *  supplier invoices dated that month, with those invoices listed, so every figure can be checked against the
+   *  documents behind it. */
+  const monthProof = (j, docs) => {
+    const byMonth = {};
+    (j.months || []).forEach((m) => { byMonth[m.month] = { month: m.month, sheet: m.revenue || 0, invoices: [] }; });
+    docs.filter((d) => COST_GROUPS.includes(d.group) && d.date).forEach((d) => {
+      const k = d.date.slice(0, 7);
+      (byMonth[k] = byMonth[k] || { month: k, sheet: 0, invoices: [] }).invoices.push(d);
+    });
+    const rows = Object.values(byMonth).sort((a, b) => a.month.localeCompare(b.month));
+    if (!rows.length) return "";
+    const sumInv = (r) => r.invoices.reduce((a, d) => a + (d.net_amount || 0), 0);
+    const totSheet = rows.reduce((a, r) => a + r.sheet, 0), totInv = rows.reduce((a, r) => a + sumInv(r), 0);
+    return `<div class="card" style="margin-bottom:14px"><div class="card-head"><div><h2>Month by month: the sheet against the invoices</h2>
+      <div class="sub">Per month, the figure the "Turnover and WIH" sheet carries for this job in its month column, next to the supplier invoices dated that month, each one named so it can be opened and checked. The sheet's column is the sheet's own figure for the month; the invoices are what suppliers billed, before VAT.</div></div></div>
+      <div class="table-scroll"><table><thead><tr><th>Month</th><th class="num">On the sheet</th><th class="num">Supplier invoices</th><th class="num">Difference</th><th>The invoices</th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${esc(monthLabel(r.month))}</td><td class="num">${r.sheet ? money(r.sheet) : ""}</td><td class="num">${r.invoices.length ? money(sumInv(r)) : ""}</td><td class="num ${r.sheet && r.invoices.length ? (r.sheet - sumInv(r) < 0 ? "neg" : "") : "muted"}">${r.sheet || r.invoices.length ? money(r.sheet - sumInv(r)) : ""}</td>
+        <td class="small">${r.invoices.map((d) => `${docLink(d)} <span class="muted">${d.counterparty ? esc(d.counterparty) + " · " : ""}${money(d.net_amount)}</span> ${previewBtn(d)}`).join("<br>") || "<span class=\"muted\">no supplier invoice dated this month</span>"}</td></tr>`).join("")}
+      <tr class="total-row"><td><b>Total</b></td><td class="num"><b>${money(totSheet)}</b></td><td class="num"><b>${money(totInv)}</b></td><td class="num"><b>${money(totSheet - totInv)}</b></td><td class="small muted">${rows.reduce((a, r) => a + r.invoices.length, 0)} supplier invoices in the period</td></tr>
+      </tbody></table></div></div>`;
+  };
   const costKvs = (j, kv) => {
     const cats = Object.entries(j.categories || {});
     const sup = j.by_supplier || [];
-    return `<div class="kvs">${kv("Paid out on this job", j.expenses)}${kv("Materials", j.materials)}${kv("Labour", j.labour)}${kv("Other", j.other_costs)}${kv("Supplier invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}`)}</div>
+    const sh = j.sheet || {};
+    return `<div class="kvs">${kv("Contract on the sheet (Total Contract / Carry Over)", sh.contract_value)}${kv("Total on the sheet (contract + variations)", j.contract)}${kv("Paid out on this job", j.expenses)}${kv("Materials", j.materials)}${kv("Labour", j.labour)}${kv("Other", j.other_costs)}${kv("Supplier invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}`)}</div>
       ${cats.length ? `<div class="muted small" style="margin-top:12px">By category: ${cats.map(([k, v]) => `${esc(label(k))} ${money(v, false)}`).join(" · ")}${j.categories && j.categories["not categorised"] ? ` — <span title="The reader gave these invoices no cost type and nothing in them tells it. Open one, set its category, and every invoice of that supplier follows.">not categorised: open one such invoice, set its category, and the supplier's other invoices follow</span>` : ""}</div>` : ""}
       ${sup.length ? `<h3 style="margin:16px 0 6px">Spend by supplier</h3><div class="table-scroll">${tableHtml([
         { key: "supplier", label: "Supplier", render: (s) => companyLink(s.supplier) },
@@ -938,6 +961,7 @@
         ${full() ? `<div class="kvs">${kv("Budget (total contract)", j.contract)}${kv("of which variations", sh.variations)}${kv("Budget margin", j.quoted_margin == null ? null : `${j.quoted_margin}%`)}${kv("Turned over in the period", j.revenue)}${(j.revenue_by_file || []).length > 1 || j.sheet_mismatch ? kv("Made up of", (j.revenue_by_file || []).map((f) => `${money(f.revenue)} <span class="muted small" style="font-weight:normal">from ${esc(f.file)} (${f.rows} month figure${f.rows === 1 ? "" : "s"})</span>`).join("<br>") || "no turnover figure from the workbook in this period") : ""}${j.sheet_value != null ? kv("Value on the sheet", `${money(j.sheet_value)}${j.sheet_mismatch ? ` <span class="neg small">differs from the month figures below — compare the documents with the sheet, then Sync now (Full re-read)</span>` : ""}`) : ""}${kv("Turned over to date", j.all_time.revenue)}${kv("Progress", progressCell(j.all_time.revenue, j.contract))}${kv("Remaining", j.wih)}${kv("Invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}${j.suppliers && j.suppliers.length ? `<div class="muted small" style="font-weight:normal">${esc(j.suppliers.join(", "))}</div>` : ""}`)}${j.expenses ? kv("Costs on this job", `${money(j.expenses)}<div class="muted small" style="font-weight:normal">materials ${money(j.materials, false)} · labour ${money(j.labour, false)} · other ${money(j.other_costs, false)}</div>`) : ""}${kv("GP (sheet)", sh.gross_profit)}${kv("Carry over (sheet)", sh.carry_over)}${r ? kv("Valued to date", r.valuations_to_date) + kv("Paid to date", r.paid_to_date) + kv("Retention due", r.retention_due) : ""}</div>` : costKvs(j, kv)}
         ${full() && months.length ? `<div class="muted small" style="margin-top:12px">Turnover by month: ${months.map((m) => `${esc(monthLabel(m.month))} ${money(m.revenue, false)}${m.month > thisMonth() ? " (projected)" : ""}`).join(" · ")}</div>` : ""}
         ${full() && j.sheet_mismatch && sh.cells ? `<div class="small" style="margin-top:8px">Month cells as read from the sheet: ${Object.entries(sh.cells).map(([k, v]) => `${esc(k.length === 7 ? monthLabel(k) : k)} “${esc(v)}”`).join(" · ")}</div>` : ""}</div>
+      ${full() ? "" : monthProof(j, j.documents)}
       <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">${full() ? "Everything on this project in the period: the turnover figures from the workbook and the invoices behind the costs." : "The invoices behind this project's costs in the period, newest first, with its documents that carry no figures and its files not read yet."} Click one for its figures, or the eye for the file.</div></div></div>
         <div class="table-scroll">${tableHtml(docCols(false), shownJ, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing on this project in the period" })}</div></div>`;
     $("#jobBack").addEventListener("click", () => (state.client && j.client === state.client ? showView("client") : showView("clients")));

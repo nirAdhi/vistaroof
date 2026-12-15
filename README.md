@@ -248,6 +248,13 @@ sent — is shown nowhere in it, not in the document window nor in the edit form
 it means the reader found only a gross total on that invoice and no net line, so the figure may include
 VAT (subcontractor invoices under the reverse charge carry none; merchants' invoices do).
 
+**Month by month: the sheet against the invoices.** A project's page in the cost tree carries a table
+with one row per month: the figure the "Turnover and WIH" sheet holds for the job in that month's column,
+the supplier invoices dated that month (their sum, before VAT) and the difference, with every invoice of
+the month named beside it (open it, preview it). The sheet's own contract figures head the page
+("Contract on the sheet (Total Contract / Carry Over)", "Total on the sheet"). This is the proof Cormac
+asked for: every figure next to the documents behind it.
+
 **A cost type for every supplier invoice.** The small local reader often returns no cost category, which
 put a job's whole spend under "Other". ``app/categorise.py`` fills the gap in two steps: the supplier's
 own history (the category the same supplier's other invoices carry — a hand-corrected one first, then
