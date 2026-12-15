@@ -37,14 +37,26 @@ _RULES: list[tuple[str, str]] = [
 _COMPILED = [(re.compile(p, re.I), c) for p, c in _RULES]
 
 
-def guess(*texts: str | None) -> str | None:
-    """The cost category the words of the texts point at (supplier name, file name, summary, line items), or None."""
-    blob = " ".join(t for t in texts if t)
-    if not blob.strip():
-        return None
+_HEADER_ONLY = {"software_phone", "professional_fees", "travel", "insurance"}  # told by who the supplier is, never by words inside an invoice: every invoice carries a phone number, an address, a payment term
+_REVERSE_CHARGE = re.compile(r"vat\s+(?:to\s+be\s+)?(?:applied|accounted\s+for|paid)\s+by\s+(?:the\s+)?princip(?:al|le)\s+contractor|reverse\s+charge|\brct\b", re.I)
+
+
+def guess(counterparty: str | None = None, name: str | None = None, summary: str | None = None, text: str | None = None) -> str | None:
+    """The cost category the words point at, or None. The supplier's name, the file name and the summary speak for
+    every category; the invoice's own text only for the kinds of work and goods (a subcontractor's invoice carries
+    a mobile number and describes roof work: that makes it neither a phone bill nor materials). "VAT to be applied
+    by the principal contractor", "reverse charge" or RCT in the text is a subcontractor billing the company: labour,
+    whatever the work is called."""
+    header = " ".join(t for t in (counterparty, name, summary) if t)
+    if text and _REVERSE_CHARGE.search(text):
+        return "subcontractor"
     for rx, cat in _COMPILED:
-        if rx.search(blob):
+        if rx.search(header):
             return cat
+    if text:
+        for rx, cat in _COMPILED:
+            if cat not in _HEADER_ONLY and rx.search(text):
+                return cat
     return None
 
 
@@ -55,8 +67,8 @@ def by_supplier(docs: list[dict[str, Any]]) -> dict[str, str]:
     read: dict[str, Counter] = defaultdict(Counter)
     for d in docs:
         cat, who = d.get("category"), (d.get("counterparty") or "").strip().lower()
-        if not who or not valid_cost_category(cat) or d.get("treatment") != "expense":
-            continue
+        if not who or not valid_cost_category(cat) or d.get("treatment") != "expense" or "category_from_text" in (d.get("flags") or []):
+            continue  # a category guessed from the text does not vote: the reader's and the hand-set ones speak for the supplier
         (corrected if d.get("overridden") else read)[who][cat] += 1
     out: dict[str, str] = {}
     for who in set(corrected) | set(read):
@@ -92,11 +104,12 @@ def fill(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     known = by_supplier(docs)
     out = []
     for d in docs:
-        if d.get("treatment") == "expense" and not valid_cost_category(d.get("category")) and not d.get("overridden"):
+        guessed = "category_from_text" in (d.get("flags") or [])
+        if d.get("treatment") == "expense" and (not valid_cost_category(d.get("category")) or guessed) and not d.get("overridden"):
             who = (d.get("counterparty") or "").strip().lower()
-            cat = known.get(who)
+            cat = known.get(who)  # the supplier's own history outranks a guess from the text
             how = "supplier" if cat else None
-            if not cat:
+            if not cat and not guessed:
                 cat = guess(d.get("counterparty"), d.get("name"), d.get("summary"), _line_text(d))
                 how = "words" if cat else None
             if cat:

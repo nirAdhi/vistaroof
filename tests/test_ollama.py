@@ -69,7 +69,10 @@ def test_the_invoice_total_line_corrects_the_reader_and_two_sites_split_it(fresh
     read = {"treatment": "expense", "total": 2600.0, "subtotal": 2200.0, "vat_amount": 400.0, "net_amount": 2200.0, "flags": ["reverse_charge"]}
     fixed = extract.apply_text_total(read, text)
     assert (fixed["total"], fixed["subtotal"], fixed["vat_amount"], fixed["net_amount"]) == (4300, 4300, 0.0, 4300) and "total_from_text" in fixed["flags"]
-    assert extract.apply_text_total({**read, "total": 4300.5}, text) == {**read, "total": 4300.5}  # within a euro: the reader's figure stands
+    rc = extract.apply_text_total({**read, "total": 4300.5, "subtotal": 3900.0}, text)  # within a euro: the reader's total stands, but the reverse charge makes the net the total
+    assert (rc["total"], rc["subtotal"], rc["vat_amount"], rc["net_amount"]) == (4300.5, 4300.5, 0.0, 4300.5) and "reverse_charge" in rc["flags"]
+    plain = {"treatment": "expense", "total": 123.0, "subtotal": 100.0, "vat_amount": 23.0, "flags": []}
+    assert extract.apply_text_total(plain, "Goods 100.00\nVAT 23.00\nInvoice Total 123.00") is plain  # no reverse charge, within a euro: untouched
     cat = extract.category_from_text({"treatment": "expense", "category": "roof_installation", "counterparty": "J Roofer", "summary": "Invoice", "flags": []}, text)
     assert cat["category"] == "subcontractor" and cat["flags"] == ["category_from_text"]  # "Day work", "Skilled felters": labour, whatever income category the reader gave
     assert extract.category_from_text({"treatment": "expense", "category": "tools", "flags": []}, text)["category"] == "tools"  # a usable category stands

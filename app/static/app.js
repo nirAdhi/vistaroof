@@ -811,14 +811,16 @@
     const rows = Object.values(byMonth).sort((a, b) => a.month.localeCompare(b.month));
     if (!rows.length) return "";
     const sumInv = (r) => r.invoices.reduce((a, d) => a + (d.net_amount || 0), 0);
-    let running = 0;
+    const before = j.all_time && j.all_time.expenses != null ? Math.max(j.all_time.expenses - (j.expenses || 0), 0) : 0;  // paid out before the period: the running total and the budget start from it
+    let running = before;
     const totInv = rows.reduce((a, r) => a + sumInv(r), 0);
     return `<div class="card" style="margin-bottom:14px"><div class="card-head"><div><h2>Spend by month</h2>
       <div class="sub">What suppliers billed on this job each month, before VAT, with every invoice of the month named so it can be opened and checked; the running total beside it${j.budget_cost != null ? ` against the budgeted cost of ${money(j.budget_cost, false)} (Total × (1 − Budget Margin) on the sheet)` : ""}.</div></div></div>
       <div class="table-scroll"><table><thead><tr><th>Month</th><th class="num">Supplier invoices</th><th class="num">Paid out to date</th>${j.budget_cost != null ? '<th class="num">Left of budget</th>' : ""}<th>The invoices</th></tr></thead><tbody>
+      ${before > 0.005 ? `<tr><td class="muted">Before ${esc(periodLabel())}</td><td class="num"></td><td class="num">${money(before)}</td>${j.budget_cost != null ? `<td class="num">${money(j.budget_cost - before)}</td>` : ""}<td class="small muted">paid out on this job before the period (all time less the period)</td></tr>` : ""}
       ${rows.map((r) => { const s = sumInv(r); running += s; return `<tr><td>${esc(monthLabel(r.month))}</td><td class="num">${money(s)}</td><td class="num">${money(running)}</td>${j.budget_cost != null ? `<td class="num ${j.budget_cost - running < 0 ? "neg" : ""}">${money(j.budget_cost - running)}</td>` : ""}
         <td class="small">${r.invoices.map((d) => `${docLink(d)} <span class="muted">${d.counterparty ? esc(d.counterparty) + " · " : ""}${money(d.net_amount)}</span> ${previewBtn(d)}`).join("<br>")}</td></tr>`; }).join("")}
-      <tr class="total-row"><td><b>Total</b></td><td class="num"><b>${money(totInv)}</b></td><td class="num"><b>${money(totInv)}</b></td>${j.budget_cost != null ? `<td class="num"><b class="${j.budget_cost - totInv < 0 ? "neg" : ""}">${money(j.budget_cost - totInv)}</b></td>` : ""}<td class="small muted">${rows.reduce((a, r) => a + r.invoices.length, 0)} supplier invoices in the period</td></tr>
+      <tr class="total-row"><td><b>Total</b></td><td class="num"><b>${money(totInv)}</b></td><td class="num"><b>${money(before + totInv)}</b></td>${j.budget_cost != null ? `<td class="num"><b class="${j.budget_cost - before - totInv < 0 ? "neg" : ""}">${money(j.budget_cost - before - totInv)}</b></td>` : ""}<td class="small muted">${rows.reduce((a, r) => a + r.invoices.length, 0)} supplier invoices in the period</td></tr>
       </tbody></table></div></div>`;
   };
   const costKvs = (j, kv) => {

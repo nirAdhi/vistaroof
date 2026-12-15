@@ -233,7 +233,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 2  # bump when the text scan learns something new, so files scanned before get the new pass (2: cost categories from the text)
+SCAN_VERSION = 3  # bump when the text scan learns something new, so files scanned before get the new pass (3: the reverse charge says labour and net = total)
 
 
 def _scan_refs(src: dict[str, Any]) -> int:
@@ -273,12 +273,12 @@ def _scan_refs(src: dict[str, Any]) -> int:
                     flags = []
                 stored = {"treatment": row["treatment"], "total": row.get("total"), "subtotal": row.get("subtotal"), "vat_amount": row.get("vat_amount"), "net_amount": row.get("net_amount"), "flags": flags}
                 fixed = extract.apply_text_total(stored, text)
-                if fixed is not stored and fixed.get("total") != stored.get("total"):
+                if fixed is not stored and (fixed.get("total") != stored.get("total") or fixed.get("subtotal") != stored.get("subtotal")):
                     db.apply_text_total(row["id"], fixed)  # the invoice's own total line over the reader's misread figure
                     row = {**row, "total": fixed["total"]}
             split = textract.site_sections(text, row.get("total")) if row.get("treatment") in ("revenue", "expense") else None
             if row.get("treatment") == "expense" and not row.get("overridden"):
-                guessed = extract.category_from_text({"treatment": "expense", "category": row.get("category"), "counterparty": row.get("counterparty"), "summary": row.get("summary"), "flags": []}, text)
+                guessed = extract.category_from_text({"treatment": "expense", "category": row.get("category"), "counterparty": row.get("counterparty"), "summary": row.get("summary"), "flags": flags}, text)
                 if "category_from_text" in (guessed.get("flags") or []):
                     db.set_category(row["id"], guessed["category"], "category_from_text")
         except Exception as exc:  # the file could not be fetched right now: left unsearched for the next run

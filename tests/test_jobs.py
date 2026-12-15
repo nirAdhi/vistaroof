@@ -37,6 +37,14 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert categorise.fill([{"treatment": "expense", "category": "roof_installation", "counterparty": "IKO Limited", "name": "Sales Invoice SPI-1.pdf"}])[0]["category"] == "materials_roofing"
     assert categorise.guess("IKO Limited", "inv 1.pdf", None) == "materials_roofing" and categorise.guess("P. Donoi", "Invoice 12.03.pdf", "Labour for roofing works, 5 days") == "subcontractor"
     assert categorise.guess("Acme Scaffolding", None, None) == "scaffolding_access" and categorise.guess("DCI", "diesel card march.pdf") == "vehicle_fuel" and categorise.guess("Somebody", "x.pdf", "") is None
+    sub = "Invoice\nMobile: 087 123\nSite: Alpha Barracks\nBlock L cold roofs, primer, underlay, capsheet 6nr 250.00\nInvoice Total 1,500.00\nVat to be applied by the principle contractor"
+    assert categorise.guess("R Mic", "Invoice R Mic 08.12.xlsx", None, sub) == "subcontractor"  # the reverse charge: a subcontractor, whatever roof words describe the work
+    assert categorise.guess("Someone", "inv.pdf", None, "Mobile: 087 123\nGoods\nTotal 10") is None  # a phone number in the text is not a phone bill
+    assert categorise.guess("Eir", "bill.pdf", None, None) == "software_phone" and categorise.guess("Someone", "inv.pdf", None, "underlay and battens") == "materials_roofing"
+    voted = categorise.by_supplier([{"counterparty": "R Mic", "category": "materials_roofing", "treatment": "expense", "flags": ["category_from_text"]}, {"counterparty": "R Mic", "category": "subcontractor", "treatment": "expense", "flags": []}])
+    assert voted == {"r mic": "subcontractor"}  # a text guess does not vote
+    refilled = categorise.fill([{"counterparty": "R Mic", "category": "materials_roofing", "treatment": "expense", "flags": ["category_from_text"]}, {"counterparty": "R Mic", "category": "subcontractor", "treatment": "expense", "flags": []}])
+    assert (refilled[0]["category"], refilled[0]["category_from"]) == ("subcontractor", "supplier")  # and yields to the supplier's history
     docs_ = [{"counterparty": "P Donoi", "category": "subcontractor", "treatment": "expense", "overridden": 1}, {"counterparty": "p donoi", "category": "other", "treatment": "expense"},
              {"counterparty": "Hire Co", "category": "equipment_hire", "treatment": "expense"}, {"counterparty": "Hire Co", "category": "tools", "treatment": "expense"}, {"counterparty": "Hire Co", "category": "tools", "treatment": "expense"}]
     assert categorise.by_supplier(docs_) == {"p donoi": "subcontractor", "hire co": "tools"}  # a hand-set category outranks; else the commonest

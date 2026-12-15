@@ -837,9 +837,10 @@ def category_from_text(fields: dict[str, Any], text: str) -> dict[str, Any]:
     felters", "membrane", "scaffold"): app/categorise.py; flagged ``category_from_text``. Fields after ``derive``."""
     from . import categorise
 
-    if fields.get("treatment") != "expense" or categorise.valid_cost_category(fields.get("category")):
+    guessed_before = "category_from_text" in (fields.get("flags") or [])
+    if fields.get("treatment") != "expense" or (categorise.valid_cost_category(fields.get("category")) and not guessed_before):
         return fields
-    cat = categorise.guess(fields.get("counterparty"), fields.get("summary"), (text or "")[:6000])
+    cat = categorise.guess(counterparty=fields.get("counterparty"), summary=fields.get("summary"), text=(text or "")[:6000])
     if not cat:
         return fields
     return {**fields, "category": cat, "flags": [f for f in (fields.get("flags") or []) if f != "category_from_text"] + ["category_from_text"]}
@@ -854,6 +855,11 @@ def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
         return fields
     stated = textract.invoice_total(text)
     if stated is None or (fields.get("total") is not None and abs(stated - float(fields["total"])) <= 1):
+        # the reader's total stands; under the reverse charge the net is the total too (no VAT on the invoice)
+        if _REVERSE_CHARGE.search(text) and fields.get("total") is not None and (fields.get("subtotal") is None or abs(float(fields["subtotal"]) - float(fields["total"])) > 0.01):
+            flags = list(fields.get("flags") or [])
+            return {**fields, "subtotal": float(fields["total"]), "vat_amount": 0.0, "net_amount": float(fields["total"]),
+                    "flags": [f for f in flags if f not in ("vat_unknown", "reverse_charge")] + ["reverse_charge", "total_from_text"]}
         return fields  # the same object: "nothing to change" for the callers
     out = dict(fields)
     net = textract.invoice_net(text)

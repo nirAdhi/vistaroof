@@ -286,7 +286,14 @@ their invoices labour), then words in the invoice (supplier name, file name, sum
 "slates", "battens" → roofing materials; "labour", "day work", "skilled felters", "subcontract" →
 subcontractor; "scaffold", "hire", "diesel", "skip" → what they say; ``extract.category_from_text``,
 flagged ``category_from_text``). An income category on a cost ("roof_installation") is the reader's
-mistake and counts as no category. A row's cost type is shown under the supplier,
+mistake and counts as no category. The supplier's name, the file name and the summary speak for every
+category; the invoice's own text only for kinds of work and goods — every invoice carries a mobile number
+and an address, so those never make a phone bill — and "VAT to be applied by the principal contractor",
+"reverse charge" or RCT in the text makes it a subcontractor's invoice (labour) whatever roof words
+describe the work, and makes its net the total (no VAT on it). A category guessed from the text does not
+vote for the supplier and yields to the supplier's history once the reader or a hand edit has given one.
+A project's "Spend by month" opens with what was paid out before the period, so its running total and
+"left of budget" agree with the figures at the top of the page. A row's cost type is shown under the supplier,
 with a star when it was filled in this way; what nothing settles is shown as "not categorised" with the
 hint to set it once.
 
