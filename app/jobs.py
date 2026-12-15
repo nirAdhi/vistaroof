@@ -220,7 +220,7 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         raw = d.get("raw") if isinstance(d.get("raw"), dict) else {}
         year = raw.get("year") or 0
         j = jobs.setdefault(key, {"key": key, "job_no": None, "name": d["project"], "client": None, "contract": None, "quoted_margin": None,
-                                  "sheet": {}, "sheets": {}, "retention": {}, "_named": 0, "_client_rank": 0, "_contract_year": -1, "_margin_year": -1, "_sheet_year": -1})
+                                  "sheet": {}, "sheets": {}, "retention": {}, "contract_full": None, "_named": 0, "_client_rank": 0, "_contract_year": -1, "_margin_year": -1, "_sheet_year": -1})
         if raw.get("job_no") and (j["job_no"] is None or year):  # the year sheet's spelling ("C274") over Retention's ("274")
             j["job_no"] = str(raw["job_no"])
         if year:  # each year sheet's row: contract, variations, total, gross profit, carry over, and any column the app does not know
@@ -240,6 +240,8 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         contract = raw.get("contract_total") or raw.get("contract_value") or (d.get("total") if d.get("doc_type") == "other" else None)
         if contract and year >= j["_contract_year"]:
             j["contract"], j["_contract_year"] = contract, year
+        if contract and float(contract) > float(j.get("contract_full") or 0):
+            j["contract_full"] = contract  # the whole job's contract: the largest figure any sheet gave it (a later year's row holds only the carry-over)
         if raw.get("budget_margin") is not None and year >= j["_margin_year"]:
             j["quoted_margin"], j["_margin_year"] = raw["budget_margin"], year
     seen: dict[str, str | None] = {}  # site code → job key, None when two jobs share a code

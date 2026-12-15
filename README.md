@@ -271,7 +271,10 @@ VAT (subcontractor invoices under the reverse charge carry none; merchants' invo
 
 **Budgeted cost against the invoices: over or under, profitable or not.** The turnover sheet holds no
 actual cost; its only cost figure is planned: Total × (1 − Budget Margin) for the whole contract
-(``analytics._budget_cost`` → ``budget_cost``). A client's project rows show that budgeted cost beside
+(``analytics._budget_cost`` → ``budget_cost``). The whole contract is the largest figure any year's sheet
+gave the job (``contract_full`` in the job directory): a job carried into a later year is re-listed there
+with only its carry-over as "Total Contract / Carry Over", and a budget worked from that sliver against
+every invoice ever on the job can only come out over. A client's project rows show that budgeted cost beside
 what the supplier invoices on the project add up to so far (all time), what is left of the budget
 (negative = over, with a bar), and the margin so far (contract less what suppliers billed) against the
 sheet's budget margin. A project's own page keeps to the facts Cormac asked for (2026-12-15): the

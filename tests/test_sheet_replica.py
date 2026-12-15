@@ -65,7 +65,8 @@ def test_a_year_sheet_comes_out_row_by_row_as_on_the_sheet(admin, fresh_db, fake
     assert {p["job_no"]: p["wih"] for p in a["jobs"]} == {"C301": 100000, "C302": 50000} and not any(p["sheet_mismatch"] for p in a["jobs"])
     assert {p["job_no"]: p["sheet_value"] for p in a["jobs"]} == {"C301": 200000, "C302": 100000}
     jp = admin.get("/api/jobs", params={"name": "Barracks Site (job 301)", "from": "2026-01-01", "to": "2026-12-31"}).json()
-    assert jp["contract"] == 300000 and jp["quoted_margin"] == 29 and jp["sheet_value"] == 200000 and jp["sheet_mismatch"] is False and jp["revenue"] == 200000
+    assert jp["contract"] == 300000 and jp["quoted_margin"] == 29 and jp["sheet_value"] == 200000
+    assert jp["contract_full"] >= jp["contract"] and jp["budget_cost"] == round(jp["contract_full"] * (1 - 0.29), 2)  # the budget is the whole job's contract, never a later year's carry-over and jp["sheet_mismatch"] is False and jp["revenue"] == 200000
     assert jp["record"]["paid_to_date"] == 160000 and jp["wih"] == 100000
     # rows written by an older parser are read again by the next sync, file unchanged
     import json

@@ -280,7 +280,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "turnover_to_date": all_time["revenue"],  # every year's figures for the job
                                 "records": sum(1 for r in rows if r["group"] == "record"),
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
-                                **_budget_cost(contract, quoted, all_time["expenses"]), "paid_out_to_date": all_time["expenses"],
+                                **_budget_cost(j.get("contract_full") or contract, quoted, all_time["expenses"]), "paid_out_to_date": all_time["expenses"],
                                 **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in COST_GROUPS),  # supplier invoices
                                 "sales_docs": sum(1 for r in rows if r["group"] in ("invoice", "quotes")),  # the invoices Cormac sent, and quotes: listed, not costs
                                 "categories": _by_category(rows), "by_supplier": _by_supplier(rows),
@@ -316,8 +316,9 @@ COST_GROUPS = ("materials", "labour", "other_costs")  # the supplier invoices: w
 
 
 def _budget_cost(contract: float | None, margin: float | None, paid_out: float) -> dict[str, Any]:
-    """The sheet's only cost figure, planned not spent: Total × (1 − Budget Margin), for the whole contract. Beside it
-    what the supplier invoices add up to so far (all time) and what is left of the budgeted cost (negative = over)."""
+    """The sheet's only cost figure, planned not spent: Total × (1 − Budget Margin), for the whole contract — the largest
+    contract any year's sheet gave the job, never a later year's carry-over. Beside it what the supplier invoices add up
+    to so far (all time) and what is left of the budgeted cost (negative = over)."""
     if not contract or margin is None:
         return {"budget_cost": None, "budget_left": None, "budget_used_pct": None, "margin_so_far": _r(float(contract) - paid_out) if contract else None,
                 "margin_so_far_pct": _r((float(contract) - paid_out) / float(contract) * 100) if contract else None}
@@ -498,7 +499,8 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     all_time, _, _ = _money(mine, None, None)
     out["all_time"] = {"revenue": all_time["revenue"], "expenses": all_time["expenses"]}
     out["wih"] = _r(max(out["contract"] - all_time["revenue"], 0.0)) if out["contract"] else None
-    out.update(_budget_cost(out["contract"], out.get("quoted_margin"), all_time["expenses"]))
+    out["contract_full"] = j.get("contract_full") or out["contract"]
+    out.update(_budget_cost(out["contract_full"], out.get("quoted_margin"), all_time["expenses"]))  # the whole job's contract against everything paid out on it
     totals, months, rows = _money(mine, date_from, date_to)
     out.update(totals)
     _with_margin(out)
