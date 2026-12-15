@@ -182,7 +182,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     odd = next(d for d in jp["documents"] if d["name"] == "C274 Fixfast inv 4471.pdf")
     assert "vat_odd" not in odd["flags"]  # 1,000 net, 1,230 total: 23%, an Irish rate
     assert "vat_odd" in analytics._flags({"net_amount": 250.0, "total": 375.0, "treatment": "expense", "flags": []}) and "vat_odd" not in analytics._flags({"net_amount": 100.0, "total": 113.5, "treatment": "expense", "flags": []})
-    assert jp["paid_out_to_date"] == 22400 if "paid_out_to_date" in jp else True
+    assert jp["all_time"]["expenses"] == 22400 and [(d["name"], d["net_amount"]) for d in jp["documents_before"]] == [("old-labour.pdf", 500)]  # the 2025 invoice behind "paid out to date"
     assert (jp["budget_cost"], jp["budget_left"], jp["budget_used_pct"]) == (132480, 132480 - 22400, 16.91)  # 184,000 × (1 − 28%), less everything paid out so far (all time: 21,900 + 500 of 2025)
     assert (jp["margin_so_far"], jp["margin_so_far_pct"]) == (184000 - 22400, 87.83)  # contract less everything paid out so far, against the 28% budgeted; 600 = this job's part of the two-site invoice
     two = next(d for d in jp["documents"] if d["name"].startswith("two sites.txt"))

@@ -819,19 +819,19 @@
     let running = before;
     const totInv = rows.reduce((a, r) => a + sumInv(r), 0);
     return `<div class="card" style="margin-bottom:14px"><div class="card-head"><div><h2>Spend by month</h2>
-      <div class="sub">What suppliers billed on this job each month, before VAT, with every invoice of the month named so it can be opened and checked; the running total beside it${j.budget_cost != null ? ` against the budgeted cost of ${money(j.budget_cost, false)} (Total × (1 − Budget Margin) on the sheet)` : ""}.</div></div></div>
-      <div class="table-scroll"><table><thead><tr><th>Month</th><th class="num">Supplier invoices</th><th class="num">Paid out to date</th>${j.budget_cost != null ? '<th class="num">Left of budget</th>' : ""}<th>The invoices</th></tr></thead><tbody>
-      ${before > 0.005 ? `<tr><td class="muted">Before ${esc(periodLabel())}</td><td class="num"></td><td class="num">${money(before)}</td>${j.budget_cost != null ? `<td class="num">${money(j.budget_cost - before)}</td>` : ""}<td class="small muted">paid out on this job before the period (all time less the period)</td></tr>` : ""}
-      ${rows.map((r) => { const s = sumInv(r); running += s; return `<tr><td>${esc(monthLabel(r.month))}</td><td class="num">${money(s)}</td><td class="num">${money(running)}</td>${j.budget_cost != null ? `<td class="num ${j.budget_cost - running < 0 ? "neg" : ""}">${money(j.budget_cost - running)}</td>` : ""}
+      <div class="sub">What suppliers billed on this job each month, before VAT, with every invoice of the month named so it can be opened and checked, and the running total beside it.</div></div></div>
+      <div class="table-scroll"><table><thead><tr><th>Month</th><th class="num">Supplier invoices</th><th class="num">Paid out to date</th><th>The invoices</th></tr></thead><tbody>
+      ${before > 0.005 ? `<tr><td class="muted">Before ${esc(periodLabel())}</td><td class="num">${money(before)}</td><td class="num">${money(before)}</td><td class="small">${(j.documents_before || []).map((d) => `${docLink(d)} <span class="muted">${d.date ? fmtDate(d.date) + " · " : ""}${d.counterparty ? esc(d.counterparty) + " · " : ""}${money(d.net_amount)}</span> ${previewBtn(d)}`).join("<br>") || "<span class=\"muted\">paid out on this job before the period</span>"}</td></tr>` : ""}
+      ${rows.map((r) => { const s = sumInv(r); running += s; return `<tr><td>${esc(monthLabel(r.month))}</td><td class="num">${money(s)}</td><td class="num">${money(running)}</td>
         <td class="small">${r.invoices.map((d) => `${docLink(d)} <span class="muted">${d.counterparty ? esc(d.counterparty) + " · " : ""}${money(d.net_amount)}</span> ${previewBtn(d)}`).join("<br>")}</td></tr>`; }).join("")}
-      <tr class="total-row"><td><b>Total</b></td><td class="num"><b>${money(totInv)}</b></td><td class="num"><b>${money(before + totInv)}</b></td>${j.budget_cost != null ? `<td class="num"><b class="${j.budget_cost - before - totInv < 0 ? "neg" : ""}">${money(j.budget_cost - before - totInv)}</b></td>` : ""}<td class="small muted">${rows.reduce((a, r) => a + r.invoices.length, 0)} supplier invoices in the period</td></tr>
+      <tr class="total-row"><td><b>Total</b></td><td class="num"><b>${money(before + totInv)}</b></td><td class="num"><b>${money(before + totInv)}</b></td><td class="small muted">${rows.reduce((a, r) => a + r.invoices.length, 0)} supplier invoices in the period</td></tr>
       </tbody></table></div></div>`;
   };
   const costKvs = (j, kv) => {
     const cats = Object.entries(j.categories || {});
     const sup = j.by_supplier || [];
     const sh = j.sheet || {};
-    return `<div class="kvs">${kv("Contract (Total on the sheet)", j.contract)}${kv("Budget margin (sheet)", j.quoted_margin == null ? null : `${j.quoted_margin}%`)}${kv("Budgeted cost (Total × (1 − margin))", j.budget_cost)}${kv("Paid out on this job", j.expenses)}${j.all_time && j.all_time.expenses !== j.expenses ? kv("Paid out to date (all time)", j.all_time.expenses) : ""}${j.budget_cost != null ? kv("Left of the budgeted cost", `<span class="${j.budget_left < 0 ? "neg" : ""}">${money(j.budget_left)}</span><div style="font-weight:normal;margin-top:4px">${progressCell(j.budget_cost - j.budget_left, j.budget_cost)}</div>`) : ""}${j.contract ? kv("Margin so far (contract − paid out)", `<span class="${j.margin_so_far < 0 ? "neg" : ""}">${money(j.margin_so_far)} · ${j.margin_so_far_pct}%</span>${j.quoted_margin != null ? `<div class="muted small" style="font-weight:normal">${j.margin_so_far_pct >= j.quoted_margin ? "at or above" : "below"} the sheet's budget margin of ${j.quoted_margin}%${j.budget_left != null && j.budget_left < 0 ? " — over the budgeted cost" : ""}</div>` : ""}`) : ""}${kv("Materials", j.materials)}${kv("Labour", j.labour)}${kv("Other", j.other_costs)}${kv("Supplier invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}`)}</div>
+    return `<div class="kvs">${kv("Contract (Total on the sheet)", j.contract)}${kv("Budget margin (sheet)", j.quoted_margin == null ? null : `${j.quoted_margin}%`)}${kv("Paid out on this job", j.expenses)}${j.all_time && j.all_time.expenses !== j.expenses ? kv("Paid out to date (all time)", `${money(j.all_time.expenses)}<div class="muted small" style="font-weight:normal">every supplier invoice on this job whatever its date: the period's ${money(j.expenses, false)} plus ${money(j.all_time.expenses - j.expenses, false)} dated before it, listed under Spend by month</div>`) : ""}${kv("Materials", j.materials)}${kv("Labour", j.labour)}${kv("Other", j.other_costs)}${kv("Supplier invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}`)}</div>
       ${cats.length ? `<div class="muted small" style="margin-top:12px">By category: ${cats.map(([k, v]) => `${esc(label(k))} ${money(v, false)}`).join(" · ")}${j.categories && j.categories["not categorised"] ? ` — <span title="The reader gave these invoices no cost type and nothing in them tells it. Open one, set its category, and every invoice of that supplier follows.">not categorised: open one such invoice, set its category, and the supplier's other invoices follow</span>` : ""}</div>` : ""}
       ${sup.length ? `<h3 style="margin:16px 0 6px">Spend by supplier</h3><div class="table-scroll">${tableHtml([
         { key: "supplier", label: "Supplier", render: (s) => companyLink(s.supplier) },
@@ -840,7 +840,7 @@
         { key: "labour", label: "Labour", num: true, render: (s) => s.labour ? money(s.labour) : "" },
         { key: "other_costs", label: "Other", num: true, render: (s) => s.other_costs ? money(s.other_costs) : "" },
         { key: "expenses", label: "Total", num: true, render: (s) => `<b>${money(s.expenses)}</b>` },
-      ], sup, {})}</div>` : ""}`;
+      ], sup, {}).replace("</tbody>", `<tr class="total-row"><td><b>Total</b></td><td class="num"><b>${sup.reduce((a, x) => a + x.docs, 0)}</b></td><td class="num"><b>${money(sup.reduce((a, x) => a + x.materials, 0))}</b></td><td class="num"><b>${money(sup.reduce((a, x) => a + x.labour, 0))}</b></td><td class="num"><b>${money(sup.reduce((a, x) => a + x.other_costs, 0))}</b></td><td class="num"><b>${money(sup.reduce((a, x) => a + x.expenses, 0))}</b></td></tr></tbody>`)}</div><p class="muted small" style="margin:6px 0 0">The total row is the figure above: the suppliers split it.</p>` : ""}`;
   };
   function renderClients() {
     const all = state.clients || [];
@@ -995,7 +995,7 @@
         <div class="table-scroll">${tableHtml(docCols(false), shownJ, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing on this project in the period" })}</div></div>`;
     $("#jobBack").addEventListener("click", () => (state.client && j.client === state.client ? showView("client") : showView("clients")));
     $$("#job tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; openDoc(+tr.dataset.id); }));
-    bindDocLinks($("#job")); bindPreviews($("#job"), shownJ); bindCompanies($("#job"));
+    bindDocLinks($("#job")); bindPreviews($("#job"), shownJ.concat(j.documents_before || [])); bindCompanies($("#job"));
     showView("job");
   }
 

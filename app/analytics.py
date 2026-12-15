@@ -506,6 +506,11 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     out["sales_docs"] = sum(1 for r in rows if r["group"] in ("invoice", "quotes"))
     out["suppliers"] = sorted({r["counterparty"] for r in rows if r["group"] in COST_GROUPS and r["counterparty"]})
     out["by_supplier"] = _by_supplier(rows)
+    if date_from:  # the supplier invoices dated before the period: what "paid out to date" holds beyond the period's own
+        _, _, all_rows = _money(mine, None, None)
+        out["documents_before"] = [r for r in all_rows if r["group"] in COST_GROUPS and r.get("date") and r["date"] < date_from]
+    else:
+        out["documents_before"] = []
     out["categories"] = _by_category(rows)
     out["sheet_mismatch"] = out["sheet_value"] is not None and abs(out["sheet_value"] - out["revenue"]) > 1
     by_file: dict[str, dict[str, Any]] = {}  # "Book.xlsx › Turnover and WIH 2026" → its subtotal: how the figure is made up, file by file

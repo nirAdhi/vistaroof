@@ -261,12 +261,15 @@ VAT (subcontractor invoices under the reverse charge carry none; merchants' invo
 
 **Budgeted cost against the invoices: over or under, profitable or not.** The turnover sheet holds no
 actual cost; its only cost figure is planned: Total × (1 − Budget Margin) for the whole contract
-(``analytics._budget_cost`` → ``budget_cost``). Every project in the cost tree shows that budgeted cost
-beside what the supplier invoices on it add up to so far (all time), what is left of the budget (negative
-= over, with a bar), and the margin so far (contract less what suppliers billed) against the sheet's
-budget margin ("at or above" / "below"). A project's page has "Spend by month": what suppliers billed each
-month, the running total, what is left of the budget after it, and every invoice of the month named with
-its preview. A client's page and the Clients table carry the client's track record from its projects'
+(``analytics._budget_cost`` → ``budget_cost``). A client's project rows show that budgeted cost beside
+what the supplier invoices on the project add up to so far (all time), what is left of the budget
+(negative = over, with a bar), and the margin so far (contract less what suppliers billed) against the
+sheet's budget margin. A project's own page keeps to the facts Cormac asked for (2026-12-15): the
+sheet's contract and budget margin, what was paid out in the period and to date, the split, the
+suppliers, and "Spend by month" — what suppliers billed each month, the running total, every invoice of
+the month named with its preview, and a first row for the invoices dated before the period, named too,
+so "paid out to date" can be checked invoice by invoice. The supplier table ends with a total row that
+is the figure above it. A client's page and the Clients table carry the client's track record from its projects'
 own figures, nothing pooled: how many projects are within or over the budgeted cost and the plain average
 of their margins so far against the budgeted ones — the basis for deciding whether to take the next job
 from that client.
