@@ -190,6 +190,8 @@ def _flags(d: dict[str, Any]) -> list[str]:
     """The document's flags, plus ``vat_odd`` when its net and total imply a VAT rate that is not an Irish one
     (net 250, total 375 = 50%: the reader misread one of the two)."""
     flags = list(d.get("flags") or [])
+    if "reverse_charge" in flags:
+        return [f for f in flags if f not in ("vat_unknown", "vat_odd")]  # no VAT on it by law: nothing to doubt
     net, total = d.get("net_excl") if d.get("net_excl") is not None else d.get("net_amount"), d.get("total")
     if net and total and d.get("treatment") in ("expense", "revenue") and d.get("model") not in jobs.SHEET_MODELS:
         rate = (float(total) - float(net)) / float(net)
@@ -209,6 +211,7 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
     job_dir = jobs.directory(docs)
     linked = jobs.link(docs, job_dir)
     old = jobs.superseded(docs)
+    docs = _drop_same_numbers(docs)
     per_job: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for d in docs:
         if d.get("duplicate_of") or d["id"] in old:
@@ -224,6 +227,27 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
         if any(d["id"] in only for d in mine):
             per_job[name] = [{**d, "invoice_only": True} if d["id"] in only else d for d in mine]
     return job_dir, per_job
+
+
+def _drop_same_numbers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One supplier, one invoice number, one cost: a second document with the same supplier (name variants being one)
+    and the same number (3+ characters) is the same invoice filed twice — it is marked a duplicate of the first and
+    counts nowhere, flagged ``duplicate_number`` so it can be seen in the Documents list."""
+    seen: dict[tuple[str, str], int] = {}
+    out = []
+    for d in docs:
+        number = str(d.get("document_number") or "").strip().lower()
+        if d.get("model") in jobs.SHEET_MODELS or d.get("treatment") not in ("expense", "revenue") or len(number) < 3 or d.get("duplicate_of") or d.get("overridden"):
+            out.append(d)
+            continue
+        key = (jobs.canon_supplier(d.get("counterparty")), number)
+        if key[0] and key in seen:
+            out.append({**d, "duplicate_of": seen[key], "flags": list(d.get("flags") or []) + ["duplicate_number"]})
+            continue
+        if key[0]:
+            seen[key] = d["id"]
+        out.append(d)
+    return out
 
 
 def _site_parts(d: dict[str, Any], job_dir: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -313,7 +337,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "turnover_to_date": all_time["revenue"],  # every year's figures for the job
                                 "records": sum(1 for r in rows if r["group"] == "record"),
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
-                                **_budget_cost(j.get("contract_full") or contract, quoted, all_time["expenses"]), "paid_out_to_date": all_time["expenses"],
+                                **_budget_cost(j.get("contract_full") or contract, quoted, all_time["expenses"], all_time["revenue"]), "paid_out_to_date": all_time["expenses"],
                                 "contract_full": j.get("contract_full") or contract,  # the whole job's contract, the budget columns' basis
                                 "docs_to_date": sum(1 for r in all_rows if r["group"] in COST_GROUPS),  # supplier invoices on the job whatever their year
                                 "unread_count": unread_by_job.get(name, 0),  # files naming the job that the reader has not read
@@ -353,16 +377,31 @@ INVOICE_GROUPS = ("invoice", "materials", "labour", "other_costs", "quotes")  # 
 COST_GROUPS = ("materials", "labour", "other_costs")  # the supplier invoices: what Cormac pays out on a job
 
 
-def _budget_cost(contract: float | None, margin: float | None, paid_out: float) -> dict[str, Any]:
+def _budget_cost(contract: float | None, margin: float | None, paid_out: float, turnover_to_date: float | None = None) -> dict[str, Any]:
     """The sheet's only cost figure, planned not spent: Total × (1 − Budget Margin), for the whole contract — the largest
     contract any year's sheet gave the job, never a later year's carry-over. Beside it what the supplier invoices add up
-    to so far (all time) and what is left of the budgeted cost (negative = over)."""
-    if not contract or margin is None:
-        return {"budget_cost": None, "budget_left": None, "budget_used_pct": None, "margin_so_far": _r(float(contract) - paid_out) if contract else None,
-                "margin_so_far_pct": _r((float(contract) - paid_out) / float(contract) * 100) if contract else None}
-    budget = _r(float(contract) * (1 - float(margin) / 100))
-    return {"budget_cost": budget, "budget_left": _r(budget - paid_out), "budget_used_pct": _r(paid_out / budget * 100) if budget else None,
-            "margin_so_far": _r(float(contract) - paid_out), "margin_so_far_pct": _r((float(contract) - paid_out) / float(contract) * 100)}
+    to so far (all time), what is left of the budgeted cost, and — because "contract less costs so far" is only the
+    share not spent yet — the job's progress: % complete from what has been billed to the client against the contract
+    (the sheet's valuations), the cost forecast at completion (costs so far / % complete), the forecast margin, and
+    "over budget" meaning costs so far above the budget's share for the work done, not above the whole budget."""
+    base = {"budget_cost": None, "budget_left": None, "budget_used_pct": None, "margin_so_far": None, "margin_so_far_pct": None,
+            "pct_complete": None, "forecast_cost": None, "forecast_margin_pct": None, "over_budget": False}
+    if not contract:
+        return base
+    c = float(contract)
+    base["margin_so_far"], base["margin_so_far_pct"] = _r(c - paid_out), _r((c - paid_out) / c * 100)
+    pct = min(float(turnover_to_date) / c, 1.0) if turnover_to_date and turnover_to_date > 0 else None
+    base["pct_complete"] = _r(pct * 100) if pct is not None else None
+    if pct is not None and pct >= 0.05 and paid_out > 0:
+        forecast = paid_out / pct
+        base["forecast_cost"] = _r(forecast)
+        base["forecast_margin_pct"] = _r((c - forecast) / c * 100)
+    if margin is None:
+        return base
+    budget = _r(c * (1 - float(margin) / 100))
+    base.update({"budget_cost": budget, "budget_left": _r(budget - paid_out), "budget_used_pct": _r(paid_out / budget * 100) if budget else None,
+                 "over_budget": bool(budget) and (paid_out > budget * pct if pct is not None and pct >= 0.05 else paid_out > budget)})
+    return base
 
 
 def _by_supplier(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -371,13 +410,30 @@ def _by_supplier(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for r in rows:
         if r["group"] not in COST_GROUPS:
             continue
-        s = out.setdefault(r.get("counterparty") or "(supplier not read)", {"supplier": r.get("counterparty") or "(supplier not read)", "docs": 0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "expenses": 0.0})
+        key = jobs.canon_supplier(r.get("counterparty")) or "(supplier not read)"  # one line for a supplier's name variants
+        s = out.setdefault(key, {"supplier": r.get("counterparty") or "(supplier not read)", "docs": 0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "expenses": 0.0})
         s["docs"] += 1
         s[r["group"]] += r.get("net_amount") or 0
         s["expenses"] += r.get("net_amount") or 0
     rows_ = [{**s, **{k: _r(s[k]) for k in ("materials", "labour", "other_costs", "expenses")}} for s in out.values()]
     rows_.sort(key=lambda s: (-s["expenses"], s["supplier"]))
     return rows_
+
+
+def _suggest_job(placed: list[tuple[str, str]], when: str | None) -> str | None:
+    """The job this supplier's other invoices went to around the same time (within 60 days), the commonest; else
+    None. A suggestion only: the row says so and one click assigns it."""
+    if not placed:
+        return None
+    near: dict[str, int] = defaultdict(int)
+    for d, job in placed:
+        if when and d and abs((date.fromisoformat(d[:10]) - date.fromisoformat(when[:10])).days) <= 60:
+            near[job] += 1
+    pool = near or defaultdict(int)
+    if not near:
+        for _d, job in placed:
+            pool[job] += 1
+    return max(pool.items(), key=lambda kv: kv[1])[0]
 
 
 def _unread_row(d: dict[str, Any]) -> dict[str, Any]:
@@ -426,8 +482,16 @@ def folder_documents(docs: list[dict[str, Any]], unread: list[dict[str, Any]], f
     if not mine and not unread_mine:
         return None
     _, _, rows = _money(mine, None, None)
+    by_supplier_jobs: dict[str, list[tuple[str, str]]] = defaultdict(list)  # supplier → [(date, job)] over every placed document
+    for name, ds in per_job.items():
+        if name in names:
+            for d in ds:
+                if d.get("treatment") == "expense" and d.get("counterparty"):
+                    by_supplier_jobs[jobs.canon_supplier(d.get("counterparty"))].append((_eff_date(d) or "", name))
     for r in rows:
         r["job"] = job_of.get(r["id"], "")
+        if not r["job"] and r["group"] in COST_GROUPS and r.get("counterparty"):
+            r["suggested_job"] = _suggest_job(by_supplier_jobs.get(jobs.canon_supplier(r["counterparty"]), []), r.get("date"))
     placed = jobs.unread_on_job(unread_mine, job_dir)  # a file not read yet still lands on the job its name or folder carries
     for d in unread_mine:
         rows.append({**_unread_row(d), "job": placed.get(d["id"], "")})
@@ -539,7 +603,7 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     out["all_time"] = {"revenue": all_time["revenue"], "expenses": all_time["expenses"]}
     out["wih"] = _r(max(out["contract"] - all_time["revenue"], 0.0)) if out["contract"] else None
     out["contract_full"] = j.get("contract_full") or out["contract"]
-    out.update(_budget_cost(out["contract_full"], out.get("quoted_margin"), all_time["expenses"]))  # the whole job's contract against everything paid out on it
+    out.update(_budget_cost(out["contract_full"], out.get("quoted_margin"), all_time["expenses"], all_time["revenue"]))  # the whole job's contract against everything paid out on it
     totals, months, rows = _money(mine, date_from, date_to)
     out.update(totals)
     _with_margin(out)

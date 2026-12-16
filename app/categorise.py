@@ -67,7 +67,7 @@ def by_supplier(docs: list[dict[str, Any]]) -> dict[str, str]:
     read: dict[str, Counter] = defaultdict(Counter)
     for d in docs:
         cat, who = d.get("category"), (d.get("counterparty") or "").strip().lower()
-        if not who or not valid_cost_category(cat) or d.get("treatment") != "expense" or "category_from_text" in (d.get("flags") or []):
+        if not who or not valid_cost_category(cat) or d.get("treatment") != "expense" or ({"category_from_text", "category_from_rules"} & set(d.get("flags") or [])):
             continue  # a category guessed from the text does not vote: the reader's and the hand-set ones speak for the supplier
         (corrected if d.get("overridden") else read)[who][cat] += 1
     out: dict[str, str] = {}
@@ -75,6 +75,21 @@ def by_supplier(docs: list[dict[str, Any]]) -> dict[str, str]:
         c = corrected.get(who) or read.get(who)
         out[who] = c.most_common(1)[0][0]
     return out
+
+
+def persist() -> int:
+    """Write the categories the rules give (the supplier's history, the words, the name, a person billing for
+    materials) into the documents, flagged ``category_from_rules``, so the detail panel and the tables show one
+    category per document. A hand-set category is never touched. Returns how many changed."""
+    from . import db
+
+    docs = db.all_done_documents()
+    n = 0
+    for before, after in zip(docs, fill(docs)):
+        if after.get("category_from") and after.get("category") != before.get("category") and not before.get("overridden"):
+            if db.set_category(before["id"], after["category"], "category_from_rules"):
+                n += 1
+    return n
 
 
 def _line_text(d: dict[str, Any]) -> str:
@@ -140,7 +155,7 @@ def fill(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     known_hand = by_supplier([x for x in docs if x.get("overridden")])  # the categories set by hand, per supplier
     out = []
     for d in docs:
-        guessed = "category_from_text" in (d.get("flags") or [])
+        guessed = bool({"category_from_text", "category_from_rules"} & set(d.get("flags") or []))
         by_name = name_category(d.get("counterparty")) if d.get("treatment") == "expense" and not d.get("overridden") else None
         if by_name and by_name != d.get("category") and known_hand.get((d.get("counterparty") or "").strip().lower()) is None:
             d = {**d, "category": by_name, "category_from": "name"}  # the supplier's name settles it: a construction company is not "vehicle fuel"

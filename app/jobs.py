@@ -165,6 +165,20 @@ def refs_in_text(text: str | None, limit: int = 12, jobs: dict[str, dict[str, An
     return "; ".join([f"job {n}" for n in numbers[:limit]] + codes[:limit])
 
 
+_LEGAL = re.compile(r"\b(?:limited|ltd\.?|plc|llc|inc\.?|gmbh|b\.?v\.?|s\.?a\.?|co\.?|company)\b\.?", re.I)
+
+
+def canon_supplier(name: str | None) -> str:
+    """One key for a supplier's name variants: "ACME CONSTRUCTION LTD" / "Acme Construction Limited" /
+    "Guard Rail Safety Systems LTD" / "Guard Rail Safety Systems" / "Membrane Co Ltd - Ireland" / "Membrane Co LTD" are one
+    supplier. Legal suffixes, a trailing "- Ireland" / "(Dublin)" and punctuation are dropped, case ignored."""
+    n = (name or "").lower()
+    n = re.sub(r"\s*[-–(]\s*(?:ireland|uk|dublin|cork|galway|limerick|[a-z ]*division|ballymount)\)?\s*$", "", n)
+    n = _LEGAL.sub(" ", n)
+    n = re.sub(r"[^a-z0-9]+", " ", n)
+    return " ".join(n.split())
+
+
 def site_code(text: str | None) -> str | None:
     """The site code in a sheet description or a document ("XYZ 051", "QRS060 x 72nr", "LMN072"): letters then digits,
     one spelling ("XYZ051"). A job number ("C274") is not a site code."""

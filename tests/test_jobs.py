@@ -43,6 +43,7 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert categorise.guess("R Mic", "Invoice R Mic 08.12.xlsx", None, sub) == "subcontractor"  # the reverse charge: a subcontractor, whatever roof words describe the work
     assert categorise.guess("Someone", "inv.pdf", None, "Mobile: 087 123\nGoods\nTotal 10") is None  # a phone number in the text is not a phone bill
     assert categorise.guess("Eir", "bill.pdf", None, None) == "software_phone" and categorise.guess("Someone", "inv.pdf", None, "underlay and battens") == "materials_roofing"
+    assert jobs.canon_supplier("ACME CONSTRUCTION LTD") == jobs.canon_supplier("Acme Construction Limited") == "acme construction" and jobs.canon_supplier("Membrane Co LTD - Ireland") == jobs.canon_supplier("Membrane Co Ltd") and jobs.canon_supplier("Guard Rail Safety Systems LTD") == jobs.canon_supplier("Guard Rail Safety Systems")
     assert categorise.name_category("Beta Construction Limited") == "subcontractor" and categorise.name_category("City Skips") == "waste_disposal" and categorise.name_category("Acme Supplies") is None
     named = categorise.fill([{"counterparty": "Beta Construction Limited", "category": "vehicle_fuel", "treatment": "expense", "flags": []}])
     assert (named[0]["category"], named[0]["category_from"]) == ("subcontractor", "name")  # a construction company is not vehicle fuel
@@ -197,7 +198,8 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert "vat_odd" in analytics._flags({"net_amount": 250.0, "total": 375.0, "treatment": "expense", "flags": []}) and "vat_odd" not in analytics._flags({"net_amount": 100.0, "total": 113.5, "treatment": "expense", "flags": []})
     assert jp["all_time"]["expenses"] == 22400 and [(d["name"], d["net_amount"]) for d in jp["documents_before"]] == [("old-labour.pdf", 500)]  # the 2025 invoice behind "paid out to date"
     assert (jp["budget_cost"], jp["budget_left"], jp["budget_used_pct"]) == (132480, 132480 - 22400, 16.91)  # 184,000 × (1 − 28%), less everything paid out so far (all time: 21,900 + 500 of 2025)
-    assert (jp["margin_so_far"], jp["margin_so_far_pct"]) == (184000 - 22400, 87.83)  # contract less everything paid out so far, against the 28% budgeted; 600 = this job's part of the two-site invoice
+    assert (jp["margin_so_far"], jp["margin_so_far_pct"]) == (184000 - 22400, 87.83)  # contract less everything paid out so far, against the 28% budgeted
+    assert jp["pct_complete"] == 43.48 and jp["forecast_cost"] == 51520 and jp["forecast_margin_pct"] == 72.0 and jp["over_budget"] is False  # 80,000 billed of 184,000: 43% complete; the budget's share for that is 57,600, costs 22,400; 600 = this job's part of the two-site invoice
     two = next(d for d in jp["documents"] if d["name"].startswith("two sites.txt"))
     assert (two["name"], two["net_amount"], two["group"]) == ("two sites.txt › Cherrywood T3 Dublin", 600, "labour") and "2 sites" in two["summary"]
     de_page = admin.get("/api/jobs", params={"name": "Dutch Embassy (job 266)"}).json()

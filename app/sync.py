@@ -38,7 +38,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
-from . import config, db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, settings, textract
+from . import categorise, config, db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, settings, textract
 from .sources import SUPPORTED_MIMES, FileContent, FileMeta, open_source
 
 log = logging.getLogger(__name__)
@@ -211,6 +211,7 @@ def _run_all(sources: list[dict[str, Any]], force: bool, trigger: str) -> None:
         if _state.get("refs_outcome"):
             message += " · " + _state["refs_outcome"]
         dedupe.refresh(); jobs.refresh()  # job-sheet invoices that double an invoice document are counted once
+        categorise.persist()  # one category per document, the rules' written back
         _set(phase="done", message=message, current_source=None, current_file=None)
     except Exception as exc:  # pragma: no cover - defensive
         _set(phase="failed", message=f"Sync failed: {exc}")

@@ -262,6 +262,21 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Progress, forecast and "over budget" (review of 2026-12-16).** "Contract less costs so far" is only the
+share not spent yet, so it is no longer a margin on any page. A project's progress is what has been billed
+to the client on the turnover sheet against the whole contract (``pct_complete``); the cost forecast at
+completion is supplier costs so far ÷ that progress; the forecast margin is (contract − forecast) ÷
+contract, shown against the budgeted margin; "over budget" means costs so far above the budget's share
+for the work done, not above the whole budget (``analytics._budget_cost``). A client's track record counts
+only projects with invoices and weights the forecast margins by contract value. "Paid out" reads "Supplier
+costs (billed)": invoices received, not payments made. One supplier's name variants are one line
+(``jobs.canon_supplier``); a second document with the same supplier and invoice number is a duplicate,
+counted once (``duplicate_number``); the rules' cost types are written back after every sync so every panel
+shows the same one (``categorise.persist``, ``category_from_rules``); the reverse charge quiets "VAT?". An
+invoice on no job gets a suggested job on the folder page — the job this supplier's other invoices went to
+around the same date — and one click assigns it. "Last 12 months" is today less a year; a year chip is
+shown only for years up to the current one; the account button reads "Account".
+
 **The money going in is checked against the document (review of 2026-12-16).** Four guards run on
 every read and, in the sync's text pass, on every document read before (``SCAN_VERSION`` 7): an invoice
 typed as a "document", delivery note, quote or pro forma by the reader becomes a supplier invoice when its

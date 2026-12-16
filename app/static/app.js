@@ -116,7 +116,7 @@
   /** Reflect the signed-in person in the header and the account window. */
   function renderUser(u) {
     const me = u || {};
-    $("#accountBtn").textContent = me.name || "Account";
+    $("#accountBtn").textContent = "Account"; $("#accountBtn").title = me.name ? `${me.name} — your account` : "Your account";  // not the signed-in name: "Admin" twice in the header read as two Admin buttons
     $("#accountName").textContent = me.name || "Account";
     $("#accountMeta").textContent = [me.email, me.role === "admin" ? "administrator" : "dashboard user"].filter(Boolean).join(" · ");
     $("#adminLink").classList.toggle("hidden", me.role !== "admin");
@@ -766,19 +766,25 @@
   const costDoc = (d) => COST_GROUPS.includes(d.group) || d.group === "document" || d.group === "unread";
   /** A client's track record from its projects' own figures (each project judged on its own, nothing pooled):
    *  how many are within or over the budgeted cost, and the plain average of their margins so far. */
+  /** A client's track record from its projects' own figures: the projects with invoices judged against the budget's
+   *  share for the work done, and the forecast margin weighted by contract value (a simple mean of percentages
+   *  would let a small job count as much as a large one). */
   const trackRecord = (c) => {
     const budgeted = c.jobs.filter((pj) => pj.budget_cost != null && pj.paid_out_to_date > 0);  // a job with no invoice yet is neither within nor over
-    const over = budgeted.filter((pj) => pj.budget_left < 0).length;
-    const withMargin = c.jobs.filter((pj) => pj.margin_so_far_pct != null && pj.paid_out_to_date > 0);
-    const avg = withMargin.length ? withMargin.reduce((a, pj) => a + pj.margin_so_far_pct, 0) / withMargin.length : null;
-    const quoted = c.jobs.filter((pj) => pj.quoted_margin != null);
-    const avgQuoted = quoted.length ? quoted.reduce((a, pj) => a + pj.quoted_margin, 0) / quoted.length : null;
-    return { budgeted: budgeted.length, within: budgeted.length - over, over, avg, avgQuoted };
+    const over = budgeted.filter((pj) => pj.over_budget).length;
+    const noInvoices = c.jobs.filter((pj) => !pj.paid_out_to_date).length;
+    const fc = c.jobs.filter((pj) => pj.forecast_margin_pct != null && pj.contract_full);
+    const w = fc.reduce((a, pj) => a + pj.contract_full, 0);
+    const avg = w ? fc.reduce((a, pj) => a + pj.forecast_margin_pct * pj.contract_full, 0) / w : null;
+    const quoted = c.jobs.filter((pj) => pj.quoted_margin != null && pj.contract_full);
+    const wq = quoted.reduce((a, pj) => a + pj.contract_full, 0);
+    const avgQuoted = wq ? quoted.reduce((a, pj) => a + pj.quoted_margin * pj.contract_full, 0) / wq : null;
+    return { budgeted: budgeted.length, within: budgeted.length - over, over, noInvoices, avg, avgQuoted, forecasts: fc.length };
   };
   const trackLine = (c) => {
     const t = trackRecord(c);
     if (!t.budgeted && t.avg == null) return "";
-    return `${t.budgeted ? `${t.within} of ${t.budgeted} project${t.budgeted === 1 ? "" : "s"} within the budgeted cost${t.over ? `, <span class="neg">${t.over} over</span>` : ""}` : ""}${t.avg != null ? `${t.budgeted ? " · " : ""}margin so far ${t.avg.toFixed(1)}% on average${t.avgQuoted != null ? ` (budgeted ${t.avgQuoted.toFixed(1)}%)` : ""}` : ""}`;
+    return `${t.budgeted ? `${t.within} of ${t.budgeted} project${t.budgeted === 1 ? "" : "s"} with invoices within the budget's share for the work done${t.over ? `, <span class="neg">${t.over} over</span>` : ""}${t.noInvoices ? ` (${t.noInvoices} with no invoice yet)` : ""}` : ""}${t.avg != null ? `${t.budgeted ? " · " : ""}forecast margin ${t.avg.toFixed(1)}% weighted by contract over ${t.forecasts} project${t.forecasts === 1 ? "" : "s"}${t.avgQuoted != null ? ` (budgeted ${t.avgQuoted.toFixed(1)}%)` : ""}` : ""}`;
   };
   const COST_CLIENT_COLS = [
     { key: "name", label: "Client" },
@@ -787,9 +793,9 @@
     { key: "suppliers", label: "Suppliers (period)", num: true, render: (c) => String(c.suppliers || 0) },
     { key: "docs_to_date", label: "Invoices to date (all time)", num: true, render: (c) => `<span title="Supplier invoices on this client's projects whatever their year — what the budget columns judge">${c.docs_to_date || 0}</span>` },
     { key: "unread_count", label: "Not read yet", num: true, render: (c) => c.unread_count ? `<span class="neg" title="Files whose name or folder names one of this client's projects that the reader has not read (error, skipped, waiting): invoices still to come">${c.unread_count}</span>` : "" },
-    { key: "within", label: "Within budget (all time)", num: true, render: (c) => { const t = trackRecord(c); return t.budgeted ? `${t.within} of ${t.budgeted}` : ""; } },
+    { key: "within", label: "Within budget (all time)", num: true, render: (c) => { const t = trackRecord(c); return t.budgeted ? `<span title="Projects with invoices whose supplier costs are within the budget's share for the work done${t.noInvoices ? `; ${t.noInvoices} project${t.noInvoices === 1 ? " has" : "s have"} no invoice yet and ${t.noInvoices === 1 ? "is" : "are"} not counted` : ""}">${t.within} of ${t.budgeted}</span>` : ""; } },
     { key: "over", label: "Over budget", num: true, render: (c) => { const t = trackRecord(c); return t.over ? `<span class="neg">${t.over}</span>` : t.budgeted ? "0" : ""; } },
-    { key: "margin", label: "Margin so far (all time)", num: true, render: (c) => { const t = trackRecord(c); return t.avg == null ? "" : `<span class="${t.avg < 0 ? "neg" : ""}" title="The plain average of the projects' own margins so far (contract less what suppliers billed)${t.avgQuoted != null ? `; the sheet budgeted ${t.avgQuoted.toFixed(1)}% on average` : ""}">${t.avg.toFixed(1)}%</span>`; } },
+    { key: "margin", label: "Forecast margin (weighted)", num: true, render: (c) => { const t = trackRecord(c); return t.avg == null ? "" : `<span class="${t.avgQuoted != null && t.avg < t.avgQuoted ? "neg" : ""}" title="The projects' forecast margins (contract less the cost forecast at completion) weighted by contract value${t.avgQuoted != null ? `; the sheet budgeted ${t.avgQuoted.toFixed(1)}% weighted the same way` : ""}">${t.avg.toFixed(1)}%</span>`; } },
   ];
   const costProjectCols = () => [
     { key: "job_no", label: "Job", render: (pj) => esc(pj.job_no || "") },
@@ -800,11 +806,12 @@
     { key: "materials", label: "Materials", num: true, render: (pj) => pj.materials ? money(pj.materials) : "" },
     { key: "labour", label: "Labour", num: true, render: (pj) => pj.labour ? money(pj.labour) : "" },
     { key: "other_costs", label: "Other", num: true, render: (pj) => pj.other_costs ? money(pj.other_costs) : "" },
-    { key: "expenses", label: "Paid out", num: true, render: (pj) => `<b>${money(pj.expenses)}</b>` },
-    { key: "paid_out_to_date", label: "Paid out to date (all time)", num: true, render: (pj) => pj.paid_out_to_date != null ? `<a href="#" data-job-all="${esc(pj.name)}" title="Every supplier invoice on this project whatever its year — the budget columns work from this. Click to see them all, one by one.">${money(pj.paid_out_to_date)}</a>${pj.contract_full && pj.paid_out_to_date > pj.contract_full ? `<div class="neg small" title="The invoices on this project add up to more than its whole contract: a loss on the job, or an invoice linked to the wrong job — open the list and check.">more than the contract (${money(pj.contract_full, false)})</div>` : ""}` : "" },
+    { key: "expenses", label: "Supplier costs (billed)", num: true, render: (pj) => `<b>${money(pj.expenses)}</b>` },
+    { key: "paid_out_to_date", label: "Supplier costs to date (billed, all time)", num: true, render: (pj) => pj.paid_out_to_date != null ? `<a href="#" data-job-all="${esc(pj.name)}" title="Every supplier invoice on this project whatever its year — the budget columns work from this. Click to see them all, one by one.">${money(pj.paid_out_to_date)}</a>${pj.contract_full && pj.paid_out_to_date > pj.contract_full ? `<div class="neg small" title="The invoices on this project add up to more than its whole contract: a loss on the job, or an invoice linked to the wrong job — open the list and check.">more than the contract (${money(pj.contract_full, false)})</div>` : ""}` : "" },
     { key: "budget_cost", label: "Budgeted cost", num: true, render: (pj) => pj.budget_cost != null ? `<span title="Total × (1 − Budget Margin): the whole job's contract as the sheet first stated it (not a later year's carry-over), against every invoice on the job whatever its year">${money(pj.budget_cost)}</span>` : "" },
-    { key: "budget_left", label: "Left of budget (all time)", render: (pj) => pj.budget_cost != null && !pj.paid_out_to_date ? `<span class="muted" title="No supplier invoice on this project in the years counted: the whole budgeted cost is still there, but nothing can be said about it yet">no invoices yet</span>` : pj.budget_cost != null ? `<span class="${pj.budget_left < 0 ? "neg" : ""}">${money(pj.budget_left)}</span> ${progressCell(pj.budget_cost - pj.budget_left, pj.budget_cost)}` : "" },
-    { key: "margin_so_far_pct", label: "Margin so far", num: true, render: (pj) => pj.margin_so_far_pct == null || !pj.paid_out_to_date ? "" : `<span class="${pj.margin_so_far_pct < 0 ? "neg" : ""}" title="Contract less what suppliers billed so far${pj.quoted_margin != null ? `; the sheet budgeted ${pj.quoted_margin}%` : ""}">${pj.margin_so_far_pct}%${pj.quoted_margin != null ? ` <span class="muted small">(${pj.quoted_margin}%)</span>` : ""}</span>` },
+    { key: "budget_used_pct", label: "Budget used (all time)", render: (pj) => pj.budget_cost != null && !pj.paid_out_to_date ? `<span class="muted" title="No supplier invoice on this project in the years counted: the whole budgeted cost is still there, but nothing can be said about it yet">no invoices yet</span>` : pj.budget_cost != null ? `<span class="${pj.over_budget ? "neg" : ""}" title="Supplier costs to date against the budgeted cost${pj.pct_complete != null ? `; the job is ${pj.pct_complete}% complete by what has been billed to the client, so the budget's share for the work done is ${money(pj.budget_cost * pj.pct_complete / 100, false)}` : ""}${pj.over_budget ? " — over that share" : ""}">${pj.budget_used_pct}%${pj.pct_complete != null ? ` <span class="muted small">of budget · ${pj.pct_complete}% complete</span>` : ""}</span> ${progressCell(pj.budget_cost - pj.budget_left, pj.budget_cost)}` : "" },
+    { key: "budget_left", label: "Left of budget (all time)", render: (pj) => pj.budget_cost != null && !pj.paid_out_to_date ? "" : pj.budget_cost != null ? `<span class="${pj.budget_left < 0 ? "neg" : ""}">${money(pj.budget_left)}</span> ${progressCell(pj.budget_cost - pj.budget_left, pj.budget_cost)}` : "" },
+    { key: "forecast_margin_pct", label: "Forecast margin", num: true, render: (pj) => pj.forecast_margin_pct == null ? (pj.paid_out_to_date ? `<span class="muted small" title="No valuation billed to the client yet on the sheet, so the job's progress is unknown and no margin can be forecast">—</span>` : "") : `<span class="${pj.quoted_margin != null && pj.forecast_margin_pct < pj.quoted_margin ? "neg" : ""}" title="(contract − cost forecast at completion) / contract; the forecast is supplier costs so far ÷ ${pj.pct_complete}% complete = ${money(pj.forecast_cost, false)}${pj.quoted_margin != null ? `; the sheet budgeted ${pj.quoted_margin}%` : ""}">${pj.forecast_margin_pct}%${pj.quoted_margin != null ? ` <span class="muted small">(${pj.quoted_margin}%)</span>` : ""}</span>` },
   ];
   /** The proof Cormac asked for: month by month, the figure the turnover sheet carries for the job next to the
    *  supplier invoices dated that month, with those invoices listed, so every figure can be checked against the
@@ -822,7 +829,7 @@
     const totInv = rows.filter((r) => !r.before).reduce((a, r) => a + sumInv(r), 0);
     return `<div class="card" style="margin-bottom:14px"><div class="card-head"><div><h2>Spend by month</h2>
       <div class="sub">What suppliers billed on this job each month, before VAT, with every invoice of the month named so it can be opened and checked, and the running total beside it.</div></div></div>
-      <div class="table-scroll"><table><thead><tr><th>Month</th><th class="num">Supplier invoices</th><th class="num">Paid out to date</th><th>The invoices</th></tr></thead><tbody>
+      <div class="table-scroll"><table><thead><tr><th>Month</th><th class="num">Supplier invoices</th><th class="num">Costs to date (billed)</th><th>The invoices</th></tr></thead><tbody>
       ${rows.map((r) => { const s = sumInv(r); running += s; return `<tr class="${r.before ? "muted" : ""}"><td>${esc(monthLabel(r.month))}${r.before ? ` <span class="muted small">(before the period)</span>` : ""}</td><td class="num">${money(s)}</td><td class="num">${money(running)}</td>
         <td class="small">${r.invoices.map((d) => `${docLink(d)} <span class="muted">${d.date ? fmtDate(d.date) + " · " : ""}${d.counterparty ? esc(d.counterparty) + " · " : ""}${money(d.net_amount)}</span> ${previewBtn(d)}`).join("<br>")}</td></tr>`; }).join("")}
       <tr class="total-row"><td><b>Total</b></td><td class="num"><b>${money(before + totInv)}</b></td><td class="num"><b>${money(before + totInv)}</b></td><td class="small muted">${rows.reduce((a, r) => a + r.invoices.length, 0)} supplier invoices on this job${before > 0.005 ? `: ${money(before, false)} dated before the period, ${money(totInv, false)} in it` : ""}</td></tr>
@@ -832,9 +839,9 @@
     const cats = Object.entries(j.categories || {});
     const sup = j.by_supplier || [];
     const sh = j.sheet || {};
-    return `<div class="kvs">${j.contract_full && j.contract && Math.abs(j.contract_full - j.contract) > 1 ? kv("Contract (whole job)", j.contract_full) + kv("On this year's sheet (carry-over)", j.contract) : kv("Contract (Total on the sheet)", j.contract)}${kv("Budget margin (sheet)", j.quoted_margin == null ? null : `${j.quoted_margin}%`)}${kv("Paid out on this job", j.expenses)}${j.all_time && j.all_time.expenses !== j.expenses ? kv("Paid out to date (all time)", `${money(j.all_time.expenses)}<div class="muted small" style="font-weight:normal">every supplier invoice on this job whatever its date: the period's ${money(j.expenses, false)} plus ${money(j.all_time.expenses - j.expenses, false)} dated before it, listed under Spend by month</div>`) : ""}${kv("Materials", j.materials)}${kv("Labour", j.labour)}${kv("Other", j.other_costs)}${kv("Supplier invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}`)}</div>
+    return `<div class="kvs">${j.contract_full && j.contract && Math.abs(j.contract_full - j.contract) > 1 ? kv("Contract (whole job)", j.contract_full) + kv("On this year's sheet (carry-over)", j.contract) : kv("Contract (Total on the sheet)", j.contract)}${kv("Budget margin (sheet)", j.quoted_margin == null ? null : `${j.quoted_margin}%`)}${kv("Supplier costs (billed)", j.expenses)}${j.pct_complete != null ? kv("Complete (billed to the client ÷ contract)", `${j.pct_complete}%`) : ""}${j.budget_cost != null && j.paid_out_to_date == null ? "" : ""}${j.forecast_margin_pct != null ? kv("Forecast margin", `<span class="${j.quoted_margin != null && j.forecast_margin_pct < j.quoted_margin ? "neg" : ""}">${j.forecast_margin_pct}%</span><div class="muted small" style="font-weight:normal">cost forecast at completion ${money(j.forecast_cost, false)} = supplier costs so far ÷ ${j.pct_complete}% complete${j.quoted_margin != null ? `; the sheet budgeted ${j.quoted_margin}%` : ""}</div>`) : ""}${j.all_time && j.all_time.expenses !== j.expenses ? kv("Supplier costs to date (billed, all time)", `${money(j.all_time.expenses)}<div class="muted small" style="font-weight:normal">every supplier invoice on this job whatever its date: the period's ${money(j.expenses, false)} plus ${money(j.all_time.expenses - j.expenses, false)} dated before it, listed under Spend by month</div>`) : ""}${kv("Materials", j.materials)}${kv("Labour", j.labour)}${kv("Other", j.other_costs)}${kv("Supplier invoices", `${j.docs} from ${(j.suppliers || []).length} supplier${(j.suppliers || []).length === 1 ? "" : "s"}`)}</div>
       ${cats.length ? `<div class="muted small" style="margin-top:12px">By category: ${cats.map(([k, v]) => `${esc(label(k))} ${money(v, false)}`).join(" · ")}${j.categories && j.categories["not categorised"] ? ` — <span title="The reader gave these invoices no cost type and nothing in them tells it. Open one, set its category, and every invoice of that supplier follows.">not categorised: open one such invoice, set its category, and the supplier's other invoices follow</span>` : ""}</div>` : ""}
-      ${sup.length ? `<h3 style="margin:16px 0 6px">Spend by supplier</h3><div class="table-scroll">${tableHtml([
+      ${sup.length ? `<h3 style="margin:16px 0 6px">Spend by supplier</h3><p class="muted small" style="margin:0 0 6px">A supplier's name variants are one line. A cost type marked * was filled in by the app's rules (the supplier's other invoices, the words of the invoice, the supplier's name) rather than by the reader; set it on one invoice to correct the supplier's.</p><div class="table-scroll">${tableHtml([
         { key: "supplier", label: "Supplier", render: (s) => companyLink(s.supplier) },
         { key: "docs", label: "Invoices", num: true },
         { key: "materials", label: "Materials", num: true, render: (s) => s.materials ? money(s.materials) : "" },
@@ -911,6 +918,11 @@
         <div class="sub">${f.files} files · ${f.on_project} on a project · ${f.no_project} on no project · ${f.unread} not read yet · ${vatWord()}. The files on no project come first, then the ones not read yet. Click one for its figures, or Open for the file.</div></div></div>
         <div class="table-scroll">${tableHtml(docCols(true), docs, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing in this folder" })}</div></div>`;
     $("#folderBack").addEventListener("click", () => showView("clients"));
+    $$("#folder [data-assign]").forEach((b) => b.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      try { await api(`/api/documents/${b.dataset.assign}`, { method: "PATCH", body: JSON.stringify({ project: b.dataset.assignJob }) }); toast(`Put on ${jobLabel(b.dataset.assignJob)}`); openFolder(name); }
+      catch (err) { toast(err.message, 6000); }
+    }));
     $$("#folder [data-job]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJob(el.dataset.job); }));
     $$("#folder tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; openDoc(+tr.dataset.id); }));
     bindDocLinks($("#folder")); bindPreviews($("#folder"), docs); bindCompanies($("#folder"));
@@ -920,7 +932,7 @@
 
   const docCols = (withProject) => [
     { key: "date", label: "Date", render: (d) => d.date ? (d.undated ? `<span class="muted" title="No date on the document; placed by the file's date">~${fmtDate(d.date)}</span>` : fmtDate(d.date)) : "—" },
-    ...(withProject ? [{ key: "job", label: "Project", render: (d) => d.job ? `<a href="#" data-job="${esc(d.job)}">${esc(jobLabel(d.job))}</a>` : "" }] : []),
+    ...(withProject ? [{ key: "job", label: "Project", render: (d) => d.job ? `<a href="#" data-job="${esc(d.job)}">${esc(jobLabel(d.job))}</a>` : d.suggested_job ? `<span class="muted small">no job named ·</span> <button class="btn sm" data-assign="${d.id}" data-assign-job="${esc(d.suggested_job)}" title="This supplier's other invoices around the same date went to this project">Assign to ${esc(jobLabel(d.suggested_job))}</button>` : "" }] : []),
     { key: "group", label: "What", render: (d) => `<span class="chip ${d.group === "revenue" ? "in" : d.group === "unread" ? "warn" : d.group === "quotes" || d.group === "record" || d.group === "document" ? "pipe" : "out"}">${GROUPS[d.group] || label(d.group)}</span>` },
     { key: "counterparty", label: "Who", render: (d) => `${d.counterparty ? companyLink(d.counterparty) : ""}${d.category && COST_GROUPS.includes(d.group) ? `<div class="muted small" title="${d.category_from === "supplier" ? "Cost type taken from this supplier's other invoices" : d.category_from === "words" ? "Cost type told by words in the invoice" : d.category_from === "person" ? "A person, not a company, billing for materials: taken as a subcontractor (labour). Set the category on one invoice if that is wrong." : d.category_from === "name" ? "Cost type settled by the supplier's name (scaffolding, skips, hire, insurance, construction …). Set the category on one invoice if that is wrong." : (d.flags || []).includes("category_from_text") ? "Cost type told by the invoice's own text" : "Cost type the reader gave"}">${esc(label(d.category))}${d.category_from || (d.flags || []).includes("category_from_text") ? "*" : ""}</div>` : ""}` },
     { key: "name", label: "Document", render: (d) => `${d.group === "unread" ? esc(d.name) : docLink(d)}${d.document_number ? `<div class="muted small">${esc(d.document_number)}</div>` : ""}${d.summary ? `<div class="muted small">${esc(d.summary)}</div>` : ""}` },
@@ -1427,7 +1439,7 @@
   function applyPreset(p) {
     const now = new Date(); let from = null, to = null;
     if (p === "ytd") { from = `${now.getFullYear()}-01-01`; to = iso(now); }
-    else if (p === "last12") { const d = new Date(now.getFullYear(), now.getMonth() - 11, 1); from = iso(d); to = iso(now); }
+    else if (p === "last12") { const d = new Date(now); d.setDate(d.getDate() - 365); from = iso(d); to = iso(now); }  // today less a year, to today
     else if (p === "lastyear") { from = `${now.getFullYear() - 1}-01-01`; to = `${now.getFullYear() - 1}-12-31`; }
     else if (p === "q") { const qm = Math.floor(now.getMonth() / 3) * 3; from = iso(new Date(now.getFullYear(), qm, 1)); to = iso(now); }
     else if (p === "vat" || p === "vatprev") {  // Irish bi-monthly VAT periods: Jan–Feb, Mar–Apr, May–Jun, Jul–Aug, Sep–Oct, Nov–Dec
@@ -1449,7 +1461,8 @@
 
   // ------------------------------------------------------------ a year's sheet, straight away
   function renderYearButtons(years) {
-    $("#years").innerHTML = (years || []).map((y) => `<button data-year="${y}">${y}</button>`).join("");
+    years = (years || []).filter((y) => y <= new Date().getFullYear());  // a sheet for a future year is projections, not a period to pick
+    $("#years").innerHTML = years.map((y) => `<button data-year="${y}">${y}</button>`).join("");
     $("#yearsLabel").hidden = $("#years").hidden = !(years || []).length;
     $$("#years button").forEach((b) => b.addEventListener("click", () => openYear(+b.dataset.year)));
   }
