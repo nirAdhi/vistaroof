@@ -370,6 +370,7 @@ def get_config(request: Request) -> dict[str, Any]:
         "watch_interval_seconds": settings.get_int("watch_interval_seconds", 120),
         "auto_sync_minutes": settings.get_int("auto_sync_minutes", 0), "role": current_role(request), "version": db.ledger_version(),
         "full_dashboard": settings.get("full_dashboard") == "1", "code_updated": CODE_UPDATED, "read_from_year": settings.get_int("read_from_year", 0),
+        "llm_fallback": settings.llm_fallback_provider(), "gemini_key_count": len(settings.gemini_keys()),
         "user": current_identity(request).public(),  # type: ignore[union-attr]  (require_login guarantees a session)
     }
 

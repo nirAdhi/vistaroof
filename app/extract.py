@@ -587,7 +587,7 @@ def _validate_small(obj: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-_REVERSE_CHARGE = re.compile(r"vat\s+(?:to\s+be\s+)?(?:applied|accounted\s+for|paid|payable|chargeable)\s+by\s+(?:the\s+)?(?:princip(?:al|le)|main)\s+contractor|reverse\s+charge|\brct\b", re.I)
+_REVERSE_CHARGE = re.compile(r"vat\s+(?:to\s+be\s+)?(?:applied|accounted\s+for|paid|payable|chargeable)\s+by\s+(?:the\s+)?(?:princip(?:al|le)|main)(?:\s+contractor)?|reverse\s+charge|\brct\b|relevant\s+contracts?\s+tax", re.I)
 
 
 def reconcile_type(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
@@ -740,7 +740,7 @@ def fill_vat(fields: dict[str, Any], text: str) -> dict[str, Any]:
 
 
 _STATEMENT_NAME = re.compile(r"\bstatement\b", re.I)
-_STATEMENT_TEXT = re.compile(r"\b(?:statement\s+of\s+account|account\s+statement|customer\s+statement|statement\s+date|statement\s+period)\b", re.I)
+_STATEMENT_TEXT = re.compile(r"\b(?:statement\s+of\s+account|account\s+statement|customer\s+statement|supplier\s+statement|statement\s+date|statement\s+period|statement\s+of\s+accounts?)\b", re.I)
 _INVOICE_WORD = re.compile(r"\b(?:tax\s+invoice|invoice\s*(?:no|nr|number|#|date)|invoice:)", re.I)
 
 
@@ -748,24 +748,115 @@ _INVOICE_SURE = re.compile(r"\b(?:tax\s+invoice|invoice\s*(?:no|nr|number|#|date
 _QUOTE_SURE = re.compile(r"\b(?:quotation|quote\s*(?:no|nr|number|ref|#|:)|estimate|proposal|valid\s+(?:for|until)|pro\s*-?\s*forma|not\s+an?\s+(?:tax\s+)?invoice|tender)\b", re.I)
 
 
+NOT_INVOICE_TYPES = ("quote_estimate", "proforma_invoice", "other", "delivery_note", "purchase_order", "contract_agreement", "certificate_compliance", "remittance_advice")
+_CREDIT_TEXT = re.compile(r"\b(?:credit\s+(?:memo|note)|sales\s+credit)\b", re.I)
+_CREDIT_NUMBER = re.compile(r"^(?:SPCM|CM|CN|CR|CRN)[-\s]?\d", re.I)
+
+
 def quote_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
-    """The reader calls an invoice a quote now and then. When the document's own text says invoice — an invoice
-    number or date, a payment due date, an amount due, "Total EUR", "Total payable" — and nothing in it says quote,
-    estimate, proposal, pro forma or "valid until", it is an invoice: a supplier's when the money goes out (or the
-    reader named a supplier), the company's own when the money comes in. Fields after ``derive``; flagged."""
-    if fields.get("doc_type") not in ("quote_estimate", "proforma_invoice") or not text:
+    """The reader calls an invoice a quote, a "document", a delivery note now and then, and its figures are then
+    dropped. When the document's own text says invoice — an invoice number or date, a payment due date, an amount
+    due, "Total EUR", "Total payable" — and nothing in it says quote, estimate, proposal, pro forma or "valid until",
+    it is an invoice: a supplier's when the money goes out (or the reader named a supplier), the company's own when
+    the money comes in. Its figures are the reader's when it gave them, else the document's own total line or VAT
+    box. Fields after ``derive``; flagged ``type_from_text`` (and ``needs_review`` when no figure could be found)."""
+    if fields.get("doc_type") not in NOT_INVOICE_TYPES or not text:
         return fields
     head = text[:3000]
     if not _INVOICE_SURE.search(head) or _QUOTE_SURE.search(head):
         return fields
     money_in = fields.get("direction") == "money_in" or fields.get("counterparty_role") == "customer"
-    out = derive({**fields, "doc_type": "sales_invoice" if money_in else "supplier_invoice", "direction": "money_in" if money_in else "money_out",
-                  "counterparty_role": "customer" if money_in else "supplier",
-                  "flags": [f for f in (fields.get("flags") or []) if f != "type_from_text"] + ["type_from_text"],
+    figures = {"subtotal": fields.get("subtotal"), "vat_amount": fields.get("vat_amount"), "total": fields.get("total")}
+    if figures["total"] is None and figures["subtotal"] is None:  # the reader gave no figure: the document's own
+        stated = textract.invoice_total(text)
+        triple = textract.vat_triple(text)
+        if triple:
+            figures = {"subtotal": triple[0], "vat_amount": triple[1], "total": triple[2]}
+        elif stated is not None:
+            figures = {"subtotal": stated if _REVERSE_CHARGE.search(text) else None, "vat_amount": 0.0 if _REVERSE_CHARGE.search(text) else None, "total": stated}
+    flags = [f for f in (fields.get("flags") or []) if f not in ("type_from_text", "needs_review")] + ["type_from_text"]
+    if figures["total"] is None and figures["subtotal"] is None:
+        flags.append("needs_review")  # an invoice by its words, with no figure anywhere: someone must look
+    out = derive({**fields, **figures, "doc_type": "sales_invoice" if money_in else "supplier_invoice", "direction": "money_in" if money_in else "money_out",
+                  "counterparty_role": "customer" if money_in else "supplier", "flags": flags,
                   "summary": ("Invoice from " + (fields.get("counterparty") or "the supplier") + " to the company" if not money_in else "Invoice issued by the company to " + (fields.get("counterparty") or "the customer"))
-                             + " (the reader called it a quote; the document says invoice: an invoice number, a due date, a total payable)."})
+                             + f" (the reader called it {fields.get('doc_type', 'other').replace('_', ' ')}; the document says invoice: an invoice number, a due date, a total payable)."})
     out["raw"] = fields.get("raw")
     return out
+
+
+def credit_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
+    """A credit note read as an invoice would be added where it should be taken off. "Credit memo" / "credit note"
+    in the head of the text, or a number like SPCM-000777 / CN-123, makes it a credit note: the same money with the
+    opposite sign (``derive``). Fields after ``derive``; flagged."""
+    if fields.get("doc_type") not in ("supplier_invoice", "sales_invoice"):
+        return fields
+    number = str(fields.get("document_number") or "")
+    if not (_CREDIT_TEXT.search((text or "")[:1500]) or _CREDIT_NUMBER.match(number.strip())):
+        return fields
+    out = derive({**fields, "doc_type": "credit_note", "flags": [f for f in (fields.get("flags") or []) if f != "type_from_text"] + ["type_from_text"],
+                  "summary": "Credit note from " + (fields.get("counterparty") or "the supplier") + ": taken off the costs, not added. " + (fields.get("summary") or "")})
+    out["raw"] = fields.get("raw")
+    return out
+
+
+_HEADER_LIKE = re.compile(r"^(?:unit|vat|rate|qty|quantity|description|total|net|amount|date|invoice|item|price|code|ref|no|c\d{3}(?:\.\w+)?)(?:\s+(?:unit|vat|rate|qty|quantity|description|total|net|amount|date|price|code|ref|no))*$", re.I)
+_EMAIL_DOMAIN = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)")
+_NUMBER_PREFIX = re.compile(r"^([A-Za-z]{2,6})[-\s]?\d")
+
+
+def _company_names() -> list[str]:
+    names = {(settings.get("company_name") or "").strip().lower()}
+    for n in list(names):
+        for w in (" limited", " ltd", " ltd.", " plc"):
+            if n.endswith(w):
+                names.add(n[: -len(w)].strip())
+        names.add(n.replace(" limited", " ltd"))
+    return [n for n in names if len(n) > 3]
+
+
+def is_company(name: str | None) -> bool:
+    """Whether a counterparty is the company itself (its name with or without Limited / Ltd)."""
+    n = (name or "").strip().lower()
+    if not n:
+        return False
+    for w in (" limited", " ltd.", " ltd", " plc"):
+        if n.endswith(w):
+            n = n[: -len(w)].strip()
+    return any(n == c or n == c.replace(" limited", "").replace(" ltd", "").strip() for c in _company_names())
+
+
+def supplier_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
+    """The supplier field must name the other party. The company's own name there (a merchant's "Sales Invoice" with
+    "the company" in the To box), a table header ("Unit Vat Rate") or a job code ("C238") is the reader's mistake:
+    the supplier is then the one the text's e-mail domain or the invoice number's prefix has been seen with before
+    (learnt from the documents read correctly), else none, flagged ``supplier_unknown`` so it is looked at. A good
+    supplier name teaches the domain and the prefix for next time."""
+    if fields.get("treatment") not in ("expense", "revenue"):
+        return fields
+    who = (fields.get("counterparty") or "").strip()
+    bad = not who or is_company(who) or bool(_HEADER_LIKE.match(who)) or len(who) < 3
+    domains = {d.lower() for d in _EMAIL_DOMAIN.findall(text or "")}
+    m = _NUMBER_PREFIX.match(str(fields.get("document_number") or "").strip())
+    prefix = m.group(1).upper() if m else None
+    if not bad:
+        settings.learn_supplier(who, domains, prefix)
+        return fields
+    learnt = settings.known_supplier(domains, prefix)
+    flags = [f for f in (fields.get("flags") or []) if f != "supplier_unknown"]
+    if learnt:
+        return {**fields, "counterparty": learnt, "flags": flags + ["supplier_from_text"]}
+    return {**fields, "counterparty": None, "flags": flags + ["supplier_unknown"]}
+
+
+def tidy_number(fields: dict[str, Any]) -> dict[str, Any]:
+    """An invoice number is text: "163.00" (a float the reader made of it) is "163"."""
+    n = fields.get("document_number")
+    if isinstance(n, (int, float)):
+        n = str(int(n)) if float(n) == int(n) else str(n)
+    elif isinstance(n, str) and re.fullmatch(r"\d+\.0+", n.strip()):
+        n = n.strip().split(".")[0]
+    return {**fields, "document_number": n} if n != fields.get("document_number") else fields
 
 
 def statement_guard(name: str, fields: dict[str, Any], text: str = "") -> dict[str, Any]:
@@ -774,9 +865,10 @@ def statement_guard(name: str, fields: dict[str, Any], text: str = "") -> dict[s
     counts nothing, with the reason in its summary. Bank statements are already their own type."""
     if fields.get("doc_type") not in ("supplier_invoice", "sales_invoice"):
         return fields
-    head = (text or "")[:600]
+    head = (text or "")[:1200]
+    aged = len(re.findall(r"\b(?:30|60|90|120)\s*days?\b|\bbalance\s+(?:b/?f|brought\s+forward|outstanding|due)\b|\bamount\s+outstanding\b|\baged\b", head, re.I)) >= 2
     looks = (_STATEMENT_NAME.search(name or "") and not re.search(r"invoice", name or "", re.I)) or \
-            (_STATEMENT_TEXT.search(head) and not _INVOICE_WORD.search(head))
+            bool(_STATEMENT_TEXT.search(head)) or aged  # "Customer Statement" at the top settles it whatever columns follow
     if not looks:
         return fields
     out = derive({**fields, "doc_type": "other", "direction": "none", "payment_status": "not_applicable", "subtotal": None, "vat_amount": None,
@@ -846,7 +938,11 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
         if fixed.get("doc_type") != fields.get("doc_type"):
             fields = fixed
     text = plain_text(meta, content)
+    fields = tidy_number(fields)
     fields = quote_guard(fields, text)  # before the figures: a quote's figures count nothing, an invoice's do
+    fields = credit_guard(fields, text)
+    fields = statement_guard(meta.name, fields, text)  # a statement read as an invoice counts nothing
+    fields = supplier_guard(fields, text)
     fields = apply_text_total(fields, text)
     fields = category_from_text(fields, text)
     fields["site_split"] = textract.site_sections(text, fields.get("total"))

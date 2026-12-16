@@ -233,7 +233,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 6  # bump when the text scan learns something new, so files scanned before get the new pass (6: a "quote" whose text says invoice is an invoice)
+SCAN_VERSION = 7  # bump when the text scan learns something new, so files scanned before get the new pass (7: invoices typed as documents, credit notes, statements, the company as its own supplier)
 
 
 def _doubtful(row: dict[str, Any], text: str) -> bool:
@@ -285,12 +285,14 @@ def _scan_refs(src: dict[str, Any]) -> int:
         try:
             text = extract.plain_text(meta, textract.fetch_part(source, meta))
             refs = jobs.refs_in_text(text, jobs=jd)
-            if row.get("doc_type") in ("quote_estimate", "proforma_invoice") and not row.get("overridden"):
-                asinv = extract.quote_guard({"doc_type": row["doc_type"], "direction": row.get("direction"), "counterparty": row.get("counterparty"), "counterparty_role": row.get("counterparty_role"),
-                                             "subtotal": row.get("subtotal"), "vat_amount": row.get("vat_amount"), "total": row.get("total"), "flags": [], "summary": row.get("summary")}, text)
-                if asinv.get("doc_type") != row["doc_type"]:
-                    db.set_type(row["id"], asinv, "type_from_text")  # the document says invoice: it counts as one from now on
-                    row = {**row, "treatment": asinv.get("treatment"), "total": asinv.get("total"), "subtotal": asinv.get("subtotal"), "vat_amount": asinv.get("vat_amount"), "net_amount": asinv.get("net_amount")}
+            if not row.get("overridden"):
+                stored_fields = {"doc_type": row.get("doc_type"), "direction": row.get("direction"), "treatment": row.get("treatment"), "counterparty": row.get("counterparty"),
+                                 "counterparty_role": row.get("counterparty_role"), "document_number": row.get("document_number"), "subtotal": row.get("subtotal"),
+                                 "vat_amount": row.get("vat_amount"), "total": row.get("total"), "net_amount": row.get("net_amount"), "flags": [], "summary": row.get("summary")}
+                judged = extract.supplier_guard(extract.statement_guard(row["name"], extract.credit_guard(extract.quote_guard(extract.tidy_number(stored_fields), text), text), text), text)
+                if any(judged.get(k) != stored_fields.get(k) for k in ("doc_type", "treatment", "counterparty", "document_number", "total", "subtotal")):
+                    db.set_type(row["id"], judged, "type_from_text")  # the document says what it is: invoice, credit note, statement; who sent it
+                    row = {**row, "treatment": judged.get("treatment"), "total": judged.get("total"), "subtotal": judged.get("subtotal"), "vat_amount": judged.get("vat_amount"), "net_amount": judged.get("net_amount")}
             if not row.get("overridden") and row.get("treatment") in ("revenue", "expense"):
                 try:
                     flags = json.loads(row.get("flags") or "[]")
@@ -544,6 +546,10 @@ def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[
         return "error"
     except Exception as exc:
         msg = f"{type(exc).__name__}: {str(exc)[:400]}"
+        if "quota" in msg.lower() or "resource_exhausted" in msg.lower():
+            db.set_status(doc_id, "pending", "waiting: the reader's quota is used up; the next sync tries again")  # not the file's fault, not counted
+            _bump("skipped")
+            return (result := "pending")
         attempts = db.mark_error(doc_id, msg)  # counted: after MAX_ATTEMPTS the sync stops retrying this file
         _note_error(meta.name, msg)
         log.warning("failed to read %s (attempt %d): %s", meta.name, attempts, msg)

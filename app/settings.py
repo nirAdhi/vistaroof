@@ -149,6 +149,39 @@ def has_api_key() -> bool:
     return looks_like_key(get("anthropic_api_key"))
 
 
+def learn_supplier(name: str, domains: set[str], prefix: str | None) -> None:
+    """Remember which supplier an e-mail domain and an invoice-number prefix belong to (first seen wins), so a
+    document whose supplier the reader got wrong can be put right from its own text."""
+    if not name or not (domains or prefix):
+        return
+    try:
+        known = json.loads(get("supplier_hints") or "{}")
+    except ValueError:
+        known = {}
+    changed = False
+    for d in domains:
+        if d and d not in ("gmail.com", "outlook.com", "hotmail.com", "yahoo.com", "icloud.com") and f"@{d}" not in known:
+            known[f"@{d}"] = name; changed = True
+    if prefix and len(prefix) >= 3 and f"#{prefix}" not in known:
+        known[f"#{prefix}"] = name; changed = True
+    if changed:
+        set_value("supplier_hints", json.dumps(known)[:20000])
+
+
+def known_supplier(domains: set[str], prefix: str | None) -> str | None:
+    """The supplier an e-mail domain or an invoice-number prefix was seen with, or None."""
+    try:
+        known = json.loads(get("supplier_hints") or "{}")
+    except ValueError:
+        return None
+    for d in domains:
+        if f"@{d}" in known:
+            return known[f"@{d}"]
+    if prefix and f"#{prefix}" in known:
+        return known[f"#{prefix}"]
+    return None
+
+
 def gemini_keys() -> list[str]:
     """The Gemini keys to use, the main one first, then the extra ones (Admin → Document reader → "More keys", one
     per line): the next takes over when one runs out of quota (``gemini.generate_pooled``)."""

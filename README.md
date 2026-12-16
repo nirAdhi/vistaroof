@@ -262,6 +262,20 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**The money going in is checked against the document (review of 2026-12-16).** Four guards run on
+every read and, in the sync's text pass, on every document read before (``SCAN_VERSION`` 7): an invoice
+typed as a "document", delivery note, quote or pro forma by the reader becomes a supplier invoice when its
+text says invoice, its figures taken from its own total line or VAT box when the reader gave none
+(``needs_review`` when none can be found); a credit note read as an invoice ("credit memo" in the text, a
+number like SPCM-000777) becomes a credit note and is taken off; a supplier statement ("Customer
+Statement" at the top, an aged-balance table) counts nothing whatever columns follow; the company's own
+name, a table header ("Unit Vat Rate") or a job code in the supplier field is replaced by the supplier the
+document's e-mail domain or invoice-number prefix was seen with before (``settings.learn_supplier``), else
+cleared and flagged ``supplier_unknown``. Invoice numbers are text ("163.00" is "163"). A reader's quota
+failure leaves the file waiting for the next sync, not in error. Every page uses the folders' "not read"
+count; a client's and a project's page say how many files naming them are not read yet; the AI badge
+names the fallback reader and its keys.
+
 **A "quote" whose text says invoice is an invoice.** The reader calls an invoice a quote now and then.
 When the document's own text carries an invoice number or date, a payment due date, an amount due,
 "Total EUR" or "Total payable", and nothing in it says quotation, estimate, proposal, pro forma, tender

@@ -119,6 +119,29 @@ def test_a_quote_whose_text_says_invoice_is_an_invoice(fresh_db):
     assert (row["doc_type"], row["treatment"], row["net_amount"]) == ("supplier_invoice", "expense", 8000.0) and "type_from_text" in row["flags"]
 
 
+def test_credit_notes_statements_and_the_company_as_its_own_supplier_are_put_right(fresh_db, admin):
+    from app import db
+    settings.set_value("company_name", "The Roof Company Limited")
+    inv = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "counterparty": "Roof Supply Ltd", "counterparty_role": "supplier", "document_number": "SPCM-000777", "subtotal": 106.0, "vat_amount": 24.38, "total": 130.38, "flags": []})
+    cn = extract.credit_guard(inv, "SALES CREDIT MEMO SPCM-000777\nCredit for overcharge on SPI-000111\nTotal 130.38")
+    assert (cn["doc_type"], cn["sign"], cn["treatment"]) == ("credit_note", -1, "expense") and cn["net_amount"] == 106.0  # taken off, not added
+    plain_inv = extract.derive({**inv, "document_number": "SPI-000111"})
+    assert extract.credit_guard(plain_inv, "SALES INVOICE SPI-000111\nTotal 130.38") is plain_inv  # an invoice stays one
+    st = extract.statement_guard("statement_1.pdf", inv, "Customer Statement\nAccount: THE ROOF COMPANY\nInvoice No   Date   Amount\nSI-100 ... 30 days 60 days 90 days\nBalance 1,234.50")
+    assert st["treatment"] == "none" and "statement_not_invoice" in st["flags"]  # "Customer Statement" at the top settles it whatever columns follow
+    swapped = extract.supplier_guard(extract.derive({**inv, "counterparty": "The Roof Company Ltd"}), "Sales Invoice SPI-000222\nTo: The Roof Company\nThanks for your order")
+    assert swapped["counterparty"] is None and "supplier_unknown" in swapped["flags"]  # the company is not its own supplier; nothing learnt yet
+    extract.supplier_guard(plain_inv, "SALES INVOICE SPI-000111\nFrom Roof Supply Ltd, accounts@roofsupply.example")  # a good one teaches the domain and the prefix
+    learnt = extract.supplier_guard(extract.derive({**inv, "counterparty": "Unit Vat Rate", "document_number": "SPI-000222"}), "Sales Invoice SPI-000222\nqueries: accounts@roofsupply.example")
+    assert learnt["counterparty"] == "Roof Supply Ltd" and "supplier_from_text" in learnt["flags"]  # a table header as the supplier: the e-mail domain names IKO
+    assert extract.supplier_guard(extract.derive({**inv, "counterparty": "C238", "document_number": "SPI-9"}), "no e-mail here")["counterparty"] == "Roof Supply Ltd"  # the SPI prefix does too
+    assert extract.tidy_number({"document_number": 163.0})["document_number"] == "163" and extract.tidy_number({"document_number": "163.00"})["document_number"] == "163" and extract.tidy_number({"document_number": "INV-7"})["document_number"] == "INV-7"
+    doc = extract.quote_guard(extract.derive({"doc_type": "other", "direction": "none", "counterparty": "Membrane Co", "flags": []}), "INVOICE\nInvoice number 77002\nDue date 30/09/2026\nSubtotal 66.00\nVAT 23% 15.18\nTotal EUR 81.18")
+    assert (doc["doc_type"], doc["treatment"], doc["subtotal"], doc["vat_amount"], doc["total"]) == ("supplier_invoice", "expense", 66.0, 15.18, 81.18)  # a "document" that is an invoice, figures from its own VAT box
+    bare = extract.quote_guard(extract.derive({"doc_type": "other", "direction": "none", "counterparty": "Merchant Co", "flags": []}), "INVOICE\nInvoice number 77001\nDue date 30/09/2026\nsee attached")
+    assert bare["doc_type"] == "supplier_invoice" and "needs_review" in bare["flags"] and bare["treatment"] == "none"  # an invoice by its words with no figure anywhere: flagged, counted nowhere
+
+
 def test_an_invoice_type_follows_the_money(fresh_db):
     from app import db
     base = {"doc_type": "sales_invoice", "direction": "money_out", "counterparty": "J Roofer", "counterparty_role": "customer", "summary": "Invoice issued by the company to a customer (J Roofer)", "flags": []}
