@@ -281,6 +281,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "records": sum(1 for r in rows if r["group"] == "record"),
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
                                 **_budget_cost(j.get("contract_full") or contract, quoted, all_time["expenses"]), "paid_out_to_date": all_time["expenses"],
+                                "contract_full": j.get("contract_full") or contract,  # the whole job's contract, the budget columns' basis
                                 **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in COST_GROUPS),  # supplier invoices
                                 "sales_docs": sum(1 for r in rows if r["group"] in ("invoice", "quotes")),  # the invoices Cormac sent, and quotes: listed, not costs
                                 "categories": _by_category(rows), "by_supplier": _by_supplier(rows),

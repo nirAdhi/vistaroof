@@ -798,9 +798,9 @@
     { key: "labour", label: "Labour", num: true, render: (pj) => pj.labour ? money(pj.labour) : "" },
     { key: "other_costs", label: "Other", num: true, render: (pj) => pj.other_costs ? money(pj.other_costs) : "" },
     { key: "expenses", label: "Paid out", num: true, render: (pj) => `<b>${money(pj.expenses)}</b>` },
-    { key: "paid_out_to_date", label: "Paid out to date", num: true, render: (pj) => pj.paid_out_to_date != null && pj.paid_out_to_date !== pj.expenses ? `<span title="All of this project's supplier invoices, whatever their date; the budget columns work from this">${money(pj.paid_out_to_date)}</span>` : "" },
+    { key: "paid_out_to_date", label: "Paid out to date (all time)", num: true, render: (pj) => pj.paid_out_to_date != null ? `<a href="#" data-job-all="${esc(pj.name)}" title="Every supplier invoice on this project whatever its year — the budget columns work from this. Click to see them all, one by one.">${money(pj.paid_out_to_date)}</a>${pj.contract_full && pj.paid_out_to_date > pj.contract_full ? `<div class="neg small" title="The invoices on this project add up to more than its whole contract: a loss on the job, or an invoice linked to the wrong job — open the list and check.">more than the contract (${money(pj.contract_full, false)})</div>` : ""}` : "" },
     { key: "budget_cost", label: "Budgeted cost", num: true, render: (pj) => pj.budget_cost != null ? `<span title="Total × (1 − Budget Margin): the whole job's contract as the sheet first stated it (not a later year's carry-over), against every invoice on the job whatever its year">${money(pj.budget_cost)}</span>` : "" },
-    { key: "budget_left", label: "Left of budget", render: (pj) => pj.budget_cost != null ? `<span class="${pj.budget_left < 0 ? "neg" : ""}">${money(pj.budget_left)}</span> ${progressCell(pj.budget_cost - pj.budget_left, pj.budget_cost)}` : "" },
+    { key: "budget_left", label: "Left of budget (all time)", render: (pj) => pj.budget_cost != null ? `<span class="${pj.budget_left < 0 ? "neg" : ""}">${money(pj.budget_left)}</span> ${progressCell(pj.budget_cost - pj.budget_left, pj.budget_cost)}` : "" },
     { key: "margin_so_far_pct", label: "Margin so far", num: true, render: (pj) => pj.margin_so_far_pct == null ? "" : `<span class="${pj.margin_so_far_pct < 0 ? "neg" : ""}" title="Contract less what suppliers billed so far${pj.quoted_margin != null ? `; the sheet budgeted ${pj.quoted_margin}%` : ""}">${pj.margin_so_far_pct}%${pj.quoted_margin != null ? ` <span class="muted small">(${pj.quoted_margin}%)</span>` : ""}</span>` },
   ];
   /** The proof Cormac asked for: month by month, the figure the turnover sheet carries for the job next to the
@@ -963,6 +963,7 @@
         <div class="table-scroll">${tableHtml(docCols(true), shown, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing linked with this client in the period" })}</div></div>`;
     $("#clientBack").addEventListener("click", () => showView("clients"));
     $$("#client [data-job]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJob(el.dataset.job); }));
+    $$("#client [data-job-all]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJobAllTime(el.dataset.jobAll); }));
     $$("#client tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; openDoc(+tr.dataset.id); }));
     bindDocLinks($("#client")); bindPreviews($("#client"), shown); bindCompanies($("#client"));
     makeSortable($("#client"));
@@ -970,6 +971,17 @@
   }
 
   // ------------------------------------------------------------ one project: its figures from the workbook and its invoices
+  /** A project with every year's invoices: the period set to All time first (the budget columns are all time). */
+  async function openJobAllTime(name) {
+    state.range = { from: null, to: null, preset: "all" };
+    $("#fromDate").value = ""; $("#toDate").value = "";
+    $$("#presets button").forEach((b) => b.classList.toggle("active", b.dataset.range === "all"));
+    $$("#years button").forEach((b) => b.classList.toggle("active", false));
+    state.year = null;
+    await refresh();
+    await openJob(name);
+  }
+
   async function openJob(name) {
     state.job = name;
     const p = vatQuery(new URLSearchParams({ name }));
