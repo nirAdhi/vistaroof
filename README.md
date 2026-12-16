@@ -282,8 +282,10 @@ actual cost; its only cost figure is planned: Total × (1 − Budget Margin) for
 (``analytics._budget_cost`` → ``budget_cost``). The whole contract is the largest figure any year's sheet
 gave the job (``contract_full`` in the job directory): a job carried into a later year is re-listed there
 with only its carry-over as "Total Contract / Carry Over", and a budget worked from that sliver against
-every invoice ever on the job can only come out over. The budget columns on a client's rows are labelled
-"(all time)": "Paid out to date" opens the project with All time selected so the invoices behind it can be
+every invoice ever on the job can only come out over. A project with no supplier invoice in the years counted reads "no invoices
+yet" with no margin, and is neither within nor over budget in the client's track record. A project's page
+names the whole contract beside the year's carry-over when they differ. The budget columns on a client's
+rows are labelled "(all time)": "Paid out to date" opens the project with All time selected so the invoices behind it can be
 checked one by one, and when they add up to more than the whole contract the row says so — a loss on the
 job, or an invoice linked to the wrong job. A client's project rows show that budgeted cost beside
 what the supplier invoices on the project add up to so far (all time), what is left of the budget
