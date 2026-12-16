@@ -253,6 +253,14 @@ name settle its cost type over the reader's label (``categorise.name_category``:
 insurance, accountants, fuel, construction / contractors / roofing → subcontractor), starred on the row,
 weaker only than a category set by hand. The supplier's window gives the invoice itself most of the room.
 
+**A "quote" whose text says invoice is an invoice.** The reader calls an invoice a quote now and then.
+When the document's own text carries an invoice number or date, a payment due date, an amount due,
+"Total EUR" or "Total payable", and nothing in it says quotation, estimate, proposal, pro forma, tender
+or "valid until", ``extract.quote_guard`` makes it an invoice — a supplier's with the money going out, or
+the company's own with the money coming in — so its figures count; flagged ``type_from_text``. The same
+verdict runs over the files read before in the sync's text pass (``db.set_type``), never on a hand-corrected
+row.
+
 **An invoice's type follows the money.** The small reader calls a subcontractor's invoice to the company
 a "sales invoice" while saying the money goes out, and echoes "issued by the company to a customer" in
 its summary — wrong on the page even though the figure was counted as a cost. ``extract.reconcile_type``

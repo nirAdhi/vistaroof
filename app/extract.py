@@ -744,6 +744,30 @@ _STATEMENT_TEXT = re.compile(r"\b(?:statement\s+of\s+account|account\s+statement
 _INVOICE_WORD = re.compile(r"\b(?:tax\s+invoice|invoice\s*(?:no|nr|number|#|date)|invoice:)", re.I)
 
 
+_INVOICE_SURE = re.compile(r"\b(?:tax\s+invoice|invoice\s*(?:no|nr|number|#|date)\b|invoice:|payment\s+due|due\s+date|amount\s+due|total\s+due|invoice\s+total|total\s+payable|total\s*(?:eur|€)|this\s+is\s+a\s+pdf\s+rendering\s+of\s+an\s+electronic\s+invoice)", re.I)
+_QUOTE_SURE = re.compile(r"\b(?:quotation|quote\s*(?:no|nr|number|ref|#|:)|estimate|proposal|valid\s+(?:for|until)|pro\s*-?\s*forma|not\s+an?\s+(?:tax\s+)?invoice|tender)\b", re.I)
+
+
+def quote_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
+    """The reader calls an invoice a quote now and then. When the document's own text says invoice — an invoice
+    number or date, a payment due date, an amount due, "Total EUR", "Total payable" — and nothing in it says quote,
+    estimate, proposal, pro forma or "valid until", it is an invoice: a supplier's when the money goes out (or the
+    reader named a supplier), the company's own when the money comes in. Fields after ``derive``; flagged."""
+    if fields.get("doc_type") not in ("quote_estimate", "proforma_invoice") or not text:
+        return fields
+    head = text[:3000]
+    if not _INVOICE_SURE.search(head) or _QUOTE_SURE.search(head):
+        return fields
+    money_in = fields.get("direction") == "money_in" or fields.get("counterparty_role") == "customer"
+    out = derive({**fields, "doc_type": "sales_invoice" if money_in else "supplier_invoice", "direction": "money_in" if money_in else "money_out",
+                  "counterparty_role": "customer" if money_in else "supplier",
+                  "flags": [f for f in (fields.get("flags") or []) if f != "type_from_text"] + ["type_from_text"],
+                  "summary": ("Invoice from " + (fields.get("counterparty") or "the supplier") + " to the company" if not money_in else "Invoice issued by the company to " + (fields.get("counterparty") or "the customer"))
+                             + " (the reader called it a quote; the document says invoice: an invoice number, a due date, a total payable)."})
+    out["raw"] = fields.get("raw")
+    return out
+
+
 def statement_guard(name: str, fields: dict[str, Any], text: str = "") -> dict[str, Any]:
     """A supplier's statement of account lists invoices already counted; it is not an invoice. When the file name
     says "statement" (and not "invoice"), or the head of the text does, an invoice verdict becomes a document that
@@ -822,6 +846,7 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
         if fixed.get("doc_type") != fields.get("doc_type"):
             fields = fixed
     text = plain_text(meta, content)
+    fields = quote_guard(fields, text)  # before the figures: a quote's figures count nothing, an invoice's do
     fields = apply_text_total(fields, text)
     fields = category_from_text(fields, text)
     fields["site_split"] = textract.site_sections(text, fields.get("total"))

@@ -322,7 +322,7 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='error') AS error_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='skipped') AS skipped_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status IN ('pending', 'processing')) AS waiting_count,
-                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 5) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
+                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 6) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
                FROM sources s ORDER BY s.position IS NULL, s.position, s.id"""  # the card order is the sync order (sync.start)
         ).fetchall()
         # the last run of each source, for the card's "100% complete · N read · finished at" line
@@ -594,7 +594,7 @@ def documents_without_refs(source_ref: int, limit: int = 100000, scan_version: i
     with connect() as conn:
         rows = conn.execute(
             "SELECT id, source, source_ref, source_id, name, mime, folder, web_link, size, modified_at, treatment, total, subtotal, vat_amount, net_amount, flags, overridden, "
-            "category, counterparty, summary FROM documents "
+            "category, counterparty, summary, doc_type, direction, counterparty_role FROM documents "
             "WHERE source_ref=? AND status='done' AND (text_refs IS NULL OR site_split IS NULL OR COALESCE(scan_version, 0) < ?) AND model != ? AND source != 'demo' AND source_id NOT LIKE ? "
             "ORDER BY modified_at DESC LIMIT ?",
             (source_ref, scan_version, MANUAL_MODEL, "%" + SHEET_SEP + "%", limit),
@@ -607,6 +607,26 @@ def set_text_refs(doc_id: int, refs: str, site_split: list[dict[str, Any]] | Non
     whatever was found. A hand-corrected row keeps its project but gets the references too."""
     with connect() as conn:
         conn.execute("UPDATE documents SET text_refs=?, site_split=?, scan_version=? WHERE id=?", (refs, json.dumps(site_split or []), scan_version, doc_id))
+
+
+def set_type(doc_id: int, fields: dict[str, Any], flag: str) -> bool:
+    """A stored document's type, direction, treatment, sign, role, summary and figures as a text guard decided
+    (quote → invoice); a hand-corrected row is left. Returns whether written."""
+    with connect() as conn:
+        row = conn.execute("SELECT overridden, flags FROM documents WHERE id=?", (doc_id,)).fetchone()
+        if row is None or row["overridden"]:
+            return False
+        try:
+            flags = json.loads(row["flags"] or "[]")
+        except ValueError:
+            flags = []
+        conn.execute(
+            "UPDATE documents SET doc_type=?, direction=?, treatment=?, sign=?, counterparty_role=?, summary=?, subtotal=?, vat_amount=?, total=?, net_amount=?, flags=? WHERE id=?",
+            (fields.get("doc_type"), fields.get("direction"), fields.get("treatment"), fields.get("sign", 0), fields.get("counterparty_role"), fields.get("summary"),
+             fields.get("subtotal"), fields.get("vat_amount"), fields.get("total"), fields.get("net_amount"), json.dumps([f for f in flags if f != flag] + [flag]), doc_id),
+        )
+    _touch()
+    return True
 
 
 def set_category(doc_id: int, category: str, flag: str) -> bool:

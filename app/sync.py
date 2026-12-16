@@ -233,7 +233,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 5  # bump when the text scan learns something new, so files scanned before get the new pass (5: currency-tagged totals, 0.00 VAT lines, doubtful figures re-read by the fallback reader)
+SCAN_VERSION = 6  # bump when the text scan learns something new, so files scanned before get the new pass (6: a "quote" whose text says invoice is an invoice)
 
 
 def _doubtful(row: dict[str, Any], text: str) -> bool:
@@ -285,6 +285,12 @@ def _scan_refs(src: dict[str, Any]) -> int:
         try:
             text = extract.plain_text(meta, textract.fetch_part(source, meta))
             refs = jobs.refs_in_text(text, jobs=jd)
+            if row.get("doc_type") in ("quote_estimate", "proforma_invoice") and not row.get("overridden"):
+                asinv = extract.quote_guard({"doc_type": row["doc_type"], "direction": row.get("direction"), "counterparty": row.get("counterparty"), "counterparty_role": row.get("counterparty_role"),
+                                             "subtotal": row.get("subtotal"), "vat_amount": row.get("vat_amount"), "total": row.get("total"), "flags": [], "summary": row.get("summary")}, text)
+                if asinv.get("doc_type") != row["doc_type"]:
+                    db.set_type(row["id"], asinv, "type_from_text")  # the document says invoice: it counts as one from now on
+                    row = {**row, "treatment": asinv.get("treatment"), "total": asinv.get("total"), "subtotal": asinv.get("subtotal"), "vat_amount": asinv.get("vat_amount"), "net_amount": asinv.get("net_amount")}
             if not row.get("overridden") and row.get("treatment") in ("revenue", "expense"):
                 try:
                     flags = json.loads(row.get("flags") or "[]")

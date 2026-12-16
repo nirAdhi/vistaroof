@@ -101,6 +101,24 @@ def test_the_invoice_total_line_corrects_the_reader_and_two_sites_split_it(fresh
     assert (row["total"], row["net_amount"]) == (4300, 4300) and json.loads(row["site_split"])[1]["amount"] == 3400
 
 
+def test_a_quote_whose_text_says_invoice_is_an_invoice(fresh_db):
+    from app import db
+    inv = ("This is a PDF rendering of an electronic invoice\nInvoice\nTO The Company\nFROM Guard Rail Ltd\nINVOICE NUMBER INV-5001\nISSUE DATE 18/11/26\nPAYMENT DUE DATE 18/12/26\n"
+           "Supply and install lifeline 1 EA 8,000.00 0% 8,000.00\nSubtotal excl taxes 8,000.00\nVAT PAYABLE BY MAIN CONTRACTOR 0% of 8,000.00 0.00\nTotal EUR 8,000.00")
+    read = extract.derive({"doc_type": "quote_estimate", "direction": "money_out", "counterparty": "Guard Rail Ltd", "counterparty_role": "supplier", "subtotal": 8000.0, "vat_amount": 0.0, "total": 8000.0, "flags": []})
+    assert read["treatment"] in ("pipeline", "commitment")  # a quote counts nothing as a cost
+    g = extract.quote_guard(read, inv)
+    assert (g["doc_type"], g["direction"], g["treatment"], g["net_amount"]) == ("supplier_invoice", "money_out", "expense", 8000.0) and "type_from_text" in g["flags"]
+    assert extract.quote_guard(read, "QUOTATION Q-77\nValid for 30 days\nTotal EUR 8,000.00") is read  # a real quote stays a quote
+    assert extract.quote_guard(read, "Proposal for roof works\nEstimate\nInvoice number to follow") is read
+    with db.connect() as conn:
+        conn.execute("INSERT INTO documents (source, source_ref, source_id, name, mime, status, doc_type, direction, treatment, sign, counterparty, total, subtotal, net_amount, flags, overridden, model) VALUES ('local', 1, 'q', 'q.pdf', 'application/pdf', 'done', 'quote_estimate', 'money_out', 'pipeline', 1, 'Guard Rail Ltd', 8000, 8000, 8000, '[]', 0, 'ollama/x')")
+        qid = conn.execute("SELECT id FROM documents WHERE name='q.pdf'").fetchone()["id"]
+    assert db.set_type(qid, g, "type_from_text") is True
+    row = db.get_document(qid)
+    assert (row["doc_type"], row["treatment"], row["net_amount"]) == ("supplier_invoice", "expense", 8000.0) and "type_from_text" in row["flags"]
+
+
 def test_an_invoice_type_follows_the_money(fresh_db):
     from app import db
     base = {"doc_type": "sales_invoice", "direction": "money_out", "counterparty": "J Roofer", "counterparty_role": "customer", "summary": "Invoice issued by the company to a customer (J Roofer)", "flags": []}
