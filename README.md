@@ -364,7 +364,10 @@ how many invoices it has and from how many suppliers (the names on hover / on th
 text is searched for the job as well when the file is read: "Your ref: C242", "Job No 118-2" or
 "Site: XYZ051" on a line that reads like a reference links it (a product code "C120" in a line of goods
 does not); the references found are kept in documents.text_refs ("" once searched with nothing found).
-Files read before this existed are searched at the end of the next sync without the reader: the file is
+Part of a site's name names the job too when it can name no other: "Alpha Barracks" in the text for a job
+described as "Alpha Barracks Town" (two of three telling words), never when a second job fits. The Clients
+table and a client's project rows carry "Not read yet": files whose name or folder names the job that the
+reader has not read — invoices still to come, listed on the project's page. Files read before this existed are searched at the end of the next sync without the reader: the file is
 fetched again and its text searched, cheap per file, until none is left (the sync's progress line says
 "Finding job references in N files read before"). A source card also says why its files could not be
 read, by reason ("Not read because: 1,200 × reader too slow …"), how many read files are not yet searched, and

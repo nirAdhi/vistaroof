@@ -266,7 +266,8 @@ def invoice_only_ids(per_job: dict[str, list[dict[str, Any]]]) -> set[int]:
     return out
 
 
-def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, vat: str = "excl", documents: bool = False) -> list[dict[str, Any]]:
+def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, vat: str = "excl", documents: bool = False,
+            unread: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """The tree Cormac reads the workbook by: every client, under it their projects (contract, variations, total,
     quoted margin and the latest year sheet's figures; revenue, costs and margin for the period; turnover by month;
     work in hand = contract less everything turned over so far), and with ``documents`` every document behind each
@@ -278,6 +279,9 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
     docs = with_vat(docs, vat)
     job_dir, per_job = _docs_by_job(docs)
     by_name = {j["name"]: j for j in job_dir.values()}
+    unread_by_job: dict[str, int] = defaultdict(int)  # files the reader has not read whose name or folder names the job
+    for _did, jname in jobs.unread_on_job(unread or [], job_dir).items():
+        unread_by_job[jname] += 1
     years = range(int(date_from[:4]) if date_from else 0, int(date_to[:4]) + 1 if date_to else 9999)  # the period's years
     out: dict[str, dict[str, Any]] = {}
     for name in set(per_job) | set(by_name):
@@ -312,6 +316,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 **_budget_cost(j.get("contract_full") or contract, quoted, all_time["expenses"]), "paid_out_to_date": all_time["expenses"],
                                 "contract_full": j.get("contract_full") or contract,  # the whole job's contract, the budget columns' basis
                                 "docs_to_date": sum(1 for r in all_rows if r["group"] in COST_GROUPS),  # supplier invoices on the job whatever their year
+                                "unread_count": unread_by_job.get(name, 0),  # files naming the job that the reader has not read
                                 **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in COST_GROUPS),  # supplier invoices
                                 "sales_docs": sum(1 for r in rows if r["group"] in ("invoice", "quotes")),  # the invoices Cormac sent, and quotes: listed, not costs
                                 "categories": _by_category(rows), "by_supplier": _by_supplier(rows),
@@ -326,6 +331,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         c["variations"] += job_row["variations"] or 0
         c["wih"] += job_row["wih"] or 0
         c["docs_to_date"] = c.get("docs_to_date", 0) + job_row["docs_to_date"]
+        c["unread_count"] = c.get("unread_count", 0) + job_row["unread_count"]
         for k in ("turnover_to_date", "revenue", "expenses", "materials", "labour", "other_costs", "pipeline", "docs"):
             c[k] += job_row[k]
         for m in months:
@@ -490,7 +496,7 @@ def client_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, 
                   unread: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """One client's page: the tree above for that client, plus the documents that name the client but sit on none of
     its projects (an invoice to the client with no job number, say)."""
-    c = next((x for x in clients(docs, date_from, date_to, vat, documents=True) if x["name"] == name), None)
+    c = next((x for x in clients(docs, date_from, date_to, vat, documents=True, unread=unread) if x["name"] == name), None)
     if c is None:
         return None
     on_jobs = {d["id"] for p in c["jobs"] for d in p["documents"]}

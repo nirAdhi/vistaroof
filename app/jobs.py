@@ -110,13 +110,19 @@ def site_hits(text: str | None, jobs: dict[str, dict[str, Any]] | None) -> list[
     words = site_words(text)
     if len(words) < 2:
         return []
-    hits = []
+    full, partial = [], []
     for key, j in jobs.items():
         jw = j.get("words") or set()
-        if len(jw) >= 2 and jw <= words:
-            hits.append(key)
-    shared = {k for k in hits for o in hits if o != k and (jobs[o].get("words") or set()) == (jobs[k].get("words") or set())}
-    return [k for k in hits if k not in shared]
+        if len(jw) < 2:
+            continue
+        if jw <= words:
+            full.append(key)
+        elif len(jw) >= 3 and len(jw & words) >= 2:
+            partial.append(key)  # "Alpha Barracks" for a job described as "Alpha Barracks Town": two of three telling words
+    if full:
+        shared = {k for k in full for o in full if o != k and (jobs[o].get("words") or set()) == (jobs[k].get("words") or set())}
+        return [k for k in full if k not in shared]
+    return partial if len(partial) == 1 else []  # a partial match names a job only when it can name no other
 
 
 _directory_cache: tuple[float, str, dict[str, dict[str, Any]]] | None = None

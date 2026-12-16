@@ -31,6 +31,8 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     jd = {"242": {"words": {"alpha", "barracks", "town"}}, "250": {"words": {"riverton"}}, "260": {"words": {"beta", "weir"}}, "261": {"words": {"beta", "weir"}}}
     assert jobs.refs_in_text("Deliver to: Alpha Barracks, Town, Co Shire\nTotal 100", jobs=jd) == "job 242"  # the site's name in the text
     assert jobs.refs_in_text("Supplier Ltd, Riverton Road\nTotal 100", jobs=jd) == "" and jobs.refs_in_text("Beta Weir site\nTotal", jobs=jd) == ""  # one word is not enough; two jobs on one site name nothing
+    assert jobs.refs_in_text("Site: Alpha Barracks, block L\nTotal 100", jobs=jd) == "job 242"  # two of the three telling words, no other job fits
+    assert jobs.refs_in_text("Site: Alpha Barracks\n", jobs={**jd, "243": {"words": {"alpha", "barracks", "mews"}}}) == ""  # two jobs could be meant: nothing
     assert jobs.refs_in_text("") == "" and jobs.refs_in_text("C150 is a product code") == "" and jobs.site_codes("XYZ 051 and QRS060, C274") == ["XYZ051", "QRS060"]
     from app import categorise
     assert categorise.valid_cost_category("roof_installation") is False and categorise.valid_cost_category("other") is False and categorise.valid_cost_category("tools") is True  # an income category on a cost is no category
@@ -134,6 +136,7 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert flo["all_time"]["expenses"] == flo["expenses"] and flo["documents_before"] == [] and flo["paid_out_to_date"] == flo["expenses"] if "paid_out_to_date" in flo else flo["documents_before"] == []
     assert next(c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json() if c["name"] == "Glenveagh")["jobs"][0]["paid_out_to_date"] == flo["expenses"]
     gl = next(c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json() if c["name"] == "Glenveagh")
+    assert gl["unread_count"] == 1 and gl["jobs"][0]["unread_count"] == 1  # the site photo the reader could not read, named after the job
     assert gl["docs_to_date"] == gl["jobs"][0]["docs_to_date"] == gl["docs"]  # with the 2026 floor the period's and the all-time counts agree
     admin.put("/api/admin/settings", json={"read_from_year": 2024})
     assert docs["hire.pdf"]["text_refs"] == "" and docs["hire.pdf"]["project"] is None  # searched, nothing found

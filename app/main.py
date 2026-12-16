@@ -412,7 +412,7 @@ def client_pages(name: str | None = Query(None, min_length=1, max_length=300), d
     """The client tree: every client with their projects (no name), or one client's page with its documents (name=)."""
     docs = db.all_done_documents()
     if name is None:
-        return analytics.clients(docs, date_from or None, date_to or None, vat=vat)
+        return analytics.clients(docs, date_from or None, date_to or None, vat=vat, unread=db.unread_documents())
     out = analytics.client_detail(docs, name, date_from or None, date_to or None, vat=vat, unread=db.unread_documents())
     if out is None:
         raise HTTPException(404, "no such client")
