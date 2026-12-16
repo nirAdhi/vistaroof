@@ -133,6 +133,8 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     flo = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31"}).json()
     assert flo["all_time"]["expenses"] == flo["expenses"] and flo["documents_before"] == [] and flo["paid_out_to_date"] == flo["expenses"] if "paid_out_to_date" in flo else flo["documents_before"] == []
     assert next(c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json() if c["name"] == "Glenveagh")["jobs"][0]["paid_out_to_date"] == flo["expenses"]
+    gl = next(c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json() if c["name"] == "Glenveagh")
+    assert gl["docs_to_date"] == gl["jobs"][0]["docs_to_date"] == gl["docs"]  # with the 2026 floor the period's and the all-time counts agree
     admin.put("/api/admin/settings", json={"read_from_year": 2024})
     assert docs["hire.pdf"]["text_refs"] == "" and docs["hire.pdf"]["project"] is None  # searched, nothing found
     assert docs["slates note.txt"]["text_refs"] == "job 266" and docs["slates note.txt"]["project"] == "Dutch Embassy (job 266)"  # by the site's name in its text

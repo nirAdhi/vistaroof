@@ -294,7 +294,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
             listed = bool(money_rows) or on_sheet or (not sheet.get("year") and bool(j) and not (date_from or date_to))
         if not listed:
             continue
-        all_time, _, _ = _money(per_job.get(name, []), None, None)
+        all_time, _, all_rows = _money(per_job.get(name, []), None, None)
         year_sheet = (j.get("sheets") or {}).get(int(date_from[:4])) if single_year else None
         if year_sheet:  # the year's own row speaks for the year, not the latest sheet the job is on
             sheet = year_sheet
@@ -311,6 +311,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
                                 **_budget_cost(j.get("contract_full") or contract, quoted, all_time["expenses"]), "paid_out_to_date": all_time["expenses"],
                                 "contract_full": j.get("contract_full") or contract,  # the whole job's contract, the budget columns' basis
+                                "docs_to_date": sum(1 for r in all_rows if r["group"] in COST_GROUPS),  # supplier invoices on the job whatever their year
                                 **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in COST_GROUPS),  # supplier invoices
                                 "sales_docs": sum(1 for r in rows if r["group"] in ("invoice", "quotes")),  # the invoices Cormac sent, and quotes: listed, not costs
                                 "categories": _by_category(rows), "by_supplier": _by_supplier(rows),
@@ -324,6 +325,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         c["contract"] += contract or 0
         c["variations"] += job_row["variations"] or 0
         c["wih"] += job_row["wih"] or 0
+        c["docs_to_date"] = c.get("docs_to_date", 0) + job_row["docs_to_date"]
         for k in ("turnover_to_date", "revenue", "expenses", "materials", "labour", "other_costs", "pipeline", "docs"):
             c[k] += job_row[k]
         for m in months:

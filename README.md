@@ -284,7 +284,9 @@ gave the job (``contract_full`` in the job directory): a job carried into a late
 with only its carry-over as "Total Contract / Carry Over", and a budget worked from that sliver against
 every invoice ever on the job can only come out over. A project with no supplier invoice in the years counted reads "no invoices
 yet" with no margin, and is neither within nor over budget in the client's track record. A project's page
-names the whole contract beside the year's carry-over when they differ. The budget columns on a client's
+names the whole contract beside the year's carry-over when they differ. The Clients table labels the period's columns "(period)" and carries "Invoices to date (all time)"
+beside the budget columns, so a client with invoices last year and none in the period does not read as a
+contradiction. The budget columns on a client's
 rows are labelled "(all time)": "Paid out to date" opens the project with All time selected so the invoices behind it can be
 checked one by one, and when they add up to more than the whole contract the row says so — a loss on the
 job, or an invoice linked to the wrong job. A client's project rows show that budgeted cost beside

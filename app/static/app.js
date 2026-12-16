@@ -783,11 +783,12 @@
   const COST_CLIENT_COLS = [
     { key: "name", label: "Client" },
     { key: "jobs", label: "Projects", num: true, render: (c) => String(c.jobs.length) },
-    { key: "docs", label: "Supplier invoices", num: true },
-    { key: "suppliers", label: "Suppliers", num: true, render: (c) => String(c.suppliers || 0) },
-    { key: "within", label: "Within budget", num: true, render: (c) => { const t = trackRecord(c); return t.budgeted ? `${t.within} of ${t.budgeted}` : ""; } },
+    { key: "docs", label: "Supplier invoices (period)", num: true },
+    { key: "suppliers", label: "Suppliers (period)", num: true, render: (c) => String(c.suppliers || 0) },
+    { key: "docs_to_date", label: "Invoices to date (all time)", num: true, render: (c) => `<span title="Supplier invoices on this client's projects whatever their year — what the budget columns judge">${c.docs_to_date || 0}</span>` },
+    { key: "within", label: "Within budget (all time)", num: true, render: (c) => { const t = trackRecord(c); return t.budgeted ? `${t.within} of ${t.budgeted}` : ""; } },
     { key: "over", label: "Over budget", num: true, render: (c) => { const t = trackRecord(c); return t.over ? `<span class="neg">${t.over}</span>` : t.budgeted ? "0" : ""; } },
-    { key: "margin", label: "Margin so far", num: true, render: (c) => { const t = trackRecord(c); return t.avg == null ? "" : `<span class="${t.avg < 0 ? "neg" : ""}" title="The plain average of the projects' own margins so far (contract less what suppliers billed)${t.avgQuoted != null ? `; the sheet budgeted ${t.avgQuoted.toFixed(1)}% on average` : ""}">${t.avg.toFixed(1)}%</span>`; } },
+    { key: "margin", label: "Margin so far (all time)", num: true, render: (c) => { const t = trackRecord(c); return t.avg == null ? "" : `<span class="${t.avg < 0 ? "neg" : ""}" title="The plain average of the projects' own margins so far (contract less what suppliers billed)${t.avgQuoted != null ? `; the sheet budgeted ${t.avgQuoted.toFixed(1)}% on average` : ""}">${t.avg.toFixed(1)}%</span>`; } },
   ];
   const costProjectCols = () => [
     { key: "job_no", label: "Job", render: (pj) => esc(pj.job_no || "") },
