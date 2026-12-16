@@ -129,6 +129,11 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     assert docs["felt.txt"]["project"] == "Cherrywood T3 (job 274)" and docs["felt.txt"]["text_refs"] == "job 274"  # by its own text ("Your ref: C274"); C120 in a goods line is not a job
     assert docs["old inv.txt"]["status"] == "skipped" and docs["old inv.txt"]["error"].startswith("before the start year 2024") and docs["old inv.txt"]["net_amount"] is None  # the 2023 file: left unread, no figure
     assert admin.get("/api/config").json()["read_from_year"] == 2024
+    admin.put("/api/admin/settings", json={"read_from_year": 2026})  # the floor is for the figures too: the 2025 invoice read before counts nowhere now
+    flo = admin.get("/api/jobs", params={"name": "Cherrywood T3 (job 274)", "from": "2026-01-01", "to": "2026-12-31"}).json()
+    assert flo["all_time"]["expenses"] == flo["expenses"] and flo["documents_before"] == [] and flo["paid_out_to_date"] == flo["expenses"] if "paid_out_to_date" in flo else flo["documents_before"] == []
+    assert next(c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json() if c["name"] == "Glenveagh")["jobs"][0]["paid_out_to_date"] == flo["expenses"]
+    admin.put("/api/admin/settings", json={"read_from_year": 2024})
     assert docs["hire.pdf"]["text_refs"] == "" and docs["hire.pdf"]["project"] is None  # searched, nothing found
     assert docs["slates note.txt"]["text_refs"] == "job 266" and docs["slates note.txt"]["project"] == "Dutch Embassy (job 266)"  # by the site's name in its text
     from app import db as _db

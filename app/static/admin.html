@@ -221,7 +221,7 @@
         <h3>Dashboard</h3>
         <label class="check"><input type="checkbox" id="fullDashboard"> Show the full dashboard</label>
         <p style="margin:10px 0 4px"><label>Read documents from <input type="number" id="readFromYear" min="0" max="2100" step="1" style="width:90px" placeholder="2024"> onwards</label></p>
-        <p class="muted small">Files whose folder or date puts them in an earlier year are left unread (no download, no reader time) and are not counted as missing. 0 or blank = read everything. Lower the year later and the next sync reads the older files.</p>
+        <p class="muted small">Files whose folder or date puts them in an earlier year are left unread (no download, no reader time) and are not counted as missing, and every figure leaves out the documents dated before that year — an invoice read earlier but dated 2024 counts nowhere once 2025 is set, so the owner sees the latest jobs and their costs only. 0 or blank = read everything and count everything. Lower the year later and the next sync reads the older files.</p>
         <p class="muted small">Off (recommended): the project tracker only — the Jobs list and each job's page, with the period and the before / with VAT switch. On: also Overview, Costs, Documents, Money in, Companies, Ask, Sync &amp; setup, Upload, the unpaid / overdue / VAT position / pipeline figures and the VAT-period presets. Nothing is deleted either way.</p>
 
         <h3>Document files on this server</h3>

@@ -30,7 +30,7 @@ def with_vat(docs: list[dict[str, Any]], vat: str) -> list[dict[str, Any]]:
     total where the document has one — when the header switch says so. ``net_excl`` keeps the before-VAT figure."""
     if vat not in VAT_MODES:
         raise ValueError("vat must be excl or incl")
-    docs = categorise.fill(docs)  # an uncategorised supplier invoice takes its supplier's category, else the words in it
+    docs = categorise.fill(start_year_floor(docs))  # documents before the start year count nowhere; an uncategorised supplier invoice takes its supplier's category, else the words in it
     if vat == "excl":
         return docs
     return [{**d, "net_excl": d.get("net_amount"), "net_amount": d["total"] if d.get("total") is not None else d.get("net_amount")} for d in docs]
@@ -40,6 +40,35 @@ OUTLIER_FACTOR = 10.0      # ... above it, when it is also 10× the period's med
 
 def _eff_date(d: dict[str, Any]) -> str | None:
     return d.get("issue_date") or (d.get("modified_at") or "")[:10] or None
+
+
+def _year_of(d: dict[str, Any]) -> int | None:
+    """The year a document belongs to: its own date when the reader found one, else the year its folder or file
+    date says (the same rule the sync uses to leave old files unread)."""
+    y = (d.get("issue_date") or "")[:4]
+    if y.isdigit():
+        return int(y)
+    from .sync import file_year  # lazy: sync imports the readers, not the analytics
+
+    return file_year(d.get("folder"), d.get("modified_at"))
+
+
+def start_year_floor(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Admin → Settings → "Read documents from … onwards" is a floor for the figures too: a document dated before
+    that year counts nowhere — not in a job's paid out to date, not against its budget, not in the month table —
+    even when it was read before the year was set. The workbook's own rows always stay, so the jobs do."""
+    floor = settings.get_int("read_from_year", 0)
+    if not floor:
+        return docs
+    out = []
+    for d in docs:
+        if d.get("model") in jobs.SHEET_MODELS:
+            out.append(d)
+            continue
+        y = _year_of(d)
+        if y is None or y >= floor:
+            out.append(d)
+    return out
 
 
 def _month_range(start: str, end: str) -> list[str]:
@@ -354,6 +383,7 @@ def folders(docs: list[dict[str, Any]], unread: list[dict[str, Any]]) -> list[di
     """Per source folder, the answer to "are these folders considered?": how many files it holds, how many were read,
     how many of those sit on a project and how many on none, and how many are not read yet (error, skipped,
     waiting). Workbook rows are not files and are left out."""
+    docs = start_year_floor(docs)
     job_dir, per_job = _docs_by_job(docs)
     names = {j["name"] for j in job_dir.values()}
     on_job = {d["id"] for name, ds in per_job.items() if name in names for d in ds}

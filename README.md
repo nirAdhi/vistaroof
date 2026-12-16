@@ -311,7 +311,11 @@ read.
 **Read documents from a year onwards.** Admin → Settings → "Read documents from … onwards": a file whose
 folder path or date puts it in an earlier year ("Invoices/2023/…") is left unread, with no download and no
 reader time, marked "before the start year", not counted as missing, and looked at again every sync so
-lowering the year reads it. **A VAT rate that is not an Irish one** (net 250, total 375) is marked "VAT?"
+lowering the year reads it. The year is a floor for the figures too (``analytics.start_year_floor``, applied
+wherever documents are summed): a document dated before it — by its own date, else by its folder or file
+date — counts nowhere, not in a job's paid out to date, not against its budget, not in the month table,
+even when it was read before the year was set; the workbook's own rows always stay, so the jobs do. The
+owner sees the latest jobs and their costs only. **A VAT rate that is not an Irish one** (net 250, total 375) is marked "VAT?"
 on the row: the reader misread one of the two figures. **"Paid out to date"** on a project row is every
 supplier invoice on it whatever its date; the budget columns work from it, while "Paid out" is the
 period's.
