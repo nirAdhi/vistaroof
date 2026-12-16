@@ -455,6 +455,31 @@ def test_slow_photo_goes_to_the_fallback_reader(monkeypatch, fresh_db, fake_clau
     assert model == "fake-model" and len(fake_claude.calls) == 1
 
 
+def test_several_gemini_keys_take_over_from_one_another(admin, fresh_db, monkeypatch):
+    from fake_gemini import FakeGemini, install_fake_gemini
+    from app import gemini
+    g = FakeGemini(); install_fake_gemini(monkeypatch, g, as_provider=True)
+    k2, k3 = "AIzaSecondKeyForTheTests0000000002", "AIzaThirdKeyForTheTests00000000003"
+    g.extra_keys |= {k2, k3}
+    gemini._exhausted.clear()
+    admin.put("/api/admin/settings", json={"gemini_api_keys_extra": f"{k2}\n{k3}, {k2}"})  # one per line, commas allowed, duplicates dropped
+    assert settings.gemini_keys() == [g.key, k2, k3]
+    g.quota_keys.add(g.key)  # the main key has run out
+    fields, model = extract.extract(_meta("INV-1.txt", "text/plain"), FileContent(mime="text/plain", text=INVOICE_TEXT))
+    assert fields["doc_type"] == "sales_invoice" and model.startswith("gemini") and g.requests[-1]  # read: the second key took over
+    pool = settings.public()["gemini_keys"]
+    assert pool[0]["rests_minutes"] > 0 and pool[1]["rests_minutes"] == 0 and len(pool) == 3  # the main key rests, the second is in use
+    g.quota_keys.add(k2)
+    extract.extract(_meta("INV-2.txt", "text/plain"), FileContent(mime="text/plain", text=INVOICE_TEXT))  # the third key now
+    g.quota_keys.add(k3)
+    with pytest.raises(gemini.QuotaExhausted, match="All 3 Gemini keys have run out of quota"):
+        extract.extract(_meta("INV-3.txt", "text/plain"), FileContent(mime="text/plain", text=INVOICE_TEXT))
+    gemini._exhausted.clear(); g.quota_keys.clear()
+    extract.extract(_meta("INV-4.txt", "text/plain"), FileContent(mime="text/plain", text=INVOICE_TEXT))  # an hour later: the main key again
+    admin.put("/api/admin/settings", json={"gemini_api_keys_extra": ""})  # "Forget the extra keys"
+    assert settings.gemini_keys() == [g.key]
+
+
 def test_an_invoice_the_document_does_not_confirm_is_read_again_by_the_fallback(admin, fresh_db, monkeypatch, tmp_path):
     from fake_gemini import FakeGemini, install_fake_gemini
     from app import db

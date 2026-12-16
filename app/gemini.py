@@ -155,6 +155,56 @@ def generate(key: str, model: str, system: str, parts: list[dict[str, Any]], *, 
     return text
 
 
+# ------------------------------------------------------------------ several keys: the next one takes over when one runs out
+_exhausted: dict[str, float] = {}  # key → time.monotonic() until which it rests
+COOLDOWN_QUOTA = 3600.0  # a key that answered 429 rests an hour (the free tier's limits are per minute and per day)
+COOLDOWN_REJECTED = 6 * 3600.0  # a key Google rejects outright rests longer: it is dead or disabled
+
+
+def mark_exhausted(key: str, seconds: float = COOLDOWN_QUOTA) -> None:
+    _exhausted[key] = time.monotonic() + seconds
+
+
+def usable_keys(keys: list[str]) -> list[str]:
+    """The keys not resting, in the order given (the main key first)."""
+    now = time.monotonic()
+    return [k for k in keys if _exhausted.get(k, 0.0) <= now]
+
+
+def pool_status(keys: list[str]) -> list[dict[str, Any]]:
+    """For the Admin page: each key masked, and for how many minutes it still rests (0 = usable)."""
+    now = time.monotonic()
+    return [{"key": (k[:7] + "…" + k[-4:]) if len(k) > 14 else "•" * len(k), "rests_minutes": max(0, int((_exhausted.get(k, 0.0) - now) / 60 + 0.999))} for k in keys]
+
+
+def generate_pooled(keys: list[str], model: str, system: str, parts: list[dict[str, Any]], **kw: Any) -> tuple[str, str]:
+    """``generate_resilient`` over a pool of keys: the first usable key is tried; when it answers that its quota is
+    exhausted (429 after the retries) it rests for an hour and the next key takes the same request, and so on.
+    A key Google rejects outright rests longer and is skipped the same way. Only when every key rests does the
+    quota error come through — the same error one key would have given."""
+    if not keys:
+        raise KeyRejected("No Gemini API key saved (Admin → Document reader).")
+    if len(keys) == 1:
+        return generate_resilient(keys[0], model, system, parts, **kw)  # one key: its errors come through as they are, nothing rests
+    last: Exception | None = None
+    for key in usable_keys(keys):
+        try:
+            return generate_resilient(key, model, system, parts, **kw)
+        except QuotaExhausted as exc:
+            mark_exhausted(key, COOLDOWN_QUOTA)
+            log.warning("gemini: key …%s has run out of quota; %d of %d keys still usable", key[-4:], len(usable_keys(keys)), len(keys))
+            last = exc
+        except KeyRejected as exc:
+            if len(keys) == 1:
+                raise
+            mark_exhausted(key, COOLDOWN_REJECTED)
+            log.warning("gemini: key …%s rejected by Google; skipping it", key[-4:])
+            last = exc
+    resting = min((_exhausted.get(k, 0.0) for k in keys), default=0.0) - time.monotonic()
+    raise QuotaExhausted(f"All {len(keys)} Gemini key{'s have' if len(keys) > 1 else ' has'} run out of quota; the first rests another {max(1, int(resting / 60 + 0.999))} min. "
+                         "Add another key under Admin → Document reader, wait, or raise the quota in Google AI Studio.") from last
+
+
 def generate_resilient(key: str, model: str, system: str, parts: list[dict[str, Any]], **kw: Any) -> tuple[str, str]:
     """``generate`` that survives a retired model name: resolves ``auto``, and when Google answers NOT_FOUND for
     a named model it retries once with the newest Flash model the key can use. Returns (text, model used)."""

@@ -859,6 +859,7 @@ class SettingsPatch(BaseModel):
     watch_interval_seconds: int | None = Field(None, ge=0, le=86400)
     anthropic_api_key: str | None = Field(None, max_length=300)
     gemini_api_key: str | None = Field(None, max_length=300)
+    gemini_api_keys_extra: str | None = Field(None, max_length=6000)  # more keys, one per line: the next takes over when one runs out of quota
     gemini_model: str | None = Field(None, max_length=80)
     cache_previews: bool | None = None  # keep viewable copies of files on the server (default off)
     full_dashboard: bool | None = None  # off (default): the project tracker only — Jobs, Costs, Overview, Documents
@@ -918,6 +919,8 @@ def admin_update_settings(body: SettingsPatch) -> dict[str, Any]:
             except ValueError as exc:
                 raise HTTPException(400, str(exc))
         changes["backup_dir"] = folder
+    if "gemini_api_keys_extra" in changes:
+        changes["gemini_api_keys_extra"] = "\n".join(k.strip() for k in re.split(r"[\s,;]+", changes["gemini_api_keys_extra"] or "") if k.strip())
     if "gemini_api_key" in changes:
         key = (changes["gemini_api_key"] or "").strip()
         if key and not settings.looks_like_key(key):
@@ -951,7 +954,7 @@ def admin_update_settings(body: SettingsPatch) -> dict[str, Any]:
     if "watch_interval_seconds" in changes and 0 < changes["watch_interval_seconds"] < sync.MIN_WATCH_SECONDS:
         changes["watch_interval_seconds"] = sync.MIN_WATCH_SECONDS  # one change-feed call per source per interval; Microsoft / Google throttle faster polling
     settings.set_many(changes)
-    if {"llm_provider", "llm_fallback", "anthropic_api_key", "gemini_api_key", "gemini_model"} & changes.keys():
+    if {"llm_provider", "llm_fallback", "anthropic_api_key", "gemini_api_key", "gemini_api_keys_extra", "gemini_model"} & changes.keys():
         llm.refresh_in_background()  # the badge should reflect the new reader within seconds
     pub = settings.public()
     pub["watch_interval_seconds"] = settings.get_int("watch_interval_seconds", 120)

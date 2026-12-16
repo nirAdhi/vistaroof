@@ -133,9 +133,13 @@
             </div>
             <div class="small muted" id="geminiKeyStatus"></div>
           </label>
+          <label>More keys, for when one runs out of quota (one per line; the next takes over by itself, the exhausted one is tried again an hour later)
+            <textarea name="gemini_api_keys_extra" rows="3" placeholder="AIza…&#10;AIza…" autocomplete="off"></textarea>
+            <div class="small muted" id="geminiPoolStatus"></div>
+          </label>
           <label>Model (<code>auto</code> = the newest Flash model this key can use; Google retires older names for new accounts) <input name="gemini_model" list="geminiModels" placeholder="auto" maxlength="80">
             <datalist id="geminiModels"></datalist></label>
-          <div class="actions"><button class="btn primary" type="submit">Save</button><span class="muted small" id="geminiSaved"></span></div>
+          <div class="actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" id="forgetGeminiExtraBtn">Forget the extra keys</button><span class="muted small" id="geminiSaved"></span></div>
         </form>
         <p class="muted small" style="margin:10px 0 0">Get a key at aistudio.google.com → Get API key. Gemini reads photos and scanned PDFs like Claude. "Test key" lists the models the key can use.</p>
       </div>

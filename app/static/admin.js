@@ -279,6 +279,10 @@
     $("#keyStatus").innerHTML = keyLine(s.has_api_key, s.anthropic_api_key_masked, "claude", "Claude");
     $('#geminiForm [name="gemini_api_key"]').placeholder = s.has_gemini_key ? `Saved: ${s.gemini_api_key_masked} — paste a new key to replace` : "AIza…";
     $("#geminiKeyStatus").innerHTML = keyLine(s.has_gemini_key, s.gemini_api_key_masked, "gemini", "Gemini");
+    const pool = s.gemini_keys || [];
+    $("#geminiPoolStatus").innerHTML = pool.length > 1
+      ? `${pool.length} keys in use: ${pool.map((k) => `<span class="${k.rests_minutes ? "neg" : "ok"}">${esc(k.key)}${k.rests_minutes ? ` (out of quota, ${k.rests_minutes} min)` : ""}</span>`).join(" · ")}`
+      : pool.length === 1 ? "One key; paste more above and the next takes over when it runs out" : "";
     const l = (state.overview && state.overview.sync && state.overview.sync.llm) || {};
     const lcls = { connected: "good", ready: "good", model_missing: "warning", unreachable: "critical", no_key: "critical", key_invalid: "critical" }[l.state] || "muted";
     const readBy = Object.entries((state.overview && state.overview.sync && state.overview.sync.read_by) || {});
@@ -327,6 +331,7 @@
   }
   $("#showKeyBtn").addEventListener("click", () => { const i = $('#claudeForm [name="anthropic_api_key"]'); i.type = i.type === "password" ? "text" : "password"; $("#showKeyBtn").textContent = i.type === "password" ? "Show" : "Hide"; });
   $("#showGeminiKeyBtn").addEventListener("click", () => { const i = $('#geminiForm [name="gemini_api_key"]'); i.type = i.type === "password" ? "text" : "password"; $("#showGeminiKeyBtn").textContent = i.type === "password" ? "Show" : "Hide"; });
+  $("#forgetGeminiExtraBtn").addEventListener("click", () => run(api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ gemini_api_keys_extra: "" }) }), "Extra Gemini keys forgotten; the main key alone is used"));
   $("#testGeminiKeyBtn").addEventListener("click", async () => {
     const btn = $("#testGeminiKeyBtn"); btn.disabled = true; btn.textContent = "Testing…";
     try {
@@ -341,7 +346,9 @@
     const body = { gemini_model: $('#geminiForm [name="gemini_model"]').value.trim() || "auto" };
     const key = $('#geminiForm [name="gemini_api_key"]').value.trim();
     if (key) body.gemini_api_key = key;
-    try { await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(body) }); $('#geminiForm [name="gemini_api_key"]').value = ""; $("#geminiSaved").textContent = "Saved"; await load(); setTimeout(() => ($("#geminiSaved").textContent = ""), 2500); }
+    const extra = $('#geminiForm [name="gemini_api_keys_extra"]').value.trim();
+    if (extra) body.gemini_api_keys_extra = extra;
+    try { await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(body) }); $('#geminiForm [name="gemini_api_key"]').value = ""; $('#geminiForm [name="gemini_api_keys_extra"]').value = ""; $("#geminiSaved").textContent = "Saved"; await load(); setTimeout(() => ($("#geminiSaved").textContent = ""), 2500); }
     catch (err) { toast(err.message, 6000); }
   });
   $("#testKeyBtn").addEventListener("click", async () => {

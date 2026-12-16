@@ -470,11 +470,11 @@ def _gemini_parts(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _extract_gemini(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
-    key = settings.get("gemini_api_key").strip()
-    if not settings.looks_like_key(key):
+    keys = settings.gemini_keys()
+    if not keys:
         raise ApiUnavailable("No Gemini API key saved. Add one under Admin → Document reader.")
     parts = _gemini_parts(build_content_blocks(meta, content))
-    text, model = gemini.generate_resilient(key, settings.provider_model("gemini"), build_system_prompt(), parts, schema=OUTPUT_SCHEMA, max_tokens=8000)
+    text, model = gemini.generate_pooled(keys, settings.provider_model("gemini"), build_system_prompt(), parts, schema=OUTPUT_SCHEMA, max_tokens=8000)
     raw = _validate_full(modelout.parse_json_object(text))
     fields = derive(dict(raw))
     fields["raw"] = raw

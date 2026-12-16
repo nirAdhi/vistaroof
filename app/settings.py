@@ -41,6 +41,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
@@ -49,14 +50,14 @@ from typing import Any
 
 from . import config, crypto, db
 
-SECRET_KEYS = {"anthropic_api_key", "gemini_api_key", "smtp_password", "google_client_config", "ms_client_config", "admin_password_hash", "session_secret"}
+SECRET_KEYS = {"anthropic_api_key", "gemini_api_key", "gemini_api_keys_extra", "smtp_password", "google_client_config", "ms_client_config", "admin_password_hash", "session_secret"}
 PUBLIC_KEYS = [
     "company_name", "company_address", "company_vat", "base_currency", "country", "extract_model", "extract_effort",
     "ask_model", "concurrency", "max_file_mb", "auto_sync_minutes", "cache_previews", "gemini_model",
     "backup_dir", "backup_every_hours", "backup_keep",
     "smtp_host", "smtp_port", "smtp_security", "smtp_user", "smtp_from", "alert_to", "alerts_enabled",
 ]
-ENCRYPTED_KEYS = {"anthropic_api_key", "gemini_api_key", "smtp_password", "google_client_config", "ms_client_config"}  # password hashes and the HMAC secret are not secrets of value
+ENCRYPTED_KEYS = {"anthropic_api_key", "gemini_api_key", "gemini_api_keys_extra", "smtp_password", "google_client_config", "ms_client_config"}  # password hashes and the HMAC secret are not secrets of value
 API_KEY_SETTINGS = ("anthropic_api_key", "gemini_api_key")
 SESSION_TTL_SECONDS = 60 * 60 * 24 * 14  # 14 days
 MIN_PASSWORD_LENGTH = 10
@@ -148,8 +149,19 @@ def has_api_key() -> bool:
     return looks_like_key(get("anthropic_api_key"))
 
 
+def gemini_keys() -> list[str]:
+    """The Gemini keys to use, the main one first, then the extra ones (Admin → Document reader → "More keys", one
+    per line): the next takes over when one runs out of quota (``gemini.generate_pooled``)."""
+    out: list[str] = []
+    for k in [get("gemini_api_key")] + re.split(r"[\s,;]+", get("gemini_api_keys_extra") or ""):
+        k = (k or "").strip()
+        if looks_like_key(k) and k not in out:
+            out.append(k)
+    return out
+
+
 def has_gemini_key() -> bool:
-    return looks_like_key(get("gemini_api_key"))
+    return bool(gemini_keys())
 
 
 def llm_provider() -> str:
@@ -221,6 +233,9 @@ def public() -> dict[str, Any]:
     out["has_api_key"] = has_api_key()
     out["gemini_api_key_masked"] = masked_key("gemini_api_key")
     out["has_gemini_key"] = has_gemini_key()
+    from . import gemini  # here: gemini imports nothing of ours but config
+
+    out["gemini_keys"] = gemini.pool_status(gemini_keys())  # masked, with how long each rests
     out["has_smtp_password"] = bool(get("smtp_password"))
     out.update(llm_public())
     cfg = google_client_config()

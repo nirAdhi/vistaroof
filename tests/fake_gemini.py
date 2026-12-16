@@ -40,6 +40,8 @@ class FakeGemini:
         self.answers: list = []
         self.quota = False
         self.down = False
+        self.extra_keys: set[str] = set()  # other keys the fake accepts
+        self.quota_keys: set[str] = set()  # keys that answer 429
         self.flaky_503 = 0  # number of 503s to answer before succeeding
         self.timeouts = 0  # number of read timeouts to raise before succeeding
 
@@ -67,7 +69,8 @@ class FakeGemini:
             self.timeouts -= 1
             raise httpx.ReadTimeout("The read operation timed out", request=request)
         assert "key=" not in str(request.url), "the key must travel in the header, never the URL"
-        if request.headers.get("x-goog-api-key") != self.key:
+        sent = request.headers.get("x-goog-api-key")
+        if sent != self.key and sent not in self.extra_keys:
             return httpx.Response(400, json={"error": {"code": 400, "status": "INVALID_ARGUMENT", "message": "API key not valid. Please pass a valid API key."}})
         path = request.url.path
         if path.endswith("/models") and request.method == "GET":
@@ -76,7 +79,7 @@ class FakeGemini:
             model = path.rsplit("/", 1)[1].split(":")[0]
             if model not in self.models:
                 return httpx.Response(404, json={"error": {"code": 404, "status": "NOT_FOUND", "message": f"models/{model} is not found"}})
-            if self.quota:
+            if self.quota or sent in self.quota_keys:
                 return httpx.Response(429, json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "You exceeded your current quota"}})
             if self.flaky_503 > 0:
                 self.flaky_503 -= 1
@@ -99,6 +102,7 @@ def install_fake_gemini(monkeypatch, fake: FakeGemini, *, as_provider: bool = Tr
     monkeypatch.setattr(gemini, "build_http_client",
                         lambda timeout=None: httpx.Client(base_url=config.GEMINI_BASE_URL, transport=fake.transport(), timeout=5))
     monkeypatch.setattr(gemini, "RETRY_SLEEP", 0)
+    gemini._exhausted.clear()  # no key rests from an earlier test
     gemini._MODEL_CACHE.clear()
     settings.set_many({"gemini_api_key": fake.key, "gemini_model": "gemini-2.5-flash", **({"llm_provider": "gemini"} if as_provider else {})})
 

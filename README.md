@@ -253,6 +253,15 @@ name settle its cost type over the reader's label (``categorise.name_category``:
 insurance, accountants, fuel, construction / contractors / roofing → subcontractor), starred on the row,
 weaker only than a category set by hand. The supplier's window gives the invoice itself most of the room.
 
+**Several Gemini keys, the next taking over when one runs out.** Admin → Document reader → "More keys,
+for when one runs out of quota" (one per line, each from its own Google account). The main key is tried
+first; a key that answers 429 after the retries rests for an hour while the next key takes the same request
+(``gemini.generate_pooled``, ``settings.gemini_keys``); a key Google rejects outright rests six hours and is
+skipped; only when every key rests does the quota error come through, naming how long the first still
+rests. The page shows each key masked with how long it rests. "Forget the extra keys" goes back to the
+main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
+encrypted like the main one and travel only in the ``x-goog-api-key`` header.
+
 **A "quote" whose text says invoice is an invoice.** The reader calls an invoice a quote now and then.
 When the document's own text carries an invoice number or date, a payment due date, an amount due,
 "Total EUR" or "Total payable", and nothing in it says quotation, estimate, proposal, pro forma, tender
