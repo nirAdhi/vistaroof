@@ -194,6 +194,12 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-sp
 tr.row-link { cursor: pointer; }
 tr.row-link:hover td { background: var(--surface-2); }
 .table-scroll { overflow: auto; max-height: 70vh; }
+/* A table that must fit the page without scrollbars of its own: the client's project rows (many columns) */
+.table-scroll.fit { overflow: visible; max-height: none; }
+.table-scroll.fit table { font-size: 12.5px; table-layout: auto; }
+.table-scroll.fit th { white-space: normal; font-weight: 500; line-height: 1.25; }
+.table-scroll.fit th, .table-scroll.fit td { padding: 6px 5px; }
+.table-scroll.fit .bar { min-width: 60px; }
 .chip {
   display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; background: var(--surface-2); color: var(--ink-2);
   white-space: nowrap;
