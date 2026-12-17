@@ -38,6 +38,7 @@ import os
 import re
 import secrets
 import tempfile
+import threading
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
@@ -62,6 +63,15 @@ MAX_UPLOAD_FILES = 20
 
 
 @asynccontextmanager
+def _relink_at_start() -> None:
+    """Every document's link to its job is judged again by the rules of this build (a rule withdrawn takes its links
+    away on deploy, not at the end of the next sync) and the job-sheet twins are paired again."""
+    try:
+        dedupe.refresh(); jobs.refresh()
+    except Exception:  # pragma: no cover - defensive: start-up must not fail on a relink
+        log.exception("relink at start-up failed")
+
+
 async def _lifespan(_app: FastAPI):
     logsetup.setup()
     db.init_db()
@@ -81,6 +91,7 @@ async def _lifespan(_app: FastAPI):
     sync.start_scheduler()
     llm.refresh_in_background()  # populate the "document reader" status without delaying start-up
     repair.run_in_background()  # dates a stricter parser once rejected are recovered from the stored answers
+    threading.Thread(target=_relink_at_start, daemon=True, name="relink").start()  # links re-judged by the current rules at start-up
     backup.start_scheduler()
     yield
 

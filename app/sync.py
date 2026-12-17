@@ -196,6 +196,14 @@ def _run_all(sources: list[dict[str, Any]], force: bool, trigger: str) -> None:
         n = db.reset_workbooks_read_by_old_parser(jobtable.PARSER_VERSION)
         if n:
             log.info("%d workbook(s) were read by an older turnover-table parser: read again", n)
+        for src in sources:  # the rules changed since these rows were judged: they are put right first, before the reader reads anything new
+            if _state["stop_requested"]:
+                break
+            stale = db.stale_scan_count(src["id"], SCAN_VERSION)
+            if stale:
+                log.info("%s: %d document(s) read under older rules: the text pass runs first", src["name"], stale)
+                _scan_refs(src)
+                dedupe.refresh(); jobs.refresh()  # the pages show the corrected figures while the reader works
         for src in sources:
             if _state["stop_requested"]:
                 break

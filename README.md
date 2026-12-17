@@ -262,6 +262,13 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Backfill first (2026-12-18).** When the rules change (a new scan version), the rows read under the older
+rules are put right before the reader reads anything new: a sync starts with the text pass over them
+(``db.stale_scan_count``), then re-pairs and re-links, so the pages show the corrected figures while the
+reader works through the backlog. At start-up every link is judged again by the current rules
+(``main._relink_at_start``): a rule withdrawn takes its links away on deploy, not at the end of the next
+sync. Hand-corrected rows are never touched by either.
+
 **Sixth pass (2026-12-18).** The last page of a multi-page PDF always reaches the reader (the totals box
 lives there), and "Total ex. tax" / "Total incl. tax" are read as the net and total lines. An invoice the
 reader typed right but left with no figures takes them from its own text — the VAT box, else the labelled

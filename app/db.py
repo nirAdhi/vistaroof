@@ -617,6 +617,18 @@ def documents_without_refs(source_ref: int, limit: int = 100000, scan_version: i
         return [dict(r) for r in rows]
 
 
+def stale_scan_count(source_ref: int, scan_version: int) -> int:
+    """How many read documents of a source were last judged by an older text pass (the rules changed since): the
+    backfill that must run before the reader reads anything new."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) FROM documents WHERE source_ref=? AND status='done' AND text_refs IS NOT NULL AND COALESCE(scan_version, 0) < ? "
+            "AND model != ? AND source != 'demo' AND source_id NOT LIKE ?",
+            (source_ref, scan_version, MANUAL_MODEL, "%" + SHEET_SEP + "%"),
+        ).fetchone()
+        return int(row[0] or 0)
+
+
 def set_text_refs(doc_id: int, refs: str, site_split: list[dict[str, Any]] | None = None, scan_version: int = 1) -> None:
     """The job references found in the document's own text ("" when none) and the sites it covers: scanned,
     whatever was found. A hand-corrected row keeps its project but gets the references too."""

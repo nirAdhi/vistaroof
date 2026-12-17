@@ -225,6 +225,19 @@ def test_sixth_pass_missing_figures_gross_as_net_absurd_totals_and_credit_notes(
     assert "vat_missing_for_supplier" in flagged[4]["flags"] and "vat_missing_for_supplier" not in flagged[0]["flags"]  # four with VAT, one without: the odd one is marked
 
 
+def test_rows_judged_under_older_rules_are_counted_for_the_backfill(fresh_db):
+    from app import db, sync
+    sid = db.create_source("local", "Box", local_folder=str(fresh_db))
+    ids = []
+    for key in ("a", "b", "c"):
+        ids.append(db.upsert_file_metadata({"source": "local", "source_ref": sid, "source_id": f"x:{key}", "name": f"{key}.pdf", "mime": "application/pdf",
+                                            "folder": "", "web_link": "", "size": 1, "modified_at": "2026-01-01T00:00:00+00:00"}))
+        db.save_extraction(ids[-1], {"doc_type": "supplier_invoice", "direction": "money_out", "treatment": "expense", "total": 10.0, "subtotal": 10.0, "vat_amount": 0.0, "net_amount": 10.0, "flags": []}, "ollama/x")
+    db.set_text_refs(ids[0], "", None, sync.SCAN_VERSION - 1)
+    db.set_text_refs(ids[1], "", None, sync.SCAN_VERSION)
+    assert db.stale_scan_count(sid, sync.SCAN_VERSION) == 1  # the row judged by an older pass; not the current one, not the one never searched
+
+
 def test_an_invoice_type_follows_the_money(fresh_db):
     from app import db
     base = {"doc_type": "sales_invoice", "direction": "money_out", "counterparty": "J Roofer", "counterparty_role": "customer", "summary": "Invoice issued by the company to a customer (J Roofer)", "flags": []}
