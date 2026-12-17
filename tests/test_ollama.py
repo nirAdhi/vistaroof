@@ -194,6 +194,16 @@ def test_third_recheck_statements_never_count_dutch_amounts_and_rereads_keep_the
     assert again["status"] == "done" and again["total"] == d["total"]  # never back to "not read yet"
 
 
+def test_a_reread_never_replaces_a_good_figure_with_a_worse_one():
+    before = {"total": 13892.62, "subtotal": 11295.63, "vat_amount": 2596.99, "overridden": 0}
+    worse = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": -2.0, "vat_amount": 0.0, "total": -2.0, "flags": []})
+    kept = extract.keep_good_figures(before, worse, "INVOICE 60002786\nNet 11,295.63\nVAT 2,596.99\nTotal 13,892.62")
+    assert (kept["total"], kept["subtotal"], kept["net_amount"]) == (13892.62, 11295.63, 11295.63) and "reread_rejected" in kept["flags"]  # the document confirms the old figure: it stays
+    better = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 11295.63, "vat_amount": 2596.99, "total": 13892.62, "flags": []})
+    assert extract.keep_good_figures({"total": 2.0, "subtotal": 2.0, "vat_amount": 0.0}, better, "Total 13,892.62") is better  # the old figure is not in the document: the new read goes through
+    assert extract.keep_good_figures(before, worse, "nothing of either here") is worse  # neither confirmed: the new read stands
+
+
 def test_an_invoice_type_follows_the_money(fresh_db):
     from app import db
     base = {"doc_type": "sales_invoice", "direction": "money_out", "counterparty": "J Roofer", "counterparty_role": "customer", "summary": "Invoice issued by the company to a customer (J Roofer)", "flags": []}

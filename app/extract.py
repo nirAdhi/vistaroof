@@ -900,6 +900,26 @@ def letterhead_supplier(text: str) -> str | None:
     return None
 
 
+def keep_good_figures(before: dict[str, Any], after: dict[str, Any], text: str = "") -> dict[str, Any]:
+    """A re-read must not replace a figure the document confirms with a worse one: when the earlier total is written
+    in the document's text and the new total differs from it by more than half, or has the other sign, the earlier
+    figures stay and the new read is flagged ``reread_rejected`` (its other fields — type, supplier, date — are
+    kept). A new total the document confirms, or an earlier one it does not, lets the new read through."""
+    old_total, new_total = before.get("total"), after.get("total")
+    if old_total is None or new_total is None or before.get("overridden"):
+        return after
+    old_total, new_total = float(old_total), float(new_total)
+    if not old_total:
+        return after
+    worse = (old_total * new_total < 0) or abs(new_total - old_total) > 0.5 * abs(old_total)
+    if not worse or not textract.amount_in_text(text, old_total) or (textract.amount_in_text(text, new_total) and abs(new_total) >= abs(old_total)):
+        return after
+    out = derive({**after, "subtotal": before.get("subtotal"), "vat_amount": before.get("vat_amount"), "total": before.get("total"),
+                  "flags": [f for f in (after.get("flags") or []) if f != "reread_rejected"] + ["reread_rejected"]})
+    out["raw"] = after.get("raw")
+    return out
+
+
 def tidy_number(fields: dict[str, Any]) -> dict[str, Any]:
     """An invoice number is text: "163.00" (a float the reader made of it) is "163"."""
     n = fields.get("document_number")

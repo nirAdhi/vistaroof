@@ -335,7 +335,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         if not listed:
             continue
         all_time, _, all_rows = _money(per_job.get(name, []), None, None)
-        billed, _, _ = _money(per_job.get(name, []), None, date.today().isoformat())  # the sheet's months up to today; later months are projections
+        billed, _, _ = _money(per_job.get(name, []), None, _billed_until())  # the sheet's months before this month; this month's and later cells are projections
         year_sheet = (j.get("sheets") or {}).get(int(date_from[:4])) if single_year else None
         if year_sheet:  # the year's own row speaks for the year, not the latest sheet the job is on
             sheet = year_sheet
@@ -388,6 +388,13 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
 
 INVOICE_GROUPS = ("invoice", "materials", "labour", "other_costs", "quotes")  # the documents behind a project, not the workbook's own rows
 COST_GROUPS = ("materials", "labour", "other_costs")  # the supplier invoices: what Cormac pays out on a job
+
+
+def _billed_until() -> str:
+    """The last day of last month: the turnover sheet's month cells from this month on are projections (coloured on
+    the sheet), not what has been billed."""
+    first = date.today().replace(day=1)
+    return (first - timedelta(days=1)).isoformat()
 
 
 def _budget_cost(contract: float | None, margin: float | None, paid_out: float, turnover_to_date: float | None = None) -> dict[str, Any]:
@@ -616,7 +623,7 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
                            "quoted_margin": sheet.get("budget_margin") if year_sheet and sheet.get("budget_margin") is not None else (j or {}).get("quoted_margin"),
                            "sheet": sheet, "sheet_value": sheet.get("turnover") if year_sheet else None, "record": record, "vat": vat}
     all_time, _, _ = _money(mine, None, None)
-    billed, _, _ = _money(mine, None, date.today().isoformat())  # up to today: later months on the sheet are projections, the carry-over is still to bill
+    billed, _, _ = _money(mine, None, _billed_until())  # before this month: this month's and later cells on the sheet are projections, the carry-over is still to bill
     out["all_time"] = {"revenue": all_time["revenue"], "expenses": all_time["expenses"]}
     out["wih"] = _r(max(out["contract"] - all_time["revenue"], 0.0)) if out["contract"] else None
     out["contract_full"] = j.get("contract_full") or out["contract"]
@@ -743,7 +750,7 @@ def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
     linked = jobs.link(dated, job_dir)
     projects: dict[str, dict[str, Any]] = {}
     for d in rev_docs + exp_docs + pipe_docs:
-        k = linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT
+        k = (linked.get(d["id"]) if not d.get("part") else None) or d.get("project") or jobs.NO_PROJECT  # a part of a multi-site invoice keeps its site's job; the whole document's link is not its
         p = projects.setdefault(k, {"name": k, "revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0,
                                     "pipeline": 0.0, "docs": 0})
         amt = (d.get("net_amount") or 0) * d["sign"]

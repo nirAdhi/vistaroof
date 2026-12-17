@@ -45,6 +45,9 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert categorise.guess("Eir", "bill.pdf", None, None) == "software_phone" and categorise.guess("Someone", "inv.pdf", None, "underlay and battens") == "materials_roofing"
     named_after_client = jobs.directory([{"id": 1, "model": "jobtable", "project": "Delta Air (job 106)", "counterparty": "Delta Air Systems", "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": "C106", "sheet": "Retention"}}])
     assert named_after_client["106"]["words"] == set() and jobs.by_site_name("Delta Air Systems invoice", named_after_client) is None  # a job named after its client collects nothing by name
+    stale = {"id": 9, "model": "ollama/x", "project": "Delta Air (job 106)", "name": "inv.pdf", "folder": "x", "counterparty": "Delta Air Systems", "treatment": "expense"}
+    assert jobs.link([stale], named_after_client) == {9: None}  # placed on the job by its client's name earlier: the link goes
+    assert jobs.canon_supplier("Acme Ltd Trading as Steel Pressings") == jobs.canon_supplier("Steel Pressings") == "steel pressings"
     assert jobs.canon_client("Alphaserve Ltd") == jobs.canon_client("Alphaserv") == "Alphaserve Ltd" and jobs.canon_client("Beta Construction") == jobs.canon_client("Beta") and jobs.canon_client("Gamma Bros") == jobs.canon_client("Gammas")
     assert jobs.canon_supplier("ACME CONSTRUCTION LTD") == jobs.canon_supplier("Acme Construction Limited") == "acme construction" and jobs.canon_supplier("Membrane Co LTD - Ireland") == jobs.canon_supplier("Membrane Co Ltd") and jobs.canon_supplier("Guard Rail Safety Systems LTD") == jobs.canon_supplier("Guard Rail Safety Systems")
     assert categorise.name_category("Beta Construction Limited") == "subcontractor" and categorise.name_category("City Skips") == "waste_disposal" and categorise.name_category("Acme Supplies") is None

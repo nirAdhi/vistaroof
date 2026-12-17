@@ -193,6 +193,9 @@ def canon_supplier(name: str | None) -> str:
     "Guard Rail Safety Systems LTD" / "Guard Rail Safety Systems" / "Membrane Co Ltd - Ireland" / "Membrane Co LTD" are one
     supplier. Legal suffixes, a trailing "- Ireland" / "(Dublin)" and punctuation are dropped, case ignored."""
     n = (name or "").lower()
+    ta = re.search(r"\b(?:trading\s+as|t/a|t\.a\.)\s+(.+)$", n)
+    if ta:
+        n = ta.group(1)  # "Acme Ltd trading as Steel Pressings" and "Steel Pressings" are one supplier
     n = re.sub(r"\s*[-–(]\s*(?:ireland|uk|dublin|cork|galway|limerick|[a-z ]*division|ballymount)\)?\s*$", "", n)
     n = _LEGAL.sub(" ", n)
     n = re.sub(r"[^a-z0-9]+", " ", n)
@@ -301,7 +304,7 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return jobs
 
 
-def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = None) -> dict[int, str]:
+def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = None) -> dict[int, str | None]:
     """{document id: job name} for the documents whose project, file name or folder carries a known job number
     and whose project is not that job's name yet. A workbook row of the job spelt another way on another sheet
     ("XYZ051" on a year sheet, "XYZ 051" on the Retention sheet) gets the one name too. Hand-corrected rows are left."""
@@ -310,6 +313,7 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
     if not jobs:
         return out
     by_code = {j["code"]: k for k, j in jobs.items() if j.get("code")}
+    names = {j["name"] for j in jobs.values()}
     # The invoice copy that a job sheet's invoice column doubles (app/dedupe.py: same net to the cent, dates close)
     # is that job's invoice: the sheet row names the job, the copy is linked through it.
     twin = {d["duplicate_of"]: ref_from(d.get("project")) for d in docs if d.get("model") == jobsheet.MODEL and d.get("duplicate_of") and d.get("project")}
@@ -321,20 +325,23 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
             if key and key in jobs and d.get("project") != jobs[key]["name"]:
                 out[d["id"]] = jobs[key]["name"]
             continue
-        key = ref_from(d.get("project"), d.get("name"), d.get("folder"), d.get("text_refs")) or twin.get(d["id"])  # text_refs: the document's own text
+        told = d.get("project_read") or (d.get("project") if d.get("project") not in names else None)  # the site the reader named; a project that is a job's name is this app's own writing, not evidence
+        key = ref_from(told, d.get("name"), d.get("folder"), d.get("text_refs")) or twin.get(d["id"])  # text_refs: the document's own text
         if not key and by_code:  # no job number: the site code the sheet's description uses ("XYZ051") is as good
-            for t in (d.get("project"), d.get("name"), d.get("folder"), d.get("document_number"), d.get("summary"), d.get("text_refs")):
+            for t in (told, d.get("name"), d.get("folder"), d.get("document_number"), d.get("summary"), d.get("text_refs")):
                 code = next((c for c in site_codes(t) if c in by_code), None)
                 if code:
                     key = by_code[code]
                     break
         if not key:  # failing both: the site the reader named, or the file name / folder, is one job's description
-            for t in (d.get("project"), d.get("name"), d.get("folder")):
+            for t in (told, d.get("name"), d.get("folder")):
                 key = by_site_name(t, jobs)
                 if key:
                     break
         if key and key in jobs and d.get("project") != jobs[key]["name"]:
             out[d["id"]] = jobs[key]["name"]
+        elif not key and d.get("project") in names and d.get("project") != NO_PROJECT:
+            out[d["id"]] = None  # placed on a job earlier by a rule since withdrawn (the client's name): the link goes, the invoice sits under "not on a job"
     return out
 
 
@@ -366,6 +373,9 @@ def refresh() -> int:
     docs = db.all_done_documents()
     changes = link(docs)
     if changes:
-        db.set_projects(changes)
-        log.info("%d documents put on their job by job number", len(changes))
+        names = {j["name"] for j in directory(docs).values()}
+        read_text = {d["id"]: d.get("project") for d in docs if d["id"] in changes and d.get("project") and d.get("project") not in names}
+        db.set_projects(changes, read_text)
+        dropped = sum(1 for v in changes.values() if v is None)
+        log.info("%d documents put on their job, %d taken off a job no rule supports", len(changes) - dropped, dropped)
     return len(changes)

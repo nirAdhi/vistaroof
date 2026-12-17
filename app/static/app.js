@@ -430,7 +430,7 @@
   function closeViewer() { viewer.classList.remove("open"); viewerBackdrop.classList.remove("open"); viewer.innerHTML = ""; }
   viewerBackdrop.addEventListener("click", closeViewer);
   /** What was read from the document, laid out next to the file. */
-  const DOUBT = ["total_not_in_text", "vat_odd", "needs_review", "supplier_unknown", "figures_fixed", "total_guessed", "total_mismatch"];  // the reader's own confidence means nothing beside these
+  const DOUBT = ["total_not_in_text", "vat_odd", "needs_review", "supplier_unknown", "figures_fixed", "total_guessed", "total_mismatch", "reread_rejected"];  // the reader's own confidence means nothing beside these
   function factsHtml(d) {
     const open = new Set(["unpaid", "partial", "overdue", "unknown"]);
     const outstanding = (d.doc_type === "sales_invoice" || d.doc_type === "supplier_invoice") && open.has(d.payment_status) ? Math.max((d.total || d.net_amount || 0) - (d.amount_paid || 0), 0) : null;
@@ -878,6 +878,8 @@
    *  costs, kept apart from the jobs and summed by category so the owner sees how the company is going. */
   function companyCard(c) {
     if (!c) return "";
+    const own = c.jobs.find((pj) => pj.name === NO_PROJECT);  // the company's own costs: the "not on a job" row, the same figure its page shows; jobs the sheet lists without a client are not it
+    if (own) c = { ...c, expenses: own.expenses, materials: own.materials, labour: own.labour, other_costs: own.other_costs, docs: own.docs, jobs: [own] };
     const cats = {};
     c.jobs.forEach((pj) => Object.entries(pj.categories || {}).forEach(([k, v]) => { cats[k] = (cats[k] || 0) + v; }));
     const top = Object.entries(cats).sort((a, b) => b[1] - a[1]);

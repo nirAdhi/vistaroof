@@ -262,6 +262,17 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Fifth pass (2026-12-17, late).** A re-read never replaces a figure the document confirms with a worse one:
+when the earlier total is written in the text and the new one differs by more than half or has the other
+sign, the earlier figures stay and the read is flagged ``reread_rejected`` (``extract.keep_good_figures``,
+also over the text pass's corrections). A link no rule supports any more is dropped: the site the reader
+itself named is kept in ``project_read`` the first time the job's name is written over it, so it stays
+evidence, while a project that is a job's own name is this app's writing and is not — an invoice put on a
+job by its client's name earlier comes off it at the next sync. A part of a multi-site invoice keeps its
+site's job in the summary. "X trading as Y" / "X t/a Y" and "Y" are one supplier. Progress counts the
+sheet's months before this month (this month's cell is still a projection). The company card on the
+Clients page is the "not on a job" row, the same figure its page shows.
+
 **Fourth pass (2026-12-17, night).** A file left in error by a reader's used-up quota goes back to waiting
 at start-up (``db.requeue_quota_failures``) and is retried every sync while a fallback reader is set (the
 keys take turns): nothing stays stuck on "QuotaExhausted". A job is never matched by its client's name:

@@ -159,7 +159,8 @@ _MIGRATIONS = {
                   ("duplicate_of", "INTEGER"),  # a job-sheet invoice row that doubles an invoice document: counted once (app/dedupe.py)
                   ("text_refs", "TEXT"),  # job numbers / site codes found in the document's own text when it was read (app/jobs.py)
                   ("site_split", "TEXT"),  # JSON [{site, amount}] when one invoice covers several sites (textract.site_sections); "[]" = looked, one site
-                  ("scan_version", "INTEGER")],  # which pass of the text scan (sync._scan_refs, SCAN_VERSION) last looked at the file
+                  ("scan_version", "INTEGER"),  # which pass of the text scan (sync._scan_refs, SCAN_VERSION) last looked at the file
+                  ("project_read", "TEXT")],  # the site the reader itself named, kept when app/jobs.py writes the job's name into project
     "sync_runs": [("source_ref", "INTEGER"), ("source_name", "TEXT"), ("force", "INTEGER DEFAULT 0"), ("message", "TEXT"),
                   ("removed", "INTEGER DEFAULT 0"), ("trigger", "TEXT"), ("files", "TEXT")],
 }
@@ -888,19 +889,23 @@ def all_done_documents() -> list[dict[str, Any]]:
             """SELECT id, source_ref, source_id, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
                       counterparty_role, document_number, issue_date, due_date, currency, subtotal, vat_amount, total,
                       net_amount, amount_paid, payment_status, category, project, summary, confidence, flags, modified_at,
-                      model, duplicate_of, overridden, text_refs, site_split,
+                      model, duplicate_of, overridden, text_refs, site_split, project_read,
                       CASE WHEN model IN ('jobtable', 'jobsheet') THEN raw END AS raw
                FROM documents WHERE status='done'"""
         ).fetchall()  # raw only for the workbook rows (small: the parsed row), where the job's contract and margin live
         return [row_to_dict(r) for r in rows]
 
 
-def set_projects(changes: dict[int, str]) -> None:
-    """documents.project for the ids given (app/jobs.py puts costs on their job); hand-corrected rows are left."""
+def set_projects(changes: dict[int, str | None], read_text: dict[int, str | None] | None = None) -> None:
+    """documents.project for the ids given (app/jobs.py puts costs on their job, None takes one off); the site the
+    reader itself named is kept in project_read the first time it is overwritten, so it stays evidence for the next
+    linking. Hand-corrected rows are left."""
     if not changes:
         return
+    read_text = read_text or {}
     with connect() as conn:
-        conn.executemany("UPDATE documents SET project=? WHERE id=? AND overridden=0", [(name, did) for did, name in changes.items()])
+        conn.executemany("UPDATE documents SET project=?, project_read=COALESCE(project_read, ?) WHERE id=? AND overridden=0",
+                         [(name, read_text.get(did), did) for did, name in changes.items()])
 
 
 def sales_invoices_for_dedupe() -> list[dict[str, Any]]:

@@ -301,6 +301,8 @@ def _scan_refs(src: dict[str, Any]) -> int:
                     flags = []
                 stored = {"treatment": row["treatment"], "total": row.get("total"), "subtotal": row.get("subtotal"), "vat_amount": row.get("vat_amount"), "net_amount": row.get("net_amount"), "flags": flags}
                 fixed = extract.apply_text_total(stored, text)
+                if fixed is not stored:
+                    fixed = extract.keep_good_figures(stored, fixed, text)  # never a worse figure for a good one
                 if fixed is not stored and (fixed.get("total") != stored.get("total") or fixed.get("subtotal") != stored.get("subtotal") or fixed.get("flags") != stored.get("flags")):
                     db.apply_text_total(row["id"], fixed)  # the invoice's own total line over the reader's misread figure
                     row = {**row, "total": fixed["total"]}
@@ -807,6 +809,7 @@ def reprocess(doc_id: int, provider: str | None = None) -> dict[str, Any]:
                 dedupe.refresh(); jobs.refresh()
                 return db.get_document(doc_id) or {}
         fields, model = extract.extract_with(provider, meta, content) if provider else extract.extract(meta, content)
+        fields = extract.keep_good_figures(row, fields, extract.plain_text(meta, content)) if was_done else fields
         db.save_extraction(doc_id, fields, model)
     except ValueError as exc:
         if was_done:
