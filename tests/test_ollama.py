@@ -204,6 +204,27 @@ def test_a_reread_never_replaces_a_good_figure_with_a_worse_one():
     assert extract.keep_good_figures(before, worse, "nothing of either here") is worse  # neither confirmed: the new read stands
 
 
+def test_sixth_pass_missing_figures_gross_as_net_absurd_totals_and_credit_notes(fresh_db):
+    pages = ["Terms and conditions " * 300, "Invoice 70001\nItems...\n" + "line " * 400, "Summary\nTotal ex. tax 66.00\nVAT 23% 15.18\nTotal incl. tax 81.18"]
+    text, cut = textract.pick_pages(pages, 600)
+    assert cut and "Total incl. tax 81.18" in text  # the last page always reaches the reader
+    bare = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "counterparty": "Membrane Co", "flags": []})
+    assert bare["treatment"] == "none"
+    filled = extract.fill_missing_figures(bare, "\n".join(pages))
+    assert (filled["subtotal"], filled["vat_amount"], filled["total"], filled["treatment"]) == (66.0, 15.18, 81.18, "expense") and "total_from_text" in filled["flags"]
+    gross_as_net = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 7384.60, "vat_amount": 0.0, "total": 7384.60, "flags": []})
+    fixed = extract.apply_text_total(gross_as_net, "Invoice SI-9001\nTotal Net 6,003.74\nVAT 23% 1,380.86\nTOTAL 7,384.60")
+    assert (fixed["subtotal"], fixed["vat_amount"], fixed["total"]) == (6003.74, 1380.86, 7384.60) and "net_from_text" in fixed["flags"]  # "TOTAL" was read as the net; the Total Net line corrects it
+    absurd = extract.sanity_figures(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 1004.02, "vat_amount": 230.92, "total": 50070055000000.0, "flags": []}))
+    assert (absurd["subtotal"], absurd["total"]) == (1004.02, 1234.94) and "figures_fixed" in absurd["flags"]
+    cn = extract.credit_guard(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "document_number": "4400123", "subtotal": 50.0, "vat_amount": 11.5, "total": 61.5, "flags": []}), "Fixings Co\nCREDIT NOTE 4400123\nreturned goods")
+    assert (cn["doc_type"], cn["sign"]) == ("credit_note", -1)
+    from app import analytics
+    docs = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Steel Co Ltd", "total": 100.0, "vat_amount": 23.0 if i < 4 else 0.0, "flags": []} for i in range(5)]
+    flagged = analytics._flag_vat_outliers(docs)
+    assert "vat_missing_for_supplier" in flagged[4]["flags"] and "vat_missing_for_supplier" not in flagged[0]["flags"]  # four with VAT, one without: the odd one is marked
+
+
 def test_an_invoice_type_follows_the_money(fresh_db):
     from app import db
     base = {"doc_type": "sales_invoice", "direction": "money_out", "counterparty": "J Roofer", "counterparty_role": "customer", "summary": "Invoice issued by the company to a customer (J Roofer)", "flags": []}

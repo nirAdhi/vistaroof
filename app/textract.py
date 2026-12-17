@@ -220,8 +220,8 @@ _NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|subtotaal|netto|totaal\s*excl\w*|
 _VAT_LINE = re.compile(r"\b(?:vat|btw|mwst|tva|iva)\b(?!\s*(?:no|nr|reg|number|registration|id|nummer))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d{1,2})?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)  # a rate may read "23.00%"
 
 
-_TOTAL_LABEL = re.compile(r"(?:invoice\s+total|grand\s+total|total\s*(?:eur|gbp|€|£)|total\s+(?:amount\s+)?(?:due|payable)|amount\s+due|balance\s+due|total\s+(?:incl?|including|inc)\.?\s*vat|total\s+to\s+pay)\b[^0-9\-]{0,40}?(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
-_NET_LABEL = re.compile(r"(?:sub\s*-?\s*total|net\s+total|total\s+(?:excl?|excluding|ex)\.?\s*vat|total\s+net)\b[^0-9\-]{0,40}?(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
+_TOTAL_LABEL = re.compile(r"(?:invoice\s+total|grand\s+total|total\s*(?:eur|gbp|€|£)|total\s+(?:amount\s+)?(?:due|payable)|amount\s+due|balance\s+due|total\s+(?:incl?|including|inc)\.?\s*(?:vat|tax)|total\s+to\s+pay)\b[^0-9\-]{0,40}?(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
+_NET_LABEL = re.compile(r"(?:sub\s*-?\s*total|net\s+total|total\s+(?:excl?|excluding|ex)\.?\s*(?:vat|tax)|total\s+net|total\s+before\s+(?:vat|tax))\b[^0-9\-]{0,40}?(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
 _SITE_LINE = re.compile(r"^\s*site\s*[:\-]\s*(.+?)\s*$", re.I | re.M)
 _LINE_AMOUNT = re.compile(r"(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$")
 
@@ -429,8 +429,11 @@ def pick_pages(pages: list[str], max_chars: int) -> tuple[str, bool]:
     if sum(len(p) + 2 for _, p in numbered) <= max_chars:
         return "\n\n".join(p for _, p in numbered), False
     ranked = sorted(numbered, key=lambda ip: page_score(ip[1]), reverse=True)
-    chosen, used = [], 0
+    last_i, last_p = numbered[-1]
+    chosen, used = [last_i], len(last_p) + 40  # the last page always: a multi-page invoice carries its totals box there
     for i, p in ranked:
+        if i == last_i:
+            continue
         cost = len(p) + 40
         if chosen and used + cost > max_chars:
             continue

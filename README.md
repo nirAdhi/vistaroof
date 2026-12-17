@@ -262,6 +262,18 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Sixth pass (2026-12-18).** The last page of a multi-page PDF always reaches the reader (the totals box
+lives there), and "Total ex. tax" / "Total incl. tax" are read as the net and total lines. An invoice the
+reader typed right but left with no figures takes them from its own text — the VAT box, else the labelled
+total, else the largest amount with cents, marked a guess (``extract.fill_missing_figures``; nothing found
+→ ``needs_review``). A stated "Total Net" below a total that was read as both net and total corrects a gross
+read as net (``net_from_text``). A total above a hundred times the net, or above fifty million, is the
+reader's digits running away: the net stands and the total is net plus VAT (``figures_fixed``). A credit
+note is one by any of its wordings or "credit" in its file name. A supplier who charges VAT on nearly every
+invoice and an invoice of theirs with none, under no reverse charge, is marked ``vat_missing_for_supplier``
+("VAT?"): the figure stands, the invoice is looked at. All of it runs over the rows read before in the
+text pass (scan version 10).
+
 **Fifth pass (2026-12-17, late).** A re-read never replaces a figure the document confirms with a worse one:
 when the earlier total is written in the text and the new one differs by more than half or has the other
 sign, the earlier figures stay and the read is flagged ``reread_rejected`` (``extract.keep_good_figures``,

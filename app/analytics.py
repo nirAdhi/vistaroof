@@ -30,7 +30,7 @@ def with_vat(docs: list[dict[str, Any]], vat: str) -> list[dict[str, Any]]:
     total where the document has one — when the header switch says so. ``net_excl`` keeps the before-VAT figure."""
     if vat not in VAT_MODES:
         raise ValueError("vat must be excl or incl")
-    docs = categorise.fill(start_year_floor(docs))  # documents before the start year count nowhere; an uncategorised supplier invoice takes its supplier's category, else the words in it
+    docs = _flag_vat_outliers(categorise.fill(start_year_floor(docs)))  # documents before the start year count nowhere; an uncategorised supplier invoice takes its supplier's category, else the words in it
     if vat == "excl":
         return docs
     return [{**d, "net_excl": d.get("net_amount"), "net_amount": d["total"] if d.get("total") is not None else d.get("net_amount")} for d in docs]
@@ -192,6 +192,24 @@ def _by_category(rows: list[dict[str, Any]]) -> dict[str, float]:
 
 
 IRISH_VAT_RATES = (0.0, 0.09, 0.135, 0.23)
+
+
+def _flag_vat_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A supplier who charges VAT on nearly every invoice (three or more, 70 % with VAT) and an invoice of theirs with
+    no VAT at all, net = total, under no reverse charge: the reader read the gross as the net, or missed the VAT
+    line. Flagged ``vat_missing_for_supplier`` so it is looked at; the figure stands."""
+    charged: dict[str, list[bool]] = defaultdict(list)
+    for d in docs:
+        if d.get("treatment") == "expense" and d.get("model") not in jobs.SHEET_MODELS and d.get("total") and d.get("counterparty"):
+            charged[jobs.canon_supplier(d["counterparty"])].append(bool(d.get("vat_amount")))
+    usual = {k: v for k, v in charged.items() if len(v) >= 3 and sum(v) / len(v) >= 0.7}
+    out = []
+    for d in docs:
+        if (d.get("treatment") == "expense" and d.get("counterparty") and jobs.canon_supplier(d["counterparty"]) in usual and not d.get("vat_amount")
+                and d.get("total") and "reverse_charge" not in (d.get("flags") or []) and "vat_missing_for_supplier" not in (d.get("flags") or [])):
+            d = {**d, "flags": list(d.get("flags") or []) + ["vat_missing_for_supplier"]}
+        out.append(d)
+    return out
 
 
 def _flags(d: dict[str, Any]) -> list[str]:
