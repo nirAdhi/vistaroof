@@ -234,7 +234,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 8  # bump when the text scan learns something new, so files scanned before get the new pass (8: statements of every type, totals on the next line, nets that make sense, letterhead suppliers)
+SCAN_VERSION = 9  # bump when the text scan learns something new, so files scanned before get the new pass (9: statements first and last, Dutch amounts, guessed totals, numbers like "INVOICE # 163.00")
 
 
 def _doubtful(row: dict[str, Any], text: str) -> bool:
@@ -290,7 +290,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
                 stored_fields = {"doc_type": row.get("doc_type"), "direction": row.get("direction"), "treatment": row.get("treatment"), "counterparty": row.get("counterparty"),
                                  "counterparty_role": row.get("counterparty_role"), "document_number": row.get("document_number"), "subtotal": row.get("subtotal"),
                                  "vat_amount": row.get("vat_amount"), "total": row.get("total"), "net_amount": row.get("net_amount"), "flags": [], "summary": row.get("summary")}
-                judged = extract.sanity_figures(extract.supplier_guard(extract.statement_guard(row["name"], extract.credit_guard(extract.quote_guard(extract.tidy_number({**stored_fields, "name": row["name"]}), text), text), text), text))
+                judged = extract.sanity_figures(extract.supplier_guard(extract.statement_guard(row["name"], extract.credit_guard(extract.quote_guard(extract.statement_guard(row["name"], extract.tidy_number({**stored_fields, "name": row["name"]}), text), text), text), text), text))
                 if any(judged.get(k) != stored_fields.get(k) for k in ("doc_type", "treatment", "counterparty", "document_number", "total", "subtotal")):
                     db.set_type(row["id"], judged, "type_from_text")  # the document says what it is: invoice, credit note, statement; who sent it
                     row = {**row, "treatment": judged.get("treatment"), "total": judged.get("total"), "subtotal": judged.get("subtotal"), "vat_amount": judged.get("vat_amount"), "net_amount": judged.get("net_amount")}
@@ -763,7 +763,8 @@ def reprocess(doc_id: int, provider: str | None = None) -> dict[str, Any]:
         source=row["source"], source_ref=row["source_ref"], source_id=row["source_id"], name=row["name"], mime=row["mime"],
         folder=row["folder"], web_link=row["web_link"], size=row["size"], modified_at=row["modified_at"],
     )
-    db.reset_document(doc_id)
+    was_done = row.get("status") == "done"
+    db.clear_override(doc_id)  # a re-read discards the hand edit; the last read stays until the new one has succeeded
     db.set_status(doc_id, "processing")
     try:
         content = textract.fetch_part(source, meta)
@@ -808,8 +809,14 @@ def reprocess(doc_id: int, provider: str | None = None) -> dict[str, Any]:
         fields, model = extract.extract_with(provider, meta, content) if provider else extract.extract(meta, content)
         db.save_extraction(doc_id, fields, model)
     except ValueError as exc:
+        if was_done:
+            db.set_status(doc_id, "done")  # the old read stands; the reader's trouble is reported, not stored as the document's state
+            raise RuntimeError(f"not read again ({exc}); the earlier read is kept") from exc
         db.mark_skipped(doc_id, str(exc))
     except Exception as exc:
+        if was_done:
+            db.set_status(doc_id, "done")
+            raise RuntimeError(f"not read again ({str(exc)[:200]}); the earlier read is kept") from exc
         db.mark_error(doc_id, f"{type(exc).__name__}: {str(exc)[:400]}")
         raise
     dedupe.refresh(); jobs.refresh()

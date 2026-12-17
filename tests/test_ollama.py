@@ -163,6 +163,37 @@ def test_statements_of_every_type_next_line_totals_and_signs(fresh_db):
     assert extract.letterhead_supplier("Acme Merchants Ltd\nUnit 4, Business Park\nINVOICE") == "Acme Merchants Ltd" and extract.letterhead_supplier("INVOICE\nqty price") is None
 
 
+def test_third_recheck_statements_never_count_dutch_amounts_and_rereads_keep_the_old_read(fresh_db, admin, monkeypatch, tmp_path):
+    from app import db, sync as _sync
+    text = ("Statement for THE ROOF COMPANY LIMITED as of 2026-03-31\nDate Invoice No Due date Amount Balance\n05/01/2026 SI-100 04/02/2026 1,200.00 1,200.00\n"
+            "20/01/2026 SPCM-1 Credit Note -300.00 900.00\n01/02/2026 SI-102 03/03/2026 500.00 1,400.00\nAmount due 250,611.16")
+    stored = {"doc_type": "credit_note", "direction": "money_out", "treatment": "expense", "sign": -1, "counterparty": "Roof Supply Ltd", "counterparty_role": "supplier",
+              "document_number": None, "subtotal": 250611.16, "vat_amount": 0.0, "total": 250611.16, "net_amount": 250611.16, "flags": [], "summary": "x", "name": "Statement for THE ROOF COMPANY LIMITED as of 2026-03-31.pdf"}
+    chain = extract.sanity_figures(extract.supplier_guard(extract.statement_guard(stored["name"], extract.credit_guard(extract.quote_guard(extract.statement_guard(stored["name"], extract.tidy_number(stored), text), text), text), text), text))
+    assert (chain["doc_type"], chain["treatment"], chain["sign"], chain["total"]) == ("other", "none", 0, None) and "statement_not_invoice" in chain["flags"] and "credit" not in chain["summary"].lower()
+    assert textract._amount("21.790,00") == 21790.0 and textract._amount("5.135,00") == 5135.0 and textract._amount("21,790.00") == 21790.0 and textract._amount("1.234") == 1.23  # a plain decimal is read as one, rounded to cents
+    assert textract.invoice_total("Totaal\nTotal EUR 21.790,00") == 21790.0 and textract.vat_breakdown("Subtotaal 18.000,00\nBTW 21% 3.790,00\nTotal 21.790,00", 21790.0) == (18000.0, 3790.0, "vat_from_text")
+    dutch = extract.apply_text_total({"treatment": "expense", "total": 21790.0, "subtotal": 21790.0, "vat_amount": 0.0, "net_amount": 21790.0, "flags": []}, "Factuur V01\nTotaal EUR 21.790,00")
+    assert dutch["total"] == 21790.0  # a Dutch total read as 21.79 would have been a hundredfold drop: the reader's figure, written in the document, stands
+    assert extract.tidy_number({"document_number": "INVOICE # 163.00"})["document_number"] == "INVOICE # 163"
+    neg = extract.sanity_figures(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": None, "total": 26.0, "net_amount": -404.61, "flags": []}))
+    assert neg["net_amount"] == 26.0  # a negative net with no subtotal is put right too
+    guess = extract.quote_guard(extract.derive({"doc_type": "other", "direction": "none", "counterparty": "Guard Rail Ltd", "flags": []}), "Invoice\nINVOICE NUMBER PRO-418\nPAYMENT DUE DATE 18/12/26\nSubtotal excl taxes\nVAT PAYABLE BY MAIN CONTRACTOR 0%\nTotal EUR\n8,307.00\n430.00\n430.00\n9,167.00\n0.00\n9,167.00")
+    assert (guess["treatment"], guess["total"], guess["net_amount"]) == ("expense", 9167.0, 9167.0) and "total_guessed" in guess["flags"]  # a table read column by column: the largest amount, marked a guess
+    # a re-read that fails keeps the earlier read
+    fake = FakeOllama(); install_fake_ollama(monkeypatch, fake)
+    folder = tmp_path / "Docs"; folder.mkdir(); (folder / "INV-1.txt").write_text(INVOICE_TEXT, encoding="utf-8")
+    src = admin.post("/api/admin/sources", json={"kind": "local", "name": "Docs", "local_folder": str(folder)}).json()
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    d = {x["name"]: x for x in admin.get("/api/documents?limit=100").json()}["INV-1.txt"]
+    assert d["status"] == "done" and d["total"]
+    fake.answers += ["nope", "still nope", "{}"]
+    with pytest.raises(RuntimeError, match="the earlier read is kept"):
+        _sync.reprocess(d["id"])
+    again = db.get_document(d["id"])
+    assert again["status"] == "done" and again["total"] == d["total"]  # never back to "not read yet"
+
+
 def test_an_invoice_type_follows_the_money(fresh_db):
     from app import db
     base = {"doc_type": "sales_invoice", "direction": "money_out", "counterparty": "J Roofer", "counterparty_role": "customer", "summary": "Invoice issued by the company to a customer (J Roofer)", "flags": []}

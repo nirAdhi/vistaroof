@@ -214,10 +214,10 @@ def _cell_text(v) -> str:
     return re.sub(r"\s*\n\s*", " ", str(v).strip())  # a wrapped header ("Total Contract\n/Carry Over") stays one cell
 
 
-_AMT = r"(\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+\.\d{2}|\d+)(?!\d|[.,]\d|\s*%)"  # a whole amount, never a rate or part of one
-_NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|net\s*(?:total|amount|value)?|total\s*(?:excl|exc|ex|before|net\s+of)\.?\w*\s*vat|goods(?:\s*(?:total|value))?"
+_AMT = r"(\d{1,3}(?:\.\d{3})+,\d{2}|\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+,\d{2}|\d+\.\d{2}|\d+)(?!\d|[.,]\d|\s*%)"  # a whole amount, Irish "21,790.00" or Dutch "21.790,00", never a rate or part of one
+_NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|subtotaal|netto|totaal\s*excl\w*|net\s*(?:total|amount|value)?|total\s*(?:excl|exc|ex|before|net\s+of)\.?\w*\s*vat|goods(?:\s*(?:total|value))?"
                        r"|amount\s*(?:excl|exc|ex)\.?\w*\s*vat|(?:excl|exc|ex)\.?\s*vat)\b[^\d\n]{0,40}?" + _AMT, re.I)  # "Ex VAT 1,675.20" on its own is a net line too
-_VAT_LINE = re.compile(r"\bvat\b(?!\s*(?:no|reg|number|registration|id))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d{1,2})?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)  # a rate may read "23.00%"
+_VAT_LINE = re.compile(r"\b(?:vat|btw|mwst|tva|iva)\b(?!\s*(?:no|nr|reg|number|registration|id|nummer))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d{1,2})?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)  # a rate may read "23.00%"
 
 
 _TOTAL_LABEL = re.compile(r"(?:invoice\s+total|grand\s+total|total\s*(?:eur|gbp|€|£)|total\s+(?:amount\s+)?(?:due|payable)|amount\s+due|balance\s+due|total\s+(?:incl?|including|inc)\.?\s*vat|total\s+to\s+pay)\b[^0-9\-]{0,40}?(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
@@ -226,9 +226,17 @@ _SITE_LINE = re.compile(r"^\s*site\s*[:\-]\s*(.+?)\s*$", re.I | re.M)
 _LINE_AMOUNT = re.compile(r"(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$")
 
 
+_EU_AMOUNT = re.compile(r"^-?\d{1,3}(?:\.\d{3})+,\d{2}$|^-?\d+,\d{2}$")
+
+
 def _amount(s: str) -> float | None:
-    """"4,300.00" / "4 300" / "250" → the number, None when it is not one."""
-    t = re.sub(r"[\s,]", "", s or "")
+    """"4,300.00" / "4 300" / "250" / "21.790,00" (a Dutch or German invoice: the point groups thousands, the comma is
+    the decimal mark) → the number, None when it is not one."""
+    t = re.sub(r"[\s\u00a0]", "", s or "")
+    if _EU_AMOUNT.match(t):
+        t = t.replace(".", "").replace(",", ".")
+    else:
+        t = t.replace(",", "")
     try:
         return round(float(t), 2)
     except ValueError:
@@ -284,6 +292,7 @@ def amount_in_text(text: str, amount: float | None) -> bool:
     a = abs(float(amount))
     plain = re.sub(r"[\s\u00a0]", "", text)
     forms = {f"{a:.2f}", f"{a:,.2f}", f"{a:.2f}".replace(".", ","), f"{a:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")}  # 2060.50 / 2,060.50 / 2060,50 / 2.060,50 (spaces squeezed out above)
+    plain = plain.replace("\u00a0", "")
     if a == int(a):
         forms |= {str(int(a)), f"{int(a):,}"}
     return any(f.replace(" ", "") in plain for f in forms)
@@ -347,11 +356,6 @@ def vat_breakdown(text: str, total: float) -> tuple[float, float, str] | None:
     return None
 
 
-def _amount(s: str | None) -> float | None:
-    try:
-        return float((s or "").replace(",", ""))
-    except ValueError:
-        return None
 
 
 MAX_TEXT_CHARS = 300_000  # ~75k tokens: beyond this a file is not one document but a ledger of its own

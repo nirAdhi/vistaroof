@@ -144,6 +144,8 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
     for d in mine:
         if d.get("model") in jobs.SHEET_MODELS and not d.get("project"):
             continue  # the workbook's own sheets (the Retention sheet itself) are not documents of a job
+        if "statement_not_invoice" in (d.get("flags") or []) and d.get("treatment") in MONEY_TREATMENTS:
+            d = {**d, "treatment": "none", "sign": 0}  # a statement adds nothing, positive or negative, whatever else was written on its row
         record = d.get("model") in jobs.SHEET_MODELS and d.get("treatment") not in MONEY_TREATMENTS and bool(d.get("project"))  # a job's workbook row that counts nothing
         paper = d.get("treatment") not in MONEY_TREATMENTS and not record  # a document with no money in it: a delivery note, a certificate, a note
         ed = _eff_date(d)
@@ -152,7 +154,7 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
         sign = d.get("sign") or 0
         if not sign and d.get("treatment") in MONEY_TREATMENTS:
             sign = -1 if d.get("doc_type") == "credit_note" else 1  # a row written without its sign still counts, a credit note the other way
-        amt = (d.get("net_amount") or 0) * sign
+        amt = round((d.get("net_amount") or 0) * sign, 2)  # the cent the row shows is the cent the totals add
         if record:
             group = "record"  # listed so the row's story (contract, retention, why nothing counted) can be read
         elif paper:

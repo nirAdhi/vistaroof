@@ -430,7 +430,7 @@
   function closeViewer() { viewer.classList.remove("open"); viewerBackdrop.classList.remove("open"); viewer.innerHTML = ""; }
   viewerBackdrop.addEventListener("click", closeViewer);
   /** What was read from the document, laid out next to the file. */
-  const DOUBT = ["total_not_in_text", "vat_odd", "needs_review", "supplier_unknown", "figures_fixed"];  // the reader's own confidence means nothing beside these
+  const DOUBT = ["total_not_in_text", "vat_odd", "needs_review", "supplier_unknown", "figures_fixed", "total_guessed", "total_mismatch"];  // the reader's own confidence means nothing beside these
   function factsHtml(d) {
     const open = new Set(["unpaid", "partial", "overdue", "unknown"]);
     const outstanding = (d.doc_type === "sales_invoice" || d.doc_type === "supplier_invoice") && open.has(d.payment_status) ? Math.max((d.total || d.net_amount || 0) - (d.amount_paid || 0), 0) : null;
@@ -938,7 +938,7 @@
     { key: "web_link", label: "Link", render: (d) => d.web_link ? `<a href="${esc(d.web_link)}" target="_blank" rel="noopener" title="Open the file where it lives (SharePoint / Drive)">Open ↗</a>` : "" },
     { key: "net_amount", label: "Net", num: true, render: (d) => d.net_amount != null ? money(d.net_amount) : "" },
     { key: "total", label: "Total", num: true, render: (d) => d.total != null ? money(d.total) : "" },
-    { key: "id", label: "", render: (d) => ((d.flags || []).includes("vat_unknown") ? `<span class="flag" title="The reader found no VAT breakdown; this figure may include VAT">VAT?</span> ` : (d.flags || []).includes("vat_odd") ? `<span class="flag" title="Net and total imply a VAT rate that is not an Irish one: the reader misread one of the two. Open the preview and correct the figure.">VAT?</span> ` : (d.flags || []).includes("total_not_in_text") ? `<span class="flag" title="The total the reader gave is written nowhere in the document and the document has no VAT box to take it from: the figure is doubtful. Open the preview and correct it.">Figure?</span> ` : "") + previewBtn(d) },
+    { key: "id", label: "", render: (d) => ((d.flags || []).includes("vat_unknown") ? `<span class="flag" title="The reader found no VAT breakdown; this figure may include VAT">VAT?</span> ` : (d.flags || []).includes("vat_odd") ? `<span class="flag" title="Net and total imply a VAT rate that is not an Irish one: the reader misread one of the two. Open the preview and correct the figure.">VAT?</span> ` : (d.flags || []).includes("total_not_in_text") ? `<span class="flag" title="The total the reader gave is written nowhere in the document and the document has no VAT box to take it from: the figure is doubtful. Open the preview and correct it.">Figure?</span> ` : (d.flags || []).includes("total_guessed") ? `<span class="flag" title="No labelled total could be read: the largest amount on the invoice is taken as its total. Open the preview and check it.">Figure?</span> ` : (d.flags || []).includes("total_mismatch") ? `<span class="flag" title="The document's labelled total is a hundredth of the reader's figure, which is written in the document: a foreign number format or a column misread. The reader's figure stands; check it.">Figure?</span> ` : "") + previewBtn(d) },
   ];
   async function openClient(name) {
     state.client = name;

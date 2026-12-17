@@ -262,6 +262,17 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Third pass (2026-12-17, evening).** A statement is judged first and last in the chain of guards, is
+never a credit note whatever "credit" lines its ledger lists, carries sign 0 and a summary of its own, and
+is skipped by the sums whatever else is on its row. Dutch and German amounts ("21.790,00", BTW, MwSt,
+Subtotaal) are read as such (``textract._amount``, one parser); a labelled total that is a hundredth of
+a reader's figure written in the document is a misread, not a correction (``total_mismatch``). An invoice
+by its words whose figures sit in a column the text lost takes the largest amount with cents as its total,
+marked a guess (``total_guessed``). "INVOICE # 163.00" is "INVOICE # 163". A negative net with no subtotal
+is put right too. The cent a row shows is the cent the totals add. A re-read keeps the earlier read until
+the new one lands: a reader's trouble is reported, never stored as the document's state
+(``db.clear_override``).
+
 **Second pass of the review (2026-12-17).** A statement is a statement whatever the reader typed it
 (receipt, "other"): by its name ("Statement for …", eStatement, Statement_), by its head ("Customer
 Statement", "Statement of account") or by its shape (dated lines with amounts under a Balance column:

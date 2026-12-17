@@ -770,7 +770,7 @@ def quote_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
     it is an invoice: a supplier's when the money goes out (or the reader named a supplier), the company's own when
     the money comes in. Its figures are the reader's when it gave them, else the document's own total line or VAT
     box. Fields after ``derive``; flagged ``type_from_text`` (and ``needs_review`` when no figure could be found)."""
-    if fields.get("doc_type") not in NOT_INVOICE_TYPES or not text:
+    if fields.get("doc_type") not in NOT_INVOICE_TYPES or not text or "statement_not_invoice" in (fields.get("flags") or []):
         return fields
     head = text[:3000]
     if not _INVOICE_SURE.search(head) or _QUOTE_SURE.search(head):
@@ -784,9 +784,16 @@ def quote_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
             figures = {"subtotal": triple[0], "vat_amount": triple[1], "total": triple[2]}
         elif stated is not None:
             figures = {"subtotal": stated if _REVERSE_CHARGE.search(text) else None, "vat_amount": 0.0 if _REVERSE_CHARGE.search(text) else None, "total": stated}
-    flags = [f for f in (fields.get("flags") or []) if f not in ("type_from_text", "needs_review")] + ["type_from_text"]
+    flags = [f for f in (fields.get("flags") or []) if f not in ("type_from_text", "needs_review", "total_guessed")] + ["type_from_text"]
     if figures["total"] is None and figures["subtotal"] is None:
-        flags.append("needs_review")  # an invoice by its words, with no figure anywhere: someone must look
+        amounts = [v for v in (textract._amount(m.group(1)) for m in re.finditer(textract._AMT, text) if re.search(r"[.,]\d{2}$", m.group(1)))
+                   if v is not None and v >= 1]  # amounts with cents only: an invoice number or a date is not a total
+        if amounts:  # no labelled figure (a table read column by column): the largest amount on the invoice is its total, marked a guess
+            biggest = max(amounts)
+            figures = {"subtotal": biggest if _REVERSE_CHARGE.search(text) else None, "vat_amount": 0.0 if _REVERSE_CHARGE.search(text) else None, "total": biggest}
+            flags.append("total_guessed")
+        else:
+            flags.append("needs_review")  # an invoice by its words, with no figure anywhere: someone must look
     out = derive({**fields, **figures, "doc_type": "sales_invoice" if money_in else "supplier_invoice", "direction": "money_in" if money_in else "money_out",
                   "counterparty_role": "customer" if money_in else "supplier", "flags": flags,
                   "summary": ("Invoice from " + (fields.get("counterparty") or "the supplier") + " to the company" if not money_in else "Invoice issued by the company to " + (fields.get("counterparty") or "the customer"))
@@ -866,7 +873,7 @@ def sanity_figures(fields: dict[str, Any]) -> dict[str, Any]:
     the net becomes total less the VAT when that is sensible, else the total; flagged ``figures_fixed``."""
     if fields.get("treatment") not in ("expense", "revenue"):
         return fields
-    net, total, vat = fields.get("subtotal"), fields.get("total"), fields.get("vat_amount")
+    net, total, vat = fields.get("subtotal") if fields.get("subtotal") is not None else fields.get("net_amount"), fields.get("total"), fields.get("vat_amount")
     if net is None or total is None:
         return fields
     net, total = float(net), float(total)
@@ -898,8 +905,8 @@ def tidy_number(fields: dict[str, Any]) -> dict[str, Any]:
     n = fields.get("document_number")
     if isinstance(n, (int, float)):
         n = str(int(n)) if float(n) == int(n) else str(n)
-    elif isinstance(n, str) and re.fullmatch(r"\d+\.0+", n.strip()):
-        n = n.strip().split(".")[0]
+    elif isinstance(n, str) and re.search(r"\d\.0+$", n.strip()):
+        n = re.sub(r"\.0+$", "", n.strip())  # "163.00" and "INVOICE # 163.00": the reader made a float of a number
     return {**fields, "document_number": n} if n != fields.get("document_number") else fields
 
 
@@ -917,8 +924,9 @@ def statement_guard(name: str, fields: dict[str, Any], text: str = "") -> dict[s
     if not looks:
         return fields
     out = derive({**fields, "doc_type": "other", "direction": "none", "payment_status": "not_applicable", "subtotal": None, "vat_amount": None,
-                  "total": None, "amount_paid": None, "category": None, "flags": list(fields.get("flags") or []) + ["statement_not_invoice"],
-                  "summary": "Statement of account, not an invoice (its invoices are counted from their own documents). " + (fields.get("summary") or "")})
+                  "total": None, "amount_paid": None, "category": None, "sign": 0,
+                  "flags": [f for f in (fields.get("flags") or []) if f not in ("statement_not_invoice", "type_from_text", "total_from_text", "needs_review", "total_guessed")] + ["statement_not_invoice"],
+                  "summary": "Statement of account, not an invoice: its invoices are counted from their own documents, and it adds nothing, positive or negative."})
     out["raw"] = fields.get("raw")
     return out
 
@@ -984,9 +992,10 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
             fields = fixed
     text = plain_text(meta, content)
     fields = tidy_number(fields)
+    fields = statement_guard(meta.name, fields, text)  # first: a statement is a statement whatever else its text says
     fields = quote_guard(fields, text)  # before the figures: a quote's figures count nothing, an invoice's do
     fields = credit_guard(fields, text)
-    fields = statement_guard(meta.name, fields, text)  # a statement read as an invoice counts nothing
+    fields = statement_guard(meta.name, fields, text)  # and last: nothing above may have made an invoice or a credit note of it
     fields = supplier_guard(fields, text)
     fields = apply_text_total(fields, text)
     fields = sanity_figures(fields)
@@ -1024,6 +1033,10 @@ def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
     reader_total = fields.get("total")
     if _REVERSE_CHARGE.search(text) and "reverse_charge" not in (fields.get("flags") or []):  # the wording is on the invoice: no VAT on it by law, nothing to doubt
         fields = {**fields, "flags": [f for f in (fields.get("flags") or []) if f != "vat_unknown"] + ["reverse_charge"]}
+    if stated is not None and reader_total and float(reader_total) > 0 and stated < float(reader_total) / 20 and textract.amount_in_text(text, reader_total):
+        # The labelled total is a hundredth of the reader's and the reader's figure is written in the document: the label's amount is a misread (a
+        # foreign format, a column header), not a correction. The reader's stands, marked so it is looked at.
+        return {**fields, "flags": [f for f in (fields.get("flags") or []) if f != "total_mismatch"] + ["total_mismatch"]}
     if stated is None and reader_total is not None and not textract.amount_in_text(text, reader_total):
         # The reader's total is written nowhere in the document: the small model made it up (261,278 on an invoice
         # whose VAT box reads 2,060.50). The document's own VAT box replaces it; failing that the figure is marked.
