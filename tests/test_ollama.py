@@ -142,6 +142,27 @@ def test_credit_notes_statements_and_the_company_as_its_own_supplier_are_put_rig
     assert bare["doc_type"] == "supplier_invoice" and "needs_review" in bare["flags"] and bare["treatment"] == "none"  # an invoice by its words with no figure anywhere: flagged, counted nowhere
 
 
+def test_statements_of_every_type_next_line_totals_and_signs(fresh_db):
+    inv = extract.derive({"doc_type": "receipt", "direction": "money_out", "counterparty": "Roof Supply Ltd", "counterparty_role": "supplier", "subtotal": 280050.93, "vat_amount": 0.0, "total": 280050.93, "flags": []})
+    st = extract.statement_guard("Statement for THE ROOF COMPANY LIMITED as of 2026-06-30.pdf", inv, "Statement for THE ROOF COMPANY LIMITED\nInvoice  Date  Amount  Balance\n...")
+    assert st["treatment"] == "none" and "statement_not_invoice" in st["flags"]  # a statement the reader typed as a receipt: a statement all the same, by its name
+    shape = "Account summary\n01/02/2026 SI-1 1,200.00 1,200.00\n14/02/2026 SI-2 300.00 1,500.00\n03/03/2026 SI-3 2,000.00 3,500.00\n20/03/2026 PAY -1,200.00 2,300.00\nBalance 2,300.00"
+    assert extract.looks_like_statement(shape) and extract.statement_guard("Intact_1.pdf", extract.derive({**inv, "doc_type": "supplier_invoice"}), shape)["treatment"] == "none"  # by its shape: dated lines with a balance
+    assert textract.invoice_total("Subtotal excl taxes\n9,167.00\nTotal EUR\n9,167.00") == 9167.0 and textract.invoice_net("Subtotal excl taxes\n9,167.00") == 9167.0  # the amount on the line after its label
+    assert textract.vat_triple("Subtotal excl taxes\n9,167.00\nVAT 0%\n0.00\nTotal EUR\n9,167.00") == (9167.0, 0.0, 9167.0)
+    doc = extract.quote_guard(extract.derive({"doc_type": "other", "direction": "none", "counterparty": "Guard Rail Ltd", "flags": []}), "Invoice\nINVOICE NUMBER PRO-418\nPAYMENT DUE DATE 18/12/26\nSubtotal excl taxes\n9,167.00\nVAT PAYABLE BY MAIN CONTRACTOR 0%\n0.00\nTotal EUR\n9,167.00")
+    assert (doc["doc_type"], doc["treatment"], doc["net_amount"]) == ("supplier_invoice", "expense", 9167.0)  # the figures found on the next lines
+    odd = extract.sanity_figures(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": -16953.41, "vat_amount": None, "total": 16.97, "flags": []}))
+    assert (odd["subtotal"], odd["net_amount"], odd["total"]) == (16.97, 16.97, 16.97) and "figures_fixed" in odd["flags"]  # net and total with opposite signs: the total stands
+    fuel = extract.sanity_figures(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": -404.61, "vat_amount": 4.86, "total": 26.0, "flags": []}))
+    assert (fuel["subtotal"], fuel["vat_amount"], fuel["total"]) == (21.14, 4.86, 26.0)
+    fine = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 100.0, "vat_amount": 23.0, "total": 123.0, "flags": []})
+    assert extract.sanity_figures(fine) is fine
+    rc = extract.apply_text_total(fine, "Goods 100.00\nVAT to be accounted for by the principal\nInvoice total 123.00")
+    assert "reverse_charge" in rc["flags"]  # the wording is flagged even when the figures stand (the "VAT?" mark goes)
+    assert extract.letterhead_supplier("Acme Merchants Ltd\nUnit 4, Business Park\nINVOICE") == "Acme Merchants Ltd" and extract.letterhead_supplier("INVOICE\nqty price") is None
+
+
 def test_an_invoice_type_follows_the_money(fresh_db):
     from app import db
     base = {"doc_type": "sales_invoice", "direction": "money_out", "counterparty": "J Roofer", "counterparty_role": "customer", "summary": "Invoice issued by the company to a customer (J Roofer)", "flags": []}

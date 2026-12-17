@@ -262,6 +262,23 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Second pass of the review (2026-12-17).** A statement is a statement whatever the reader typed it
+(receipt, "other"): by its name ("Statement for …", eStatement, Statement_), by its head ("Customer
+Statement", "Statement of account") or by its shape (dated lines with amounts under a Balance column:
+``extract.looks_like_statement``); a credit note by its file name too. A total or net written on the line
+after its label ("Total EUR" / "9,167.00") is read as one line (``textract._join_label_lines``), which is
+how an invoice the reader typed as a document gets its figures. Net and total must carry the same sign
+and the net cannot exceed the total; otherwise the total stands and the net is total less VAT
+(``extract.sanity_figures``, ``figures_fixed``). A supplier left blank or set to a table header is taken from
+the letterhead (``extract.letterhead_supplier``) when the e-mail domain and the number prefix say nothing.
+Every figure a page shows is signed the same way the totals are (a credit note reads −106 everywhere), a
+row written without its sign still counts, the workbook's own sheets are not documents of a job, and a
+free-text site the reader wrote is not a job: it stays under "not on a job". Clients' name variants are
+one client (``jobs.canon_client``). A job's page shows what has been billed to the client against the
+contract; when far more has been billed than spent (progress − budget used > 30 points) the costs are
+called incomplete and no margin is forecast; projects with fewer than three invoices stay out of the
+client's weighted margin; "doubtful" replaces the reader's confidence beside a doubtful flag.
+
 **Progress, forecast and "over budget" (review of 2026-12-16).** "Contract less costs so far" is only the
 share not spent yet, so it is no longer a margin on any page. A project's progress is what has been billed
 to the client on the turnover sheet against the whole contract (``pct_complete``); the cost forecast at

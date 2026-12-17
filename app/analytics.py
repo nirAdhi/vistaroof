@@ -142,12 +142,17 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
     rows, months = [], {}
     totals = {"revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0}
     for d in mine:
+        if d.get("model") in jobs.SHEET_MODELS and not d.get("project"):
+            continue  # the workbook's own sheets (the Retention sheet itself) are not documents of a job
         record = d.get("model") in jobs.SHEET_MODELS and d.get("treatment") not in MONEY_TREATMENTS and bool(d.get("project"))  # a job's workbook row that counts nothing
         paper = d.get("treatment") not in MONEY_TREATMENTS and not record  # a document with no money in it: a delivery note, a certificate, a note
         ed = _eff_date(d)
         if not record and ((date_from and (ed or "") < date_from) or (date_to and ed and ed > date_to)):
             continue
-        amt = (d.get("net_amount") or 0) * (d.get("sign") or 0)
+        sign = d.get("sign") or 0
+        if not sign and d.get("treatment") in MONEY_TREATMENTS:
+            sign = -1 if d.get("doc_type") == "credit_note" else 1  # a row written without its sign still counts, a credit note the other way
+        amt = (d.get("net_amount") or 0) * sign
         if record:
             group = "record"  # listed so the row's story (contract, retention, why nothing counted) can be read
         elif paper:
@@ -165,7 +170,8 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
             m["revenue" if group == "revenue" else "costs"] += amt
         rows.append({"id": d["id"], "name": d["name"], "date": ed, "undated": not d.get("issue_date"), "doc_type": d.get("doc_type"), "treatment": d["treatment"],
                      "group": group, "counterparty": d.get("counterparty"), "document_number": d.get("document_number"), "category": d.get("category"),
-                     "net_amount": None if record or paper else d.get("net_amount"), "total": None if record or paper else d.get("total"), "payment_status": d.get("payment_status"),
+                     "net_amount": None if record or paper else (_r((d.get("net_amount") or 0) * sign) if d.get("net_amount") is not None else None),  # signed: a credit note reads −106
+                     "total": None if record or paper else (_r((d.get("total") or 0) * sign) if d.get("total") is not None else None), "payment_status": d.get("payment_status"),
                      "web_link": d.get("web_link"), "flags": _flags(d), "confidence": d.get("confidence"), "summary": d.get("summary") if record or paper or d.get("part") else None,
                      "category_from": d.get("category_from"), "part": d.get("part")})
     rows.sort(key=lambda r: (r["group"] != "record", r["date"] or "", r["id"]), reverse=True)  # workbook rows first, then newest first
@@ -213,15 +219,19 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
     old = jobs.superseded(docs)
     docs = _drop_same_numbers(docs)
     per_job: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    names = {j["name"] for j in job_dir.values()}
     for d in docs:
         if d.get("duplicate_of") or d["id"] in old:
             continue
+        own = linked.get(d["id"]) or d.get("project")
+        if own not in names:
+            own = jobs.NO_PROJECT  # a free-text site the reader wrote is not a job: it stays under "not on a job" with the text on the row
         parts = _site_parts(d, job_dir)
         if parts:
             for p in parts:  # one invoice, several sites: each site's job gets its part, the rest stays with the invoice's own job
-                per_job[p.get("_job") or linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT].append(p)
+                per_job[p.get("_job") or own].append(p)
             continue
-        per_job[linked.get(d["id"]) or d.get("project") or jobs.NO_PROJECT].append(d)
+        per_job[own].append(d)
     only = invoice_only_ids(per_job)
     for name, mine in per_job.items():
         if any(d["id"] in only for d in mine):
@@ -310,7 +320,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
     out: dict[str, dict[str, Any]] = {}
     for name in set(per_job) | set(by_name):
         j = by_name.get(name) or {}
-        client = j.get("client") or jobs.NO_CLIENT
+        client = jobs.canon_client(j.get("client")) or jobs.NO_CLIENT  # "Alphaserv" / "Alphaserve Ltd" / "Beta Construction" / "Beta": one client
         totals, months, rows = _money(per_job.get(name, []), date_from, date_to)
         sheet = j.get("sheet") or {}
         on_sheet = any(y in years for y in (j.get("sheets") or {}))  # on a "Turnover and WIH" sheet of one of the period's years
@@ -385,20 +395,23 @@ def _budget_cost(contract: float | None, margin: float | None, paid_out: float, 
     (the sheet's valuations), the cost forecast at completion (costs so far / % complete), the forecast margin, and
     "over budget" meaning costs so far above the budget's share for the work done, not above the whole budget."""
     base = {"budget_cost": None, "budget_left": None, "budget_used_pct": None, "margin_so_far": None, "margin_so_far_pct": None,
-            "pct_complete": None, "forecast_cost": None, "forecast_margin_pct": None, "over_budget": False}
+            "pct_complete": None, "forecast_cost": None, "forecast_margin_pct": None, "over_budget": False, "billed_to_client": None, "costs_look_incomplete": False}
     if not contract:
         return base
     c = float(contract)
     base["margin_so_far"], base["margin_so_far_pct"] = _r(c - paid_out), _r((c - paid_out) / c * 100)
     pct = min(float(turnover_to_date) / c, 1.0) if turnover_to_date and turnover_to_date > 0 else None
     base["pct_complete"] = _r(pct * 100) if pct is not None else None
-    if pct is not None and pct >= 0.05 and paid_out > 0:
+    base["billed_to_client"] = _r(float(turnover_to_date)) if turnover_to_date else 0.0
+    budget = _r(c * (1 - float(margin) / 100)) if margin is not None else None
+    used = paid_out / budget * 100 if budget else None
+    base["costs_look_incomplete"] = bool(pct is not None and used is not None and pct * 100 - used > 30)  # far more billed than spent: invoices missing or unmatched
+    if pct is not None and pct >= 0.05 and paid_out > 0 and not base["costs_look_incomplete"]:
         forecast = paid_out / pct
         base["forecast_cost"] = _r(forecast)
         base["forecast_margin_pct"] = _r((c - forecast) / c * 100)
     if margin is None:
         return base
-    budget = _r(c * (1 - float(margin) / 100))
     base.update({"budget_cost": budget, "budget_left": _r(budget - paid_out), "budget_used_pct": _r(paid_out / budget * 100) if budget else None,
                  "over_budget": bool(budget) and (paid_out > budget * pct if pct is not None and pct >= 0.05 else paid_out > budget)})
     return base

@@ -43,6 +43,7 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert categorise.guess("R Mic", "Invoice R Mic 08.12.xlsx", None, sub) == "subcontractor"  # the reverse charge: a subcontractor, whatever roof words describe the work
     assert categorise.guess("Someone", "inv.pdf", None, "Mobile: 087 123\nGoods\nTotal 10") is None  # a phone number in the text is not a phone bill
     assert categorise.guess("Eir", "bill.pdf", None, None) == "software_phone" and categorise.guess("Someone", "inv.pdf", None, "underlay and battens") == "materials_roofing"
+    assert jobs.canon_client("Alphaserve Ltd") == jobs.canon_client("Alphaserv") == "Alphaserve Ltd" and jobs.canon_client("Beta Construction") == jobs.canon_client("Beta") and jobs.canon_client("Gamma Bros") == jobs.canon_client("Gammas")
     assert jobs.canon_supplier("ACME CONSTRUCTION LTD") == jobs.canon_supplier("Acme Construction Limited") == "acme construction" and jobs.canon_supplier("Membrane Co LTD - Ireland") == jobs.canon_supplier("Membrane Co Ltd") and jobs.canon_supplier("Guard Rail Safety Systems LTD") == jobs.canon_supplier("Guard Rail Safety Systems")
     assert categorise.name_category("Beta Construction Limited") == "subcontractor" and categorise.name_category("City Skips") == "waste_disposal" and categorise.name_category("Acme Supplies") is None
     named = categorise.fill([{"counterparty": "Beta Construction Limited", "category": "vehicle_fuel", "treatment": "expense", "flags": []}])
@@ -238,8 +239,8 @@ def test_costs_land_on_their_job_and_the_jobs_tab_shows_the_real_margin(admin, f
     allc = {c["name"]: c for c in admin.get("/api/clients").json()}
     assert allc["Glenveagh"]["jobs"][0]["labour"] == 21100 and allc["Glenveagh"]["jobs"][0]["sheet_year"] == 2026  # all time: the 2025 cost counts
     assert {c["name"] for c in admin.get("/api/clients").json()} == {"Glenveagh", "Clonlough", "(no client)"}  # all time
-    inv = [d for d in admin.get("/api/clients", params={"name": "(no client)"}).json()["jobs"] if d["name"] == "C199 Fargaristown"]
-    assert inv and inv[0]["revenue"] == 0 and inv[0]["documents"][0]["group"] == "invoice"  # all time: listed under its own name, no turnover from it
+    none = next(d for d in admin.get("/api/clients", params={"name": "(no client)"}).json()["jobs"] if d["name"] == "(no project stated)")
+    assert [d["name"] for d in none["documents"] if d["group"] == "invoice"] == ["INV-77.pdf"] and none["revenue"] == 0  # a job the workbook has not got is no job: the invoice naming it sits under "not on a job", no turnover from it
     assert cl["Clonlough"]["jobs"][0]["materials"] == 4000 and cl["(no client)"]["jobs"][0]["name"] == "(no project stated)"
     assert list(cl)[-1] == "(no client)"
     page = admin.get("/api/clients", params={"name": "Glenveagh", "from": "2026-01-01", "to": "2026-12-31"}).json()

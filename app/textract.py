@@ -220,8 +220,8 @@ _NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|net\s*(?:total|amount|value)?|tot
 _VAT_LINE = re.compile(r"\bvat\b(?!\s*(?:no|reg|number|registration|id))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d{1,2})?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)  # a rate may read "23.00%"
 
 
-_TOTAL_LABEL = re.compile(r"(?:invoice\s+total|grand\s+total|total\s*(?:eur|gbp|€|£)|total\s+(?:amount\s+)?(?:due|payable)|amount\s+due|balance\s+due|total\s+(?:incl?|including|inc)\.?\s*vat|total\s+to\s+pay)\b[^0-9\-\n]*(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
-_NET_LABEL = re.compile(r"(?:sub\s*-?\s*total|net\s+total|total\s+(?:excl?|excluding|ex)\.?\s*vat|total\s+net)\b[^0-9\-\n]*(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
+_TOTAL_LABEL = re.compile(r"(?:invoice\s+total|grand\s+total|total\s*(?:eur|gbp|€|£)|total\s+(?:amount\s+)?(?:due|payable)|amount\s+due|balance\s+due|total\s+(?:incl?|including|inc)\.?\s*vat|total\s+to\s+pay)\b[^0-9\-]{0,40}?(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
+_NET_LABEL = re.compile(r"(?:sub\s*-?\s*total|net\s+total|total\s+(?:excl?|excluding|ex)\.?\s*vat|total\s+net)\b[^0-9\-]{0,40}?(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
 _SITE_LINE = re.compile(r"^\s*site\s*[:\-]\s*(.+?)\s*$", re.I | re.M)
 _LINE_AMOUNT = re.compile(r"(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$")
 
@@ -239,14 +239,14 @@ def invoice_total(text: str) -> float | None:
     """The total the invoice itself states on a line labelled Invoice Total, Grand total, Total due, Amount due,
     Balance due, Total incl. VAT or Total to pay — the last such line, so the one at the bottom wins. None when
     the document has no such line (a plain "Total" is not enough: every section has one)."""
-    hits = [_amount(m.group(1)) for m in _TOTAL_LABEL.finditer(text or "")]
+    hits = [_amount(m.group(1)) for m in _TOTAL_LABEL.finditer(_join_label_lines(text or ""))]
     hits = [h for h in hits if h is not None and h != 0]
     return hits[-1] if hits else None
 
 
 def invoice_net(text: str) -> float | None:
     """The net total the invoice states (Subtotal, Net total, Total excl. VAT), the last such line, else None."""
-    hits = [_amount(m.group(1)) for m in _NET_LABEL.finditer(text or "")]
+    hits = [_amount(m.group(1)) for m in _NET_LABEL.finditer(_join_label_lines(text or ""))]
     hits = [h for h in hits if h is not None and h != 0]
     return hits[-1] if hits else None
 
@@ -289,17 +289,27 @@ def amount_in_text(text: str, amount: float | None) -> bool:
     return any(f.replace(" ", "") in plain for f in forms)
 
 
+_LABEL_THEN_AMOUNT = re.compile(r"(?im)^([^\n\d]{0,60}(?:total|vat|subtotal|net)[^\n\d]{0,40}?(?:\d{1,2}(?:\.\d{1,2})?\s*%)?[^\n\d]{0,20})\n[ \t]*(-?\d)")
+
+
+def _join_label_lines(text: str) -> str:
+    """A label on one line and its amount on the next ("Total EUR" / "9,167.00", "VAT 0%" / "0.00"): the two joined,
+    so the line-by-line checks see them as one. A PDF rendered from a table often splits them."""
+    return _LABEL_THEN_AMOUNT.sub(lambda m: m.group(1) + " " + m.group(2), text or "")
+
+
 def vat_triple(text: str) -> tuple[float, float, float] | None:
     """The document's own VAT box: a net line, a VAT line and a total that add up ("Ex VAT 1,675.20 / VAT 385.30 /
     Total 2,060.50"), the last consistent triple in the text. None when there is none."""
     if not text:
         return None
+    text = _join_label_lines(text)
     nets = [v for v in (_amount(m.group(1)) for m in _NET_LINE.finditer(text)) if v is not None]
     vats = [v for v in (_amount(m.group(2)) for m in _VAT_LINE.finditer(text)) if v is not None]
     for line in text.splitlines():  # every amount on a VAT line: "VAT payable by main contractor 0% of 5,210.40   0.00" holds the 0.00 last
         if re.search(r"\bvat\b", line, re.I) and not re.search(r"\bvat\s*(?:no|reg|number|registration|id)\b", line, re.I):
             vats += [v for v in (_amount(m.group(1)) for m in re.finditer(_AMT, line)) if v is not None]
-    totals = [v for v in (_amount(m.group(1)) for m in re.finditer(r"\btotal\b[^0-9\-\n]{0,40}(" + _AMT + r")", text, re.I)) if v is not None]
+    totals = [v for v in (_amount(m.group(1)) for m in re.finditer(r"\btotal\b[^0-9\-]{0,40}?(" + _AMT + r")", text, re.I)) if v is not None]
     best = None
     for n in nets:
         for v in vats:
@@ -316,6 +326,7 @@ def vat_breakdown(text: str, total: float) -> tuple[float, float, str] | None:
     nothing usable — the figure may then include VAT."""
     if not text or total is None:
         return None
+    text = _join_label_lines(text)
     nets = [_amount(m.group(1)) for m in _NET_LINE.finditer(text)]
     vats, rates = [], set()
     for m in _VAT_LINE.finditer(text):

@@ -168,6 +168,26 @@ def refs_in_text(text: str | None, limit: int = 12, jobs: dict[str, dict[str, An
 _LEGAL = re.compile(r"\b(?:limited|ltd\.?|plc|llc|inc\.?|gmbh|b\.?v\.?|s\.?a\.?|co\.?|company)\b\.?", re.I)
 
 
+def canon_client(name: str | None) -> str | None:
+    """One name for a client's variants on the sheets: "Alphaserve" / "Alphaserv Ltd", "Beta" / "Beta
+    Construction", "Gamma Bros" / "Gammas" — legal suffixes, "Construction", "Group", punctuation and case
+    dropped, a trailing s forgiven, and the name as first written kept for display."""
+    n = (name or "").strip()
+    if not n:
+        return None
+    key = _LEGAL.sub(" ", n.lower())
+    key = re.sub(r"\b(?:construction|contractors?|contracting|group|holdings?|developments?|homes|properties|property|builders?|bros|brothers)\b", " ", key)
+    words = re.sub(r"[^a-z0-9]+", " ", key).split()
+    if not words:
+        return n
+    base = words[-1] if len(words) >= 2 and len(words[0]) <= 2 else words[0]  # "J Smith" / "Jackie Smith": the surname; else the first word
+    base = re.sub(r"[es]+$", "", base) if len(base) > 5 else base  # "Alphaserve" / "Alphaserv", "Gammas" / "Gamma"
+    return _CLIENT_NAMES.setdefault(base, n)
+
+
+_CLIENT_NAMES: dict[str, str] = {}  # canonical key → the name as first written (display)
+
+
 def canon_supplier(name: str | None) -> str:
     """One key for a supplier's name variants: "ACME CONSTRUCTION LTD" / "Acme Construction Limited" /
     "Guard Rail Safety Systems LTD" / "Guard Rail Safety Systems" / "Membrane Co Ltd - Ireland" / "Membrane Co LTD" are one

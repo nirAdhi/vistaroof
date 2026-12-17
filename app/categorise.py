@@ -131,6 +131,8 @@ _NAME_RULES: list[tuple[str, str]] = [
     (r"\b(hire|rentals?)\b", "equipment_hire"), (r"\binsurance\b", "insurance"),
     (r"\b(accountants?|solicitors?|auditors?)\b", "professional_fees"), (r"\b(fuels?|oils?|petroleum|diesel)\b", "vehicle_fuel"),
     (r"\b(construction|contractors?|contracting|roofing|roofers?|builders?|civils?|cladding|plastering|carpentry|joinery)\b", "subcontractor"),
+    (r"\b(sedum|nophadrain|drainage|insulation|membranes?|slates?|tiles?|roofing supplies|building supplies|merchants?)\b", "materials_roofing"),
+    (r"\b(trucks?|vans?|motors|commercials|car sales)\b", "vehicle_other"),
 ]
 _NAME_COMPILED = [(re.compile(p, re.I), c) for p, c in _NAME_RULES]
 

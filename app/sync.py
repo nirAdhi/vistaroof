@@ -234,7 +234,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 7  # bump when the text scan learns something new, so files scanned before get the new pass (7: invoices typed as documents, credit notes, statements, the company as its own supplier)
+SCAN_VERSION = 8  # bump when the text scan learns something new, so files scanned before get the new pass (8: statements of every type, totals on the next line, nets that make sense, letterhead suppliers)
 
 
 def _doubtful(row: dict[str, Any], text: str) -> bool:
@@ -290,7 +290,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
                 stored_fields = {"doc_type": row.get("doc_type"), "direction": row.get("direction"), "treatment": row.get("treatment"), "counterparty": row.get("counterparty"),
                                  "counterparty_role": row.get("counterparty_role"), "document_number": row.get("document_number"), "subtotal": row.get("subtotal"),
                                  "vat_amount": row.get("vat_amount"), "total": row.get("total"), "net_amount": row.get("net_amount"), "flags": [], "summary": row.get("summary")}
-                judged = extract.supplier_guard(extract.statement_guard(row["name"], extract.credit_guard(extract.quote_guard(extract.tidy_number(stored_fields), text), text), text), text)
+                judged = extract.sanity_figures(extract.supplier_guard(extract.statement_guard(row["name"], extract.credit_guard(extract.quote_guard(extract.tidy_number({**stored_fields, "name": row["name"]}), text), text), text), text))
                 if any(judged.get(k) != stored_fields.get(k) for k in ("doc_type", "treatment", "counterparty", "document_number", "total", "subtotal")):
                     db.set_type(row["id"], judged, "type_from_text")  # the document says what it is: invoice, credit note, statement; who sent it
                     row = {**row, "treatment": judged.get("treatment"), "total": judged.get("total"), "subtotal": judged.get("subtotal"), "vat_amount": judged.get("vat_amount"), "net_amount": judged.get("net_amount")}

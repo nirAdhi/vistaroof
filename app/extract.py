@@ -739,7 +739,17 @@ def fill_vat(fields: dict[str, Any], text: str) -> dict[str, Any]:
     return {**fields, "subtotal": net, "vat_amount": vat, "flags": flags + [flag]}
 
 
-_STATEMENT_NAME = re.compile(r"\bstatement\b", re.I)
+_STATEMENT_NAME = re.compile(r"\bstatement\b|\bestatement\b|statement_|^hpcsales_v0110", re.I)
+_LEDGER_LINE = re.compile(r"\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b.{0,80}?\b\d{1,3}(?:,\d{3})*\.\d{2}\b")
+
+
+def looks_like_statement(text: str) -> bool:
+    """A statement by its shape: a column headed Balance (or an aged-balance table) over several dated lines with
+    amounts — a list of invoices, not one invoice."""
+    head = (text or "")[:4000]
+    if not re.search(r"\bbalance\b|\baged\b|\b(?:30|60|90)\s*days\b", head, re.I):
+        return False
+    return len(_LEDGER_LINE.findall(head)) >= 4
 _STATEMENT_TEXT = re.compile(r"\b(?:statement\s+of\s+account|account\s+statement|customer\s+statement|supplier\s+statement|statement\s+date|statement\s+period|statement\s+of\s+accounts?)\b", re.I)
 _INVOICE_WORD = re.compile(r"\b(?:tax\s+invoice|invoice\s*(?:no|nr|number|#|date)|invoice:)", re.I)
 
@@ -792,7 +802,7 @@ def credit_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
     if fields.get("doc_type") not in ("supplier_invoice", "sales_invoice"):
         return fields
     number = str(fields.get("document_number") or "")
-    if not (_CREDIT_TEXT.search((text or "")[:1500]) or _CREDIT_NUMBER.match(number.strip())):
+    if not (_CREDIT_TEXT.search((text or "")[:1500]) or _CREDIT_NUMBER.match(number.strip()) or _CREDIT_TEXT.search(str(fields.get("name") or ""))):
         return fields
     out = derive({**fields, "doc_type": "credit_note", "flags": [f for f in (fields.get("flags") or []) if f != "type_from_text"] + ["type_from_text"],
                   "summary": "Credit note from " + (fields.get("counterparty") or "the supplier") + ": taken off the costs, not added. " + (fields.get("summary") or "")})
@@ -832,21 +842,55 @@ def supplier_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
     the supplier is then the one the text's e-mail domain or the invoice number's prefix has been seen with before
     (learnt from the documents read correctly), else none, flagged ``supplier_unknown`` so it is looked at. A good
     supplier name teaches the domain and the prefix for next time."""
-    if fields.get("treatment") not in ("expense", "revenue"):
-        return fields
     who = (fields.get("counterparty") or "").strip()
     bad = not who or is_company(who) or bool(_HEADER_LIKE.match(who)) or len(who) < 3
+    if fields.get("treatment") not in ("expense", "revenue"):
+        return {**fields, "counterparty": None} if who and bad else fields  # a document with no money: a header or the company's name is still no supplier
     domains = {d.lower() for d in _EMAIL_DOMAIN.findall(text or "")}
     m = _NUMBER_PREFIX.match(str(fields.get("document_number") or "").strip())
     prefix = m.group(1).upper() if m else None
     if not bad:
         settings.learn_supplier(who, domains, prefix)
         return fields
-    learnt = settings.known_supplier(domains, prefix)
+    learnt = settings.known_supplier(domains, prefix) or letterhead_supplier(text or "")
     flags = [f for f in (fields.get("flags") or []) if f != "supplier_unknown"]
     if learnt:
-        return {**fields, "counterparty": learnt, "flags": flags + ["supplier_from_text"]}
+        settings.learn_supplier(learnt, domains, prefix)
+        return {**fields, "counterparty": learnt, "counterparty_role": fields.get("counterparty_role") or "supplier", "flags": flags + ["supplier_from_text"]}
     return {**fields, "counterparty": None, "flags": flags + ["supplier_unknown"]}
+
+
+def sanity_figures(fields: dict[str, Any]) -> dict[str, Any]:
+    """Net and total must carry the same sign and the net must not exceed the total: a net of −16,953 with a total
+    of 16.97, or −404 with 26, is the reader's. The total stands (it is the figure the document checks confirm);
+    the net becomes total less the VAT when that is sensible, else the total; flagged ``figures_fixed``."""
+    if fields.get("treatment") not in ("expense", "revenue"):
+        return fields
+    net, total, vat = fields.get("subtotal"), fields.get("total"), fields.get("vat_amount")
+    if net is None or total is None:
+        return fields
+    net, total = float(net), float(total)
+    bad = (net < 0 < total) or (total < 0 < net) or abs(net) > abs(total) + 0.01
+    if not bad:
+        return fields
+    fixed_net = round(total - float(vat), 2) if vat is not None and 0 <= float(vat) < abs(total) and (total - float(vat)) * total >= 0 else total
+    out = derive({**fields, "subtotal": fixed_net, "vat_amount": round(total - fixed_net, 2), "total": total,
+                  "flags": [f for f in (fields.get("flags") or []) if f != "figures_fixed"] + ["figures_fixed"]})
+    out["raw"] = fields.get("raw")
+    return out
+
+
+_LETTERHEAD = re.compile(r"^\s*([A-Z][A-Za-z&'.\- ]{2,50}?\s(?:Ltd\.?|Limited|Plc|LLC|GmbH|B\.?V\.?))\s*$", re.M)
+
+
+def letterhead_supplier(text: str) -> str | None:
+    """The first company name in the head of the document ("Roof Supply Ltd" on its own line) that is not the
+    company itself: the sender, when the reader left the supplier blank."""
+    for m in _LETTERHEAD.finditer((text or "")[:1500]):
+        name = m.group(1).strip()
+        if not is_company(name) and not _HEADER_LIKE.match(name):
+            return name
+    return None
 
 
 def tidy_number(fields: dict[str, Any]) -> dict[str, Any]:
@@ -863,12 +907,13 @@ def statement_guard(name: str, fields: dict[str, Any], text: str = "") -> dict[s
     """A supplier's statement of account lists invoices already counted; it is not an invoice. When the file name
     says "statement" (and not "invoice"), or the head of the text does, an invoice verdict becomes a document that
     counts nothing, with the reason in its summary. Bank statements are already their own type."""
-    if fields.get("doc_type") not in ("supplier_invoice", "sales_invoice"):
-        return fields
+    if fields.get("doc_type") not in ("supplier_invoice", "sales_invoice", "receipt", "other", "remittance_advice") and fields.get("treatment") not in ("expense", "revenue"):
+        return fields  # a statement the reader typed as a receipt or "other" with figures is a statement all the same
     head = (text or "")[:1200]
     aged = len(re.findall(r"\b(?:30|60|90|120)\s*days?\b|\bbalance\s+(?:b/?f|brought\s+forward|outstanding|due)\b|\bamount\s+outstanding\b|\baged\b", head, re.I)) >= 2
     looks = (_STATEMENT_NAME.search(name or "") and not re.search(r"invoice", name or "", re.I)) or \
-            bool(_STATEMENT_TEXT.search(head)) or aged  # "Customer Statement" at the top settles it whatever columns follow
+            bool(_STATEMENT_TEXT.search(head)) or aged or looks_like_statement(text or "") or \
+            bool(re.search(r"\bstatement\s+for\b", head, re.I))  # "Customer Statement" / "Statement for …" at the top settles it whatever columns follow
     if not looks:
         return fields
     out = derive({**fields, "doc_type": "other", "direction": "none", "payment_status": "not_applicable", "subtotal": None, "vat_amount": None,
@@ -944,6 +989,7 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
     fields = statement_guard(meta.name, fields, text)  # a statement read as an invoice counts nothing
     fields = supplier_guard(fields, text)
     fields = apply_text_total(fields, text)
+    fields = sanity_figures(fields)
     fields = category_from_text(fields, text)
     fields["site_split"] = textract.site_sections(text, fields.get("total"))
     known = jobs.cached_directory()
@@ -976,6 +1022,8 @@ def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
         return fields
     stated = textract.invoice_total(text)
     reader_total = fields.get("total")
+    if _REVERSE_CHARGE.search(text) and "reverse_charge" not in (fields.get("flags") or []):  # the wording is on the invoice: no VAT on it by law, nothing to doubt
+        fields = {**fields, "flags": [f for f in (fields.get("flags") or []) if f != "vat_unknown"] + ["reverse_charge"]}
     if stated is None and reader_total is not None and not textract.amount_in_text(text, reader_total):
         # The reader's total is written nowhere in the document: the small model made it up (261,278 on an invoice
         # whose VAT box reads 2,060.50). The document's own VAT box replaces it; failing that the figure is marked.
@@ -993,7 +1041,7 @@ def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
             flags = list(fields.get("flags") or [])
             return {**fields, "subtotal": float(fields["total"]), "vat_amount": 0.0, "net_amount": float(fields["total"]),
                     "flags": [f for f in flags if f not in ("vat_unknown", "reverse_charge")] + ["reverse_charge", "total_from_text"]}
-        return fields  # the same object: "nothing to change" for the callers
+        return fields  # nothing (else) to change
     out = dict(fields)
     net = textract.invoice_net(text)
     vat = fields.get("vat_amount")
