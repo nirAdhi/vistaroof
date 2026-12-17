@@ -1111,7 +1111,7 @@ def _extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]
         raise
 
 
-OLLAMA_ERROR_PREFIXES = ("RuntimeError: Ollama", "ConnectError", "ReadTimeout", "TimeoutException")  # as stored in documents.error: the small reader's own failures
+OLLAMA_ERROR_PREFIXES = ("RuntimeError: Ollama", "ConnectError", "ReadTimeout", "TimeoutException", "RuntimeError: fallback reader", "QuotaExhausted")  # as stored in documents.error: the small reader's own failures
 
 
 def _with_fallback(fb: str, meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:

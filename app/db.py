@@ -228,6 +228,20 @@ def init_db() -> None:
                 if col not in existing:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")  # nosec B608
     reconcile_invoice_types()
+    requeue_quota_failures()
+
+
+def requeue_quota_failures() -> int:
+    """A file left in error because a reader's quota was used up is not a failed file: it goes back to waiting, so
+    the next sync reads it (the keys rest and take turns). Run at start-up. Returns the count."""
+    with connect() as conn:
+        n = conn.execute(
+            "UPDATE documents SET status='pending', attempts=0, error='waiting: the reader''s quota was used up; the next sync tries again' "
+            "WHERE status='error' AND (error LIKE '%quota%' OR error LIKE '%QuotaExhausted%' OR error LIKE '%RESOURCE_EXHAUSTED%')"
+        ).rowcount
+    if n:
+        _touch()
+    return n
 
 
 def reconcile_invoice_types() -> int:
@@ -607,6 +621,7 @@ def set_text_refs(doc_id: int, refs: str, site_split: list[dict[str, Any]] | Non
     whatever was found. A hand-corrected row keeps its project but gets the references too."""
     with connect() as conn:
         conn.execute("UPDATE documents SET text_refs=?, site_split=?, scan_version=? WHERE id=?", (refs, json.dumps(site_split or []), scan_version, doc_id))
+    _touch()  # the pages poll the ledger's version: a pass that places invoices must show
 
 
 def set_type(doc_id: int, fields: dict[str, Any], flag: str) -> bool:

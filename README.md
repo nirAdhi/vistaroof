@@ -262,6 +262,15 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Fourth pass (2026-12-17, night).** A file left in error by a reader's used-up quota goes back to waiting
+at start-up (``db.requeue_quota_failures``) and is retried every sync while a fallback reader is set (the
+keys take turns): nothing stays stuck on "QuotaExhausted". A job is never matched by its client's name:
+the client's words are taken out of a job's site words (a job described as "Delta Air" for Delta Air has
+no site words and collects nothing by name; the job code, the site code and the IKO customer reference
+still place its invoices). "Billed to the client" is the turnover sheet's months up to today only: later
+months are projections and the carry-over is still to bill, so progress is what has been billed, not the
+whole year. A pass that places invoices bumps the ledger's version, so the pages refresh.
+
 **Third pass (2026-12-17, evening).** A statement is judged first and last in the chain of guards, is
 never a credit note whatever "credit" lines its ledger lists, carries sign 0 and a summary of its own, and
 is skipped by the sums whatever else is on its row. Dutch and German amounts ("21.790,00", BTW, MwSt,

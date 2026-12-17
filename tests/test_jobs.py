@@ -43,6 +43,8 @@ def test_job_numbers_are_found_in_text_names_and_folders():
     assert categorise.guess("R Mic", "Invoice R Mic 08.12.xlsx", None, sub) == "subcontractor"  # the reverse charge: a subcontractor, whatever roof words describe the work
     assert categorise.guess("Someone", "inv.pdf", None, "Mobile: 087 123\nGoods\nTotal 10") is None  # a phone number in the text is not a phone bill
     assert categorise.guess("Eir", "bill.pdf", None, None) == "software_phone" and categorise.guess("Someone", "inv.pdf", None, "underlay and battens") == "materials_roofing"
+    named_after_client = jobs.directory([{"id": 1, "model": "jobtable", "project": "Delta Air (job 106)", "counterparty": "Delta Air Systems", "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": "C106", "sheet": "Retention"}}])
+    assert named_after_client["106"]["words"] == set() and jobs.by_site_name("Delta Air Systems invoice", named_after_client) is None  # a job named after its client collects nothing by name
     assert jobs.canon_client("Alphaserve Ltd") == jobs.canon_client("Alphaserv") == "Alphaserve Ltd" and jobs.canon_client("Beta Construction") == jobs.canon_client("Beta") and jobs.canon_client("Gamma Bros") == jobs.canon_client("Gammas")
     assert jobs.canon_supplier("ACME CONSTRUCTION LTD") == jobs.canon_supplier("Acme Construction Limited") == "acme construction" and jobs.canon_supplier("Membrane Co LTD - Ireland") == jobs.canon_supplier("Membrane Co Ltd") and jobs.canon_supplier("Guard Rail Safety Systems LTD") == jobs.canon_supplier("Guard Rail Safety Systems")
     assert categorise.name_category("Beta Construction Limited") == "subcontractor" and categorise.name_category("City Skips") == "waste_disposal" and categorise.name_category("Acme Supplies") is None

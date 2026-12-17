@@ -335,6 +335,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         if not listed:
             continue
         all_time, _, all_rows = _money(per_job.get(name, []), None, None)
+        billed, _, _ = _money(per_job.get(name, []), None, date.today().isoformat())  # the sheet's months up to today; later months are projections
         year_sheet = (j.get("sheets") or {}).get(int(date_from[:4])) if single_year else None
         if year_sheet:  # the year's own row speaks for the year, not the latest sheet the job is on
             sheet = year_sheet
@@ -349,7 +350,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "turnover_to_date": all_time["revenue"],  # every year's figures for the job
                                 "records": sum(1 for r in rows if r["group"] == "record"),
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
-                                **_budget_cost(j.get("contract_full") or contract, quoted, all_time["expenses"], all_time["revenue"]), "paid_out_to_date": all_time["expenses"],
+                                **_budget_cost(j.get("contract_full") or contract, quoted, all_time["expenses"], billed["revenue"]), "paid_out_to_date": all_time["expenses"],
                                 "contract_full": j.get("contract_full") or contract,  # the whole job's contract, the budget columns' basis
                                 "docs_to_date": sum(1 for r in all_rows if r["group"] in COST_GROUPS),  # supplier invoices on the job whatever their year
                                 "unread_count": unread_by_job.get(name, 0),  # files naming the job that the reader has not read
@@ -615,10 +616,11 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
                            "quoted_margin": sheet.get("budget_margin") if year_sheet and sheet.get("budget_margin") is not None else (j or {}).get("quoted_margin"),
                            "sheet": sheet, "sheet_value": sheet.get("turnover") if year_sheet else None, "record": record, "vat": vat}
     all_time, _, _ = _money(mine, None, None)
+    billed, _, _ = _money(mine, None, date.today().isoformat())  # up to today: later months on the sheet are projections, the carry-over is still to bill
     out["all_time"] = {"revenue": all_time["revenue"], "expenses": all_time["expenses"]}
     out["wih"] = _r(max(out["contract"] - all_time["revenue"], 0.0)) if out["contract"] else None
     out["contract_full"] = j.get("contract_full") or out["contract"]
-    out.update(_budget_cost(out["contract_full"], out.get("quoted_margin"), all_time["expenses"], all_time["revenue"]))  # the whole job's contract against everything paid out on it
+    out.update(_budget_cost(out["contract_full"], out.get("quoted_margin"), all_time["expenses"], billed["revenue"]))  # the whole job's contract against everything paid out on it
     totals, months, rows = _money(mine, date_from, date_to)
     out.update(totals)
     _with_margin(out)

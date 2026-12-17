@@ -291,7 +291,8 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         description = j["name"].split(" (job ")[0]
         code = site_code(description)
         j["code"] = code
-        j["words"] = site_words(description) if len(site_words(description)) >= 1 and len(description) >= 6 else set()
+        words = site_words(description) - site_words(j.get("client"))  # the client's name is on every invoice to it: never a site word
+        j["words"] = words if words and len(description) >= 6 else set()
         if code:
             seen[code] = None if code in seen and seen[code] != j["key"] else j["key"]
     for j in jobs.values():
