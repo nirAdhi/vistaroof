@@ -157,27 +157,34 @@ def job_of_line(line: str, job_dir: dict[str, dict[str, Any]], uniq: dict[str, s
 
 
 def line_split(text: str | None, total: float | None, net: float | None, job_dir: dict[str, dict[str, Any]] | None) -> list[dict[str, Any]] | None:
-    """A subcontractor's invoice whose lines name several jobs ("Day work Riverside 2 men ... 2,600.00") split by
-    job: per job the sum of the amounts ending the lines that name it (with cents, or a whole number of 100 or more:
-    "Invoice 14" and "8 hrs" are not amounts). Only when two jobs or more are named and their parts come to at
-    least half the invoice's net (its total when it has no net) and no more than it; what is left goes to the
-    invoice's own job as a remainder part. [{"site", "amount", "job"}], else None. The "Site:" sections of
-    ``textract.site_sections`` come first."""
+    """A subcontractor's invoice whose lines name several jobs split by job. A line naming a job and ending with an
+    amount ("Day work Riverside 2 men ... 2,600.00") is that job's; a line naming a job with no amount opens that
+    job's section, and the amount lines below it, up to the next such line, are its ("Riverside" / "Day work 2 men
+    2,600.00" / "Travel 120.00"). An amount is a figure with cents or a whole number of 100 or more ("Invoice 14",
+    "8 hrs" are none). Only when two jobs or more are named and their parts come to at least half of the
+    invoice's net or total and no more than it; what is left goes to the invoice's own job as a remainder part.
+    [{"site", "amount", "job"}], else None. The "Site:" sections of ``textract.site_sections`` come first."""
     from . import textract  # lazy: textract is the lower layer
-    figure = net if net is not None else total
-    if not text or not job_dir or figure is None or float(figure) <= 0:
+    figures = [float(x) for x in (net, total) if x is not None and float(x) > 0]
+    if not text or not job_dir or not figures:
         return None
     uniq = unique_words(job_dir)
     sums: dict[str, float] = {}
     order: list[str] = []
+    section: str | None = None
     for line in text.splitlines():
         if (textract._TOTAL_LABEL.search(line) or textract._NET_LABEL.search(line) or re.search(r"\bvat\b", line, re.I)
-                or re.match(r"\s*(?:sub\s*-?\s*)?total\b|\s*(?:invoice|inv|page|date|tel|ref|order|account|iban)\b", line, re.I)):
-            continue  # the invoice's own total, subtotal and VAT lines, its headings and references are not a job's amounts
+                or re.match(r"\s*(?:sub\s*-?\s*)?total\b|\s*(?:invoice|inv|page|date|tel|ref|order|account|iban|bic|to|from|bill)\b", line, re.I)):
+            continue  # the invoice's own total, subtotal and VAT lines, its headings, parties and references are not a job's amounts
         v = textract.line_amount(line)
-        if v is None or abs(v) < 1 or (not re.search(r"[.,]\d{1,2}\s*\|*\s*$|\d,\d{3}", line.rstrip(" |")) and abs(v) < 100):
-            continue
+        if v is not None and (abs(v) < 1 or (not re.search(r"[.,]\d{1,2}\s*\|*\s*$|\d,\d{3}", line.rstrip(" |")) and abs(v) < 100)):
+            v = None
         key = job_of_line(line, job_dir, uniq)
+        if v is None:
+            if key is not None and len(site_words(line)) <= 6:
+                section = key  # a site's name on its own line: the amounts below are its
+            continue
+        key = key or section
         if key is None:
             continue
         if key not in sums:
@@ -187,10 +194,11 @@ def line_split(text: str | None, total: float | None, net: float | None, job_dir
     if len(order) < 2 or any(sums[k] <= 0 for k in order):
         return None
     named = round(sum(sums.values()), 2)
-    if named > float(figure) + 1 or named < 0.5 * float(figure):
+    figure = next((f for f in figures if 0.5 * f <= named <= f + 1), None)  # the net when the lines are net amounts, the total when the reader gave only that
+    if figure is None:
         return None
     out = [{"site": job_dir[k]["name"], "amount": round(sums[k], 2), "job": k} for k in order]
-    rest = round(float(figure) - named, 2)
+    rest = round(figure - named, 2)
     if rest > 1:
         out.append({"site": "other lines", "amount": rest})
     return out

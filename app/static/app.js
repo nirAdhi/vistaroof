@@ -1114,7 +1114,10 @@
     for (const [id, key] of [["docType", "doc_type"], ["docTreatment", "treatment"], ["docPay", "payment_status"], ["docStatus", "status"], ["docSource", "source_ref"], ["docFlag", "flag"]]) {
       const v = $("#" + id).value; if (v) p.set(key, v);
     }
-    state.docs = await api(`/api/documents?${p}`);
+    if ($("#docFlag").value === "to_check") {  // every document a rule marked for a look, the marks judged at view time included
+      const r = new URLSearchParams(); if (state.range.from) r.set("from", state.range.from); if (state.range.to) r.set("to", state.range.to);
+      state.docs = await api(`/api/documents/review?${r}`);
+    } else state.docs = await api(`/api/documents?${p}`);
     const srcSel = $("#docSource");
     $("#docCount").textContent = `${state.docs.length} documents` + (srcSel.value ? ` in ${srcSel.options[srcSel.selectedIndex].textContent}` : "");
     $("#docTable").innerHTML = tableHtml([
@@ -1146,10 +1149,11 @@
   }
   function applyDocLink() {
     const q = new URLSearchParams(location.search);
-    if (!q.has("source") && !q.has("status")) return false;
+    if (!q.has("source") && !q.has("status") && !q.has("flag")) return false;
     fillSources();
     $("#docSource").value = q.get("source") || "";
     $("#docStatus").value = q.get("status") || "";
+    $("#docFlag").value = q.get("flag") || "";
     history.replaceState(null, "", location.pathname + "#documents");  // the filters now live in the toolbar
     return true;
   }

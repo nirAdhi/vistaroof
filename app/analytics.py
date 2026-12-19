@@ -251,6 +251,28 @@ def _flag_vat_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+REVIEW_FLAGS = ("needs_review", "total_tiny", "figure_outlier", "duplicate_file", "duplicate_number", "supplier_unknown", "total_not_in_text",
+                "reread_rejected", "net_missing", "vat_missing_for_supplier", "net_from_supplier_rate", "decimal_restored", "vat_odd", "total_mismatch")
+
+
+def review_list(docs: list[dict[str, Any]], date_from: str | None = None, date_to: str | None = None) -> list[dict[str, Any]]:
+    """Every document a rule marked for a look (``REVIEW_FLAGS``: needs review, a tiny total, an outlier, a duplicate, an
+    unknown supplier, a figure not in the text, a VAT doubt...), the marks the tables show included (the ones judged
+    at view time too), for the period when one is given: the Documents tab's "To check" list, the marks first."""
+    out = []
+    for d in _drop_same_numbers(with_vat(docs, "excl")):
+        if d.get("model") in jobs.SHEET_MODELS:
+            continue
+        day = _eff_date(d)
+        if (date_from and (not day or day < date_from)) or (date_to and (not day or day > date_to)):
+            continue
+        flags = _flags(d)
+        marks = [f for f in REVIEW_FLAGS if f in flags]
+        if marks:
+            out.append({**d, "status": "done", "flags": flags, "marks": marks})
+    return sorted(out, key=lambda d: (REVIEW_FLAGS.index(d["marks"][0]), d.get("counterparty") or "", _eff_date(d) or ""))
+
+
 def _flags(d: dict[str, Any]) -> list[str]:
     """The document's flags, plus ``vat_odd`` when its net and total imply a VAT rate that is not an Irish one
     (net 250, total 375 = 50%: the reader misread one of the two)."""

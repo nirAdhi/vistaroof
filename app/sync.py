@@ -242,7 +242,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 13  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column)
+SCAN_VERSION = 14  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column)
 
 
 def _doubtful(row: dict[str, Any], text: str) -> bool:
@@ -308,10 +308,10 @@ def _scan_refs(src: dict[str, Any]) -> int:
                 except ValueError:
                     flags = []
                 stored = {"treatment": row["treatment"], "total": row.get("total"), "subtotal": row.get("subtotal"), "vat_amount": row.get("vat_amount"), "net_amount": row.get("net_amount"), "flags": flags}
-                stored = extract.undo_decimal(stored, row.get("raw"))  # a figure shrunk a hundredfold by an older pass is judged again from the reader's own answer
+                stored = extract.undo_text_fixes(stored, row.get("raw"))  # a figure shrunk a hundredfold, or a net taken from one section's subtotal, by an older pass: judged again from the reader's own answer
                 fixed = extract.apply_text_total(stored, text)
-                if fixed is stored and "decimal_restored" in flags:
-                    fixed = dict(stored)  # the rule no longer shrinks it: the reader's figure comes back
+                if fixed is stored and ({"decimal_restored", "net_from_text"} & set(flags)):
+                    fixed = dict(stored)  # the rule no longer applies: the reader's figures come back
                 if fixed is not stored:
                     fixed = extract.keep_good_figures(stored, fixed, text)  # never a worse figure for a good one
                 if fixed is not stored and (fixed.get("total") != stored.get("total") or fixed.get("subtotal") != stored.get("subtotal") or fixed.get("flags") != stored.get("flags")):

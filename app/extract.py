@@ -1001,11 +1001,15 @@ def day_first_dates(fields: dict[str, Any], text: str) -> dict[str, Any]:
     return out
 
 
-def undo_decimal(stored: dict[str, Any], raw: Any) -> dict[str, Any]:
-    """A stored row an older pass marked ``decimal_restored`` (its figures divided by a hundred), put back to the reader's
-    own answer (``raw``) so the rule is judged again under its present terms; the mark is dropped. Unchanged when the
-    row carries no such mark or the reader's answer holds no total."""
-    if "decimal_restored" not in (stored.get("flags") or []):
+def undo_text_fixes(stored: dict[str, Any], raw: Any) -> dict[str, Any]:
+    """A stored row an older pass marked ``decimal_restored`` (its figures divided by a hundred) or ``net_from_text``
+    with a net the total does not stand over at any VAT rate (one site's subtotal taken for the invoice's net), put
+    back to the reader's own answer (``raw``) so the rules are judged again under their present terms; the mark is
+    dropped. Unchanged when the row carries no such mark or the reader's answer holds no total."""
+    flags = stored.get("flags") or []
+    bad_net = ("net_from_text" in flags and stored.get("subtotal") is not None and stored.get("total") is not None
+               and abs(float(stored["subtotal"]) - float(stored["total"])) > 0.01 and not _plausible_vat(float(stored["subtotal"]), float(stored["total"])))
+    if "decimal_restored" not in flags and not bad_net:
         return stored
     if isinstance(raw, str):
         try:
@@ -1016,7 +1020,10 @@ def undo_decimal(stored: dict[str, Any], raw: Any) -> dict[str, Any]:
         return stored
     total, net, vat = _num(raw.get("total")), _num(raw.get("subtotal")), _num(raw.get("vat_amount"))
     net = net if net is not None else (round(total - vat, 2) if vat is not None else total)
-    return {**stored, "total": total, "subtotal": net, "vat_amount": vat, "net_amount": net, "flags": [f for f in stored["flags"] if f != "decimal_restored"]}
+    return {**stored, "total": total, "subtotal": net, "vat_amount": vat, "net_amount": net, "flags": [f for f in flags if f not in ("decimal_restored", "net_from_text")]}
+
+
+undo_decimal = undo_text_fixes
 
 
 def keep_good_figures(before: dict[str, Any], after: dict[str, Any], text: str = "") -> dict[str, Any]:
@@ -1163,6 +1170,18 @@ def category_from_text(fields: dict[str, Any], text: str) -> dict[str, Any]:
     return {**fields, "category": cat, "flags": [f for f in (fields.get("flags") or []) if f != "category_from_text"] + ["category_from_text"]}
 
 
+_VAT_RATES = (0.09, 0.135, 0.23)
+
+
+def _plausible_vat(net: float, total: float) -> bool:
+    """Whether total less net is VAT at an Irish rate on the net: a "Subtotal 2,980" under a total of 11,480 is a
+    section's subtotal (one site's share), not the invoice's net."""
+    if not net or net <= 0:
+        return False
+    rate = (float(total) - float(net)) / float(net)
+    return any(abs(rate - r) <= 0.006 for r in _VAT_RATES)
+
+
 def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
     """The total the invoice states ("Invoice Total 4,300.00") over the reader's figure when the two differ: the
     small reader misreads spreadsheet invoices. Fields after ``derive``. The net follows: the stated net line when
@@ -1216,7 +1235,7 @@ def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
         net_line = textract.invoice_net(text)
         if (net_line is not None and fields.get("total") is not None and not _REVERSE_CHARGE.search(text) and fields.get("subtotal") is not None
                 and abs(float(fields["subtotal"]) - float(fields["total"])) <= 0.01 and 0 < net_line < float(fields["total"]) - 1
-                and textract.amount_in_text(text, net_line)):
+                and textract.amount_in_text(text, net_line) and _plausible_vat(net_line, float(fields["total"]))):  # the difference must be VAT, else the line is one section's subtotal
             flags = list(fields.get("flags") or [])
             return {**fields, "subtotal": net_line, "vat_amount": round(float(fields["total"]) - net_line, 2), "net_amount": net_line,
                     "flags": [f for f in flags if f not in ("vat_unknown", "net_from_text")] + ["net_from_text"]}
@@ -1230,7 +1249,7 @@ def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
     net = textract.invoice_net(text)
     vat = fields.get("vat_amount")
     flags = list(fields.get("flags") or [])
-    if net is not None and net <= stated:
+    if net is not None and net <= stated and (abs(net - stated) <= 0.01 or _plausible_vat(net, stated)):
         out.update({"subtotal": net, "vat_amount": round(stated - net, 2), "total": stated})
     elif "reverse_charge" in flags or _REVERSE_CHARGE.search(text) or (textract.vat_breakdown(text, stated) is None and not vat):
         rc = "reverse_charge" in flags or bool(_REVERSE_CHARGE.search(text))

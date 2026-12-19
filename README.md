@@ -262,6 +262,16 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Tenth pass (2026-12-19).** A "Subtotal" line below the total corrects the net only when the difference is VAT
+at an Irish rate; otherwise it is one section's subtotal (one site's share) and the invoice's net stands. Rows an
+older pass gave such a net are put back to the reader's answer and judged again. The split of one invoice over
+several jobs knows sections too: a site's name on its own line and its amounts below, and the lines are stood
+over the net or the total, whichever they fit. A supplier's majority category (half or more of five invoices or
+more) takes the odd invoice labelled otherwise, unless the invoice's own words carry its label ("skip", "waste"),
+which also holds against the supplier-name rule. The Documents tab's mark filter has "To check by hand": every
+document a rule marked, the marks judged at view time (duplicates, outliers) included, from
+`/api/documents/review`; `/?flag=to_check#documents` opens it.
+
 **Ninth pass (2026-12-19).** No figure is ever guessed from the largest amount on a page: the terms of sale carry
 amounts too ("deliveries of less than 4,000.00 excluding VAT"), so an invoice with no totals box in its text is
 marked for a look and counts nothing. A totals box dumped column by column with the line amounts above it pairs

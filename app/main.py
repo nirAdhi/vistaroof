@@ -473,6 +473,12 @@ def documents(
     })
 
 
+@app.get("/api/documents/review", dependencies=[Depends(require_login)])
+def documents_to_check(date_from: str | None = Query(None, alias="from"), date_to: str | None = Query(None, alias="to")) -> list[dict[str, Any]]:
+    """Every document a rule marked for a look, the marks judged at view time included (the Documents tab's "To check")."""
+    return analytics.review_list(db.all_done_documents(), date_from or None, date_to or None)
+
+
 @app.get("/api/documents/{doc_id}", dependencies=[Depends(require_login)])
 def document(doc_id: int) -> dict[str, Any]:
     row = db.get_document(doc_id)

@@ -976,7 +976,7 @@ def test_eighth_pass_credit_by_name_on_a_fresh_read_decimal_only_when_impossible
     back = extract.apply_text_total(lost, "Day works site A\nTotal 12,345.60\nVAT to be accounted for by the principal contractor")
     assert back["total"] == 12345.60 and "decimal_restored" in back["flags"]
     # a row an older pass shrunk is judged again from the reader's own answer
-    undone = extract.undo_decimal({"treatment": "expense", "total": 36.0, "subtotal": 36.0, "vat_amount": 0.0, "net_amount": 36.0, "flags": ["decimal_restored"]}, '{"total": 3600.0, "subtotal": 3600.0, "vat_amount": 0.0}')
+    undone = extract.undo_text_fixes({"treatment": "expense", "total": 36.0, "subtotal": 36.0, "vat_amount": 0.0, "net_amount": 36.0, "flags": ["decimal_restored"]}, '{"total": 3600.0, "subtotal": 3600.0, "vat_amount": 0.0}')
     assert (undone["total"], undone["flags"]) == (3600.0, [])
     # net = total beside a VAT figure: the total is net plus VAT
     added = extract.sanity_figures(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 20000.0, "vat_amount": 4600.0, "total": 20000.0, "flags": []}))
@@ -1036,3 +1036,36 @@ def test_ninth_pass_no_guessed_totals_day_first_dates_site_not_supplier_line_spl
     by_hand = [{"id": 1, "treatment": "expense", "counterparty": "Board Co", "category": "materials_roofing", "flags": [], "overridden": 1, "name": "b1.pdf"},
                {"id": 2, "treatment": "expense", "counterparty": "Board Co", "category": "waste_disposal", "flags": [], "name": "b2.pdf"}]
     assert categorise.fill(by_hand)[1]["category"] == "materials_roofing"
+
+
+def test_tenth_pass_section_subtotal_is_not_the_net_sections_split_majority_category_and_the_to_check_list(fresh_db):
+    from app import analytics, categorise, db, jobs
+    # a "Subtotal" under one site's section is not the invoice's net: the difference to the total is no VAT rate
+    inv = {"treatment": "expense", "total": 11480.0, "subtotal": 11480.0, "vat_amount": 0.0, "net_amount": 11480.0, "flags": []}
+    text = "Riverside\nDay work 2 men 2,980.00\nSubtotal 2,980.00\nHarbour Quay\nDay work 8,500.00\nSubtotal 8,500.00\nInvoice Total 11,480.00\n"
+    kept = extract.apply_text_total(inv, text)
+    assert kept["subtotal"] == 11480.0 and "net_from_text" not in kept["flags"]
+    vat = extract.apply_text_total({"treatment": "expense", "total": 1230.0, "subtotal": 1230.0, "vat_amount": 0.0, "net_amount": 1230.0, "flags": []}, "Goods\nSubtotal 1,000.00\nVAT 23% 230.00\nInvoice Total 1,230.00\n")
+    assert vat["subtotal"] == 1000.0 and "net_from_text" in vat["flags"]  # a real net line still corrects a gross read as net
+    # a row an older pass gave one section's subtotal as its net is judged again from the reader's answer
+    undone = extract.undo_text_fixes({"treatment": "expense", "total": 11480.0, "subtotal": 2980.0, "vat_amount": 8500.0, "net_amount": 2980.0, "flags": ["net_from_text"]}, '{"total": 11480.0, "subtotal": 11480.0, "vat_amount": 0.0}')
+    assert (undone["subtotal"], undone["flags"]) == (11480.0, [])
+    # sections: a site's name on its own line, its amounts below
+    jd = {"c1": {"key": "c1", "name": "Harbour Quay", "words": {"harbour", "quay"}, "code": None}, "c2": {"key": "c2", "name": "Riverside Park", "words": {"riverside", "park"}, "code": None}}
+    split = jobs.line_split(text, 11480.0, 11480.0, jd)
+    assert split == [{"site": "Riverside Park", "amount": 2980.0, "job": "c2"}, {"site": "Harbour Quay", "amount": 8500.0, "job": "c1"}]
+    assert jobs.line_split(text, 11480.0, 2980.0, jd) == split  # a wrong net stored earlier: the total still stands the lines over
+    # the supplier's majority category, unless the invoice's own words say what its label says
+    docs = [{"id": i, "treatment": "expense", "counterparty": "Membrane Co", "category": "materials_roofing", "flags": [], "name": f"m{i}.pdf", "summary": "Membrane rolls"} for i in range(5)]
+    docs += [{"id": 9, "treatment": "expense", "counterparty": "Membrane Co", "category": "waste_disposal", "flags": [], "name": "m9.pdf", "summary": "Membrane rolls and primer"} for _ in range(4)]
+    docs.append({"id": 20, "treatment": "expense", "counterparty": "Membrane Co", "category": "waste_disposal", "flags": [], "name": "m20.pdf", "summary": "Skip hire and waste disposal of old felt"})
+    filled = categorise.fill(docs)
+    assert filled[5]["category"] == "materials_roofing" and filled[9]["category"] == "waste_disposal"
+    # the list of everything to check by hand
+    sid = db.create_source("local", "Box", local_folder=str(fresh_db))
+    ids = [db.upsert_file_metadata({"source": "local", "source_ref": sid, "source_id": f"x:{k}", "name": f"{k}.pdf", "mime": "application/pdf", "folder": "", "web_link": "", "size": 1, "modified_at": "2026-03-01T00:00:00+00:00"}) for k in "ab"]
+    db.save_extraction(ids[0], {"doc_type": "supplier_invoice", "direction": "money_out", "treatment": "expense", "sign": 1, "counterparty": "Fixings Co", "total": 1.0, "subtotal": 1.0, "net_amount": 1.0, "flags": ["total_tiny"], "issue_date": "2026-03-01"}, "ollama/x")
+    db.save_extraction(ids[1], {"doc_type": "supplier_invoice", "direction": "money_out", "treatment": "expense", "sign": 1, "counterparty": "Fixings Co", "total": 123.0, "subtotal": 100.0, "vat_amount": 23.0, "net_amount": 100.0, "flags": [], "issue_date": "2026-03-01"}, "ollama/x")
+    rows = analytics.review_list(db.all_done_documents())
+    assert [r["id"] for r in rows] == [ids[0]] and rows[0]["marks"] == ["total_tiny"]
+    assert analytics.review_list(db.all_done_documents(), "2026-04-01", None) == []
