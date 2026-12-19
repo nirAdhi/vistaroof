@@ -262,6 +262,18 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Eighth pass (2026-12-19).** A file named "credit note" is a credit note on a fresh read too, not only in the
+backfill (a scanned credit note has no text to say so). The lost-decimal rule only fires on an impossible figure:
+one bigger than any amount the document carries. A plausible figure is never shrunk, and rows an older pass shrunk
+are judged again from the reader's own answer and put back when the rule no longer applies. Dutch amounts without
+cents ("3.600,-") are amounts. The page with the totals box is always among the pages a small model sees, even when
+the last page is terms. Net, VAT and total must add up: a net equal to the total beside a VAT figure makes the
+total net plus VAT. A supplier who charges one VAT rate on nearly every invoice: a figure read as both net and total
+is the gross, and the net is what that rate implies (marked). The ten-times outlier rule wants five of the
+supplier's invoices on file, and a total under 5 among a supplier's hundreds is marked the other way. The Documents
+tab has an "Any mark" filter (decimal restored, Figure?, figures made to add up...), and the API takes
+`?flag=decimal_restored`.
+
 **Seventh pass (2026-12-19).** A totals box a PDF dumped column by column — the labels on consecutive lines,
 then the amounts on as many — is paired line for line before the label checks (``textract._pair_columns``),
 and "Total ex. tax" is a net line. A reader's total written nowhere in the document while a hundredth of it is
