@@ -214,7 +214,7 @@ def _cell_text(v) -> str:
     return re.sub(r"\s*\n\s*", " ", str(v).strip())  # a wrapped header ("Total Contract\n/Carry Over") stays one cell
 
 
-_AMT = r"(\d{1,3}(?:\.\d{3})+,\d{2}|\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+,\d{2}|\d+\.\d{2}|\d+)(?!\d|[.,]\d|\s*%)"  # a whole amount, Irish "21,790.00" or Dutch "21.790,00", never a rate or part of one
+_AMT = r"(\d{1,3}(?:\.\d{3})+,\d{2}|\d{1,3}(?:\.\d{3})+(?:,-)?|\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+,\d{2}|\d+\.\d{2}|\d+)(?!\d|[.,]\d|\s*%)"  # a whole amount, Irish "21,790.00" or Dutch "21.790,00", never a rate or part of one
 _NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|subtotaal|netto|totaal\s*excl\w*|net\s*(?:total|amount|value)?|total\s*(?:excl|exc|ex|before|net\s+of)\.?\w*\s*(?:vat|tax)|goods(?:\s*(?:total|value))?"
                        r"|amount\s*(?:excl|exc|ex)\.?\w*\s*vat|(?:excl|exc|ex)\.?\s*vat)\b[^\d\n]{0,40}?" + _AMT, re.I)  # "Ex VAT 1,675.20" on its own is a net line too
 _VAT_LINE = re.compile(r"\b(?:vat|btw|mwst|tva|iva)\b(?!\s*(?:no|nr|reg|number|registration|id|nummer))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d{1,2})?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)  # a rate may read "23.00%"
@@ -226,7 +226,7 @@ _SITE_LINE = re.compile(r"^\s*site\s*[:\-]\s*(.+?)\s*$", re.I | re.M)
 _LINE_AMOUNT = re.compile(r"(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$")
 
 
-_EU_AMOUNT = re.compile(r"^-?\d{1,3}(?:\.\d{3})+,\d{2}$|^-?\d+,\d{2}$")
+_EU_AMOUNT = re.compile(r"^-?\d{1,3}(?:\.\d{3})+,\d{2}$|^-?\d{1,3}(?:\.\d{3}){2,}$|^-?\d{1,3}(?:\.\d{3})+,-$|^-?\d+,\d{2}$|^-?\d+,-$")  # "21.790,00", "3.600,-" (Dutch: no cents); a bare "1.234" stays a unit price
 
 
 def _amount(s: str) -> float | None:
@@ -234,7 +234,7 @@ def _amount(s: str) -> float | None:
     the decimal mark) → the number, None when it is not one."""
     t = re.sub(r"[\s\u00a0]", "", s or "")
     if _EU_AMOUNT.match(t):
-        t = t.replace(".", "").replace(",", ".")
+        t = t.replace(",-", "").replace(".", "").replace(",", ".")
     else:
         t = t.replace(",", "")
     try:
@@ -294,7 +294,7 @@ def amount_in_text(text: str, amount: float | None) -> bool:
     forms = {f"{a:.2f}", f"{a:,.2f}", f"{a:.2f}".replace(".", ","), f"{a:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")}  # 2060.50 / 2,060.50 / 2060,50 / 2.060,50 (spaces squeezed out above)
     plain = plain.replace("\u00a0", "")
     if a == int(a):
-        forms |= {str(int(a)), f"{int(a):,}"}
+        forms |= {str(int(a)), f"{int(a):,}", f"{int(a):,}".replace(",", "."), f"{int(a):,}".replace(",", ".") + ",-", f"{int(a)},-"}  # 3600 / 3,600 / 3.600 / 3.600,- / 3600,-
     return any(f.replace(" ", "") in plain for f in forms)
 
 
@@ -338,8 +338,8 @@ def _join_label_lines(text: str) -> str:
 
 def largest_amount(text: str) -> float | None:
     """The largest amount with cents written in the text, None when there is none."""
-    vals = [v for v in (_amount(m.group(1)) for m in re.finditer(_AMT, text or "") if re.search(r"[.,]\d{2}$", m.group(1))) if v is not None]
-    return max(vals) if vals else None
+    vals = [v for v in (_amount(m.group(1)) for m in re.finditer(_AMT, text or "") if re.search(r"[.,]\d{2}$|^\d{1,3}(?:[.,]\d{3})+(?:,-)?$", m.group(1))) if v is not None]
+    return max(vals) if vals else None  # with cents, or a grouped whole ("3.600,-"): a bare "2026" is a year
 
 
 def vat_triple(text: str) -> tuple[float, float, float] | None:
@@ -453,6 +453,9 @@ def page_score(text: str) -> float:
     return score
 
 
+_TOTALS_BOX = re.compile(r"\b(?:total\s+(?:incl?|including|inc)\.?\s*(?:vat|tax)|invoice\s+total|amount\s+due|total\s+(?:amount\s+)?(?:due|payable)|grand\s+total|balance\s+due|total\s+to\s+pay)\b", re.I)
+
+
 def pick_pages(pages: list[str], max_chars: int) -> tuple[str, bool]:
     """The pages of a PDF a small model should see within ``max_chars``: a supplier invoice often carries two
     pages of terms before the invoice page, and a 3B model on a small GPU reads every character slowly. The
@@ -466,8 +469,12 @@ def pick_pages(pages: list[str], max_chars: int) -> tuple[str, bool]:
     ranked = sorted(numbered, key=lambda ip: page_score(ip[1]), reverse=True)
     last_i, last_p = numbered[-1]
     chosen, used = [last_i], len(last_p) + 40  # the last page always: a multi-page invoice carries its totals box there
+    boxed = [i for i, p in numbered if i != last_i and _TOTALS_BOX.search(p)]
+    if boxed:  # the page with the totals box ("Total incl. tax", "Amount due") when the last page is terms: always, whatever it scores
+        chosen.append(boxed[-1])
+        used += len(pages[boxed[-1]]) + 40
     for i, p in ranked:
-        if i == last_i:
+        if i in chosen:
             continue
         cost = len(p) + 40
         if chosen and used + cost > max_chars:

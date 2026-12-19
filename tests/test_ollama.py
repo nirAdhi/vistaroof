@@ -243,9 +243,9 @@ def test_seventh_pass_columns_decimals_credit_by_name_net_zero_tiny_totals_outli
     assert (zero["subtotal"], zero["vat_amount"]) == (500.0, 115.0) and "net_derived" in zero["flags"]  # a net of 0 is no net: the one VAT rate the text states implies it
     tiny = extract.apply_text_total(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 1.0, "vat_amount": 0.0, "total": 1.0, "flags": []}), "Roof boards 12 x 48.50\n1.00\nQty 1.00\nCarriage 35.00")
     assert "total_tiny" in tiny["flags"]
-    sup = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "net_amount": v, "total": v, "flags": [], "name": f"invoice {i}.docx"} for i, v in enumerate([1200.0, 4000.0, 15000.0, 1234560.0])]
+    sup = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "net_amount": v, "total": v, "flags": [], "name": f"invoice {i}.docx"} for i, v in enumerate([1200.0, 4000.0, 15000.0, 1234560.0, 900.0])]
     flagged = analytics._flag_figure_outliers(sup)
-    assert "figure_outlier" in flagged[3]["flags"] and not any("figure_outlier" in d["flags"] for d in flagged[:3])  # a hundred times the supplier's largest other invoice
+    assert "figure_outlier" in flagged[3]["flags"] and not any("figure_outlier" in d["flags"] for d in flagged[:3] + flagged[4:])  # a hundred times the supplier's largest other invoice
     twins = analytics._drop_same_numbers([{"id": 1, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "name": "invoice 21.docx", "net_amount": 3300.0, "flags": []},
                                           {"id": 2, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "name": "invoice 21.docx", "net_amount": 3300.0, "flags": []},
                                           {"id": 3, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "name": "invoice 21.docx", "net_amount": 4100.0, "flags": []}])
@@ -958,3 +958,50 @@ def test_read_by_counts_show_which_model_produced_the_figures(admin, fresh_db, m
     st = admin.get("/api/sync/status").json()
     assert st["read_by"] == {"ollama/qwen2.5:3b": 3}
     assert admin.get("/api/summary").json()["totals"]["revenue"] == 3 * 4200.0  # the figures, not the files, are in the ledger
+
+
+def test_eighth_pass_credit_by_name_on_a_fresh_read_decimal_only_when_impossible_totals_page_and_supplier_rate(fresh_db):
+    from app import analytics, db
+    # the file's name makes a credit note of a fresh read too, with no text to say so (a scanned credit note)
+    cn = extract.credit_guard(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "document_number": "77", "subtotal": 80.0, "vat_amount": 18.4, "total": 98.4, "flags": []}), "", name="Fixings Co Credit Note 77.pdf")
+    assert (cn["doc_type"], cn["sign"]) == ("credit_note", -1)
+    # Dutch amounts without cents are amounts: "3.600,-" is 3,600
+    assert textract.amount_in_text("Totaal € 3.600,-\nAantal 36,00", 3600.0) and textract.largest_amount("Aantal 36,00\nTotaal 3.600,-") == 3600.0
+    # a plausible figure is never shrunk: 3,600 read right, with a "36,00" somewhere on the invoice
+    plausible = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 3600.0, "vat_amount": 0.0, "total": 3600.0, "flags": []})
+    kept = extract.apply_text_total(plausible, "Green roof trays\nAantal 36,00\nPrijs 100,00\nBedrag 3.000,00\nVerzending 600,00\nBTW verlegd")
+    assert kept["total"] == 3600.0 and "decimal_restored" not in kept["flags"]
+    # an impossible one still is: a hundred times anything on the document
+    lost = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 1234560.0, "vat_amount": 0.0, "total": 1234560.0, "flags": []})
+    back = extract.apply_text_total(lost, "Day works site A\nTotal 12,345.60\nVAT to be accounted for by the principal contractor")
+    assert back["total"] == 12345.60 and "decimal_restored" in back["flags"]
+    # a row an older pass shrunk is judged again from the reader's own answer
+    undone = extract.undo_decimal({"treatment": "expense", "total": 36.0, "subtotal": 36.0, "vat_amount": 0.0, "net_amount": 36.0, "flags": ["decimal_restored"]}, '{"total": 3600.0, "subtotal": 3600.0, "vat_amount": 0.0}')
+    assert (undone["total"], undone["flags"]) == (3600.0, [])
+    # net = total beside a VAT figure: the total is net plus VAT
+    added = extract.sanity_figures(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 20000.0, "vat_amount": 4600.0, "total": 20000.0, "flags": []}))
+    assert added["total"] == 24600.0 and "figures_fixed" in added["flags"]
+    # the page with the totals box is kept when the last page is terms
+    pages = ["Membrane Co invoice 1\nRoll 1 " + "x" * 300, "Roll 2 " + "y" * 300 + "\nTotal ex. tax 20,000.00\nVAT 23% 4,600.00\nTotal incl. tax 24,600.00", "Terms and conditions " + "z" * 400]
+    text, cut = textract.pick_pages(pages, 900)
+    assert cut and "Total incl. tax 24,600.00" in text
+    # a tiny total beside a "Total 1.00" quantity line is still a tiny total
+    tiny = extract.apply_text_total(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 1.0, "vat_amount": 0.0, "total": 1.0, "flags": []}), "Roof boards 12 x 48.50\nTotal 1.00\nCarriage 35.00")
+    assert "total_tiny" in tiny["flags"]
+    # the outlier rule wants five invoices; a 1.00 among a supplier's hundreds is marked the other way
+    few = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "net_amount": v, "total": v, "flags": [], "name": f"i{i}.pdf"} for i, v in enumerate([1200.0, 4000.0, 15000.0, 1234560.0])]
+    assert not any("figure_outlier" in d["flags"] for d in analytics._flag_figure_outliers(few))
+    five = few + [{"id": 9, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "net_amount": 800.0, "total": 800.0, "flags": [], "name": "i9.pdf"}]
+    assert "figure_outlier" in analytics._flag_figure_outliers(five)[3]["flags"]
+    small = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Board Co", "net_amount": v, "total": v, "flags": [], "name": f"b{i}.pdf"} for i, v in enumerate([1.0, 300.0, 1200.0, 4000.0])]
+    assert "total_tiny" in analytics._flag_figure_outliers(small)[0]["flags"]
+    # a supplier who charges 23 % on every invoice: a figure read as both net and total is the gross
+    sup = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Fixings Co", "net_amount": 100.0 * i, "vat_amount": 23.0 * i, "total": 123.0 * i, "flags": []} for i in (1, 2, 3)]
+    sup.append({"id": 4, "treatment": "expense", "model": "ollama/x", "counterparty": "Fixings Co", "net_amount": 615.0, "vat_amount": None, "total": 615.0, "flags": []})
+    rated = analytics._flag_vat_outliers(sup)[3]
+    assert (rated["net_amount"], rated["vat_amount"]) == (500.0, 115.0) and "net_from_supplier_rate" in rated["flags"]
+    # the documents list filtered by a mark
+    sid = db.create_source("local", "Box", local_folder=str(fresh_db))
+    did = db.upsert_file_metadata({"source": "local", "source_ref": sid, "source_id": "x:d", "name": "d.pdf", "mime": "application/pdf", "folder": "", "web_link": "", "size": 1, "modified_at": "2026-01-01T00:00:00+00:00"})
+    db.save_extraction(did, {"doc_type": "supplier_invoice", "direction": "money_out", "treatment": "expense", "total": 36.0, "subtotal": 36.0, "net_amount": 36.0, "flags": ["decimal_restored"]}, "ollama/x")
+    assert [d["id"] for d in db.list_documents({"flag": "decimal_restored"})] == [did] and db.list_documents({"flag": "figure_outlier"}) == []

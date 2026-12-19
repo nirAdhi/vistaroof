@@ -831,15 +831,15 @@ def fill_missing_figures(fields: dict[str, Any], text: str = "") -> dict[str, An
     return out
 
 
-def credit_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
+def credit_guard(fields: dict[str, Any], text: str = "", name: str | None = None) -> dict[str, Any]:
     """A credit note read as an invoice would be added where it should be taken off. "Credit memo" / "credit note"
     in the head of the text, or a number like SPCM-000777 / CN-123, makes it a credit note: the same money with the
     opposite sign (``derive``). Fields after ``derive``; flagged."""
     if fields.get("doc_type") not in ("supplier_invoice", "sales_invoice", "receipt", "other") or fields.get("direction") not in ("money_in", "money_out"):
         return fields
     number = str(fields.get("document_number") or "")
-    if not (_CREDIT_TEXT.search((text or "")[:3000]) or _CREDIT_NUMBER.match(number.strip()) or re.search(r"credit\s*(?:note|memo)", str(fields.get("name") or ""), re.I)):
-        return fields
+    if not (_CREDIT_TEXT.search((text or "")[:3000]) or _CREDIT_NUMBER.match(number.strip()) or re.search(r"credit\s*(?:note|memo)", str(name or fields.get("name") or ""), re.I)):
+        return fields  # the file's own name counts on a fresh read too (a scanned credit note has no text to say so)
     if fields.get("doc_type") in ("receipt", "other"):
         fields = {**fields, "doc_type": "supplier_invoice" if fields.get("direction") == "money_out" else "sales_invoice"}
     out = derive({**fields, "doc_type": "credit_note", "flags": [f for f in (fields.get("flags") or []) if f != "type_from_text"] + ["type_from_text"],
@@ -925,6 +925,13 @@ def sanity_figures(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
         out = derive({**fields, "subtotal": net, "vat_amount": vat, "total": total, "flags": flags + [flag]})
         out["raw"] = fields.get("raw")
         return out
+    if vat is not None and abs(net - total) <= 0.01 and 0 < float(vat) < abs(net) and float(vat) * net > 0:
+        # Net, VAT and total must add up: a net equal to the total beside a VAT figure is the net read as the total (the totals
+        # box dumped column by column, the last page cut). The total is net plus VAT.
+        out = derive({**fields, "subtotal": net, "vat_amount": float(vat), "total": round(net + float(vat), 2),
+                      "flags": [f for f in (fields.get("flags") or []) if f != "figures_fixed"] + ["figures_fixed"]})
+        out["raw"] = fields.get("raw")
+        return out
     absurd = (net > 0 and total > 100 * net) or abs(total) > 50_000_000  # a total of ten trillion: the reader's digits ran away
     if absurd:
         fixed_total = round(net + float(vat), 2) if vat is not None and 0 <= float(vat) <= net else net
@@ -953,6 +960,24 @@ def letterhead_supplier(text: str) -> str | None:
         if not is_company(name) and not _HEADER_LIKE.match(name):
             return name
     return None
+
+
+def undo_decimal(stored: dict[str, Any], raw: Any) -> dict[str, Any]:
+    """A stored row an older pass marked ``decimal_restored`` (its figures divided by a hundred), put back to the reader's
+    own answer (``raw``) so the rule is judged again under its present terms; the mark is dropped. Unchanged when the
+    row carries no such mark or the reader's answer holds no total."""
+    if "decimal_restored" not in (stored.get("flags") or []):
+        return stored
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = None
+    if not isinstance(raw, dict) or _num(raw.get("total")) is None:
+        return stored
+    total, net, vat = _num(raw.get("total")), _num(raw.get("subtotal")), _num(raw.get("vat_amount"))
+    net = net if net is not None else (round(total - vat, 2) if vat is not None else total)
+    return {**stored, "total": total, "subtotal": net, "vat_amount": vat, "net_amount": net, "flags": [f for f in stored["flags"] if f != "decimal_restored"]}
 
 
 def keep_good_figures(before: dict[str, Any], after: dict[str, Any], text: str = "") -> dict[str, Any]:
@@ -1070,7 +1095,7 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
     fields = statement_guard(meta.name, fields, text)  # first: a statement is a statement whatever else its text says
     fields = quote_guard(fields, text)  # before the figures: a quote's figures count nothing, an invoice's do
     fields = fill_missing_figures(fields, text)  # an invoice typed right but read without its totals box
-    fields = credit_guard(fields, text)
+    fields = credit_guard(fields, text, name=meta.name)
     fields = statement_guard(meta.name, fields, text)  # and last: nothing above may have made an invoice or a credit note of it
     fields = supplier_guard(fields, text)
     fields = apply_text_total(fields, text)
@@ -1109,10 +1134,13 @@ def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
     reader_total = fields.get("total")
     if _REVERSE_CHARGE.search(text) and "reverse_charge" not in (fields.get("flags") or []):  # the wording is on the invoice: no VAT on it by law, nothing to doubt
         fields = {**fields, "flags": [f for f in (fields.get("flags") or []) if f != "vat_unknown"] + ["reverse_charge"]}
-    if reader_total and float(reader_total) >= 1000 and not textract.amount_in_text(text, reader_total) and textract.amount_in_text(text, round(float(reader_total) / 100, 2)):
-        # The reader's total is a hundred times a figure written in the document and is itself written nowhere: the decimal
-        # point was lost ("12,345.60" read as 1,234,560). The figure in the document stands; net and VAT shrink with it when
-        # they are the same kind of misread.
+    largest = textract.largest_amount(text) or 0
+    if (reader_total and float(reader_total) >= 1000 and not textract.amount_in_text(text, reader_total) and textract.amount_in_text(text, round(float(reader_total) / 100, 2))
+            and float(reader_total) > 1.5 * largest):
+        # The reader's total is a hundred times a figure written in the document, is itself written nowhere, and is bigger than
+        # any amount the document carries: impossible, the decimal point was lost ("12,345.60" read as 1,234,560). The figure in
+        # the document stands; net and VAT shrink with it when they are the same kind of misread. A plausible figure — one no
+        # larger than the document's own amounts — is never shrunk, whatever else matches a hundredth of it.
         fixed = {"total": round(float(reader_total) / 100, 2)}
         for k in ("subtotal", "vat_amount"):
             v = fields.get(k)
@@ -1125,8 +1153,8 @@ def apply_text_total(fields: dict[str, Any], text: str) -> dict[str, Any]:
             fields = {**fields, "subtotal": fields["total"]}
         fields["net_amount"] = fields.get("subtotal") if fields.get("subtotal") is not None else fields["total"]
         reader_total = fields["total"]
-    if reader_total is not None and 0 < abs(float(reader_total)) < 5 and (textract.largest_amount(text) or 0) >= 20 and stated is None and textract.vat_triple(text) is None:
-        # A total of 1.00 on a document full of larger amounts, with no total line or VAT box to take the real one from: the reader's misread, marked
+    if reader_total is not None and 0 < abs(float(reader_total)) < 5 and largest >= 20 and (stated is None or abs(stated) < 5) and textract.vat_triple(text) is None:
+        # A total of 1.00 on a document full of larger amounts, with no total line (or only a "Total 1.00" quantity line) and no VAT box to take the real one from: the reader's misread, marked
         fields = {**fields, "flags": [f for f in (fields.get("flags") or []) if f != "total_tiny"] + ["total_tiny"]}
     if stated is not None and reader_total and float(reader_total) > 0 and stated < float(reader_total) / 20 and textract.amount_in_text(text, reader_total):
         # The labelled total is a hundredth of the reader's and the reader's figure is written in the document: the label's amount is a misread (a

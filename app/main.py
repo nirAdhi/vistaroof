@@ -464,11 +464,12 @@ def documents(
     doc_type: str | None = None, treatment: str | None = None, status: str | None = None,
     payment_status: str | None = None, counterparty: str | None = None, project: str | None = None,
     source_ref: int | None = None, q: str | None = Query(None, max_length=200), limit: int = Query(2000, ge=1, le=10000),
+    flag: str | None = Query(None, max_length=40, pattern=r"^[a-z_]+$"),
 ) -> list[dict[str, Any]]:
     return db.list_documents({
         "date_from": date_from, "date_to": date_to, "doc_type": doc_type, "treatment": treatment, "status": status,
         "payment_status": payment_status, "counterparty": counterparty, "project": project, "source_ref": source_ref,
-        "q": q, "limit": limit,
+        "q": q, "limit": limit, "flag": flag,
     })
 
 

@@ -195,9 +195,11 @@ IRISH_VAT_RATES = (0.0, 0.09, 0.135, 0.23)
 
 
 def _flag_figure_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A supplier invoice more than ten times the supplier's largest other invoice (three or more of theirs, the
+    """A supplier invoice more than ten times the supplier's largest other invoice (five or more of theirs, the
     figure above 1,000) is a lost decimal or a misread until someone has looked: flagged ``figure_outlier`` and
-    counted nowhere (``_money``), listed with the mark. A hand-corrected row has been looked at."""
+    counted nowhere (``_money``), listed with the mark. One under 5 from a supplier whose other invoices (three or
+    more) are all 50 or above is a misread the other way: flagged ``total_tiny``, counted as it stands (it is
+    pennies). A hand-corrected row has been looked at."""
     by_sup: dict[str, list[float]] = defaultdict(list)
     for d in docs:
         if d.get("treatment") == "expense" and d.get("model") not in jobs.SHEET_MODELS and d.get("net_amount") and d.get("counterparty"):
@@ -208,8 +210,10 @@ def _flag_figure_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 and "figure_outlier" not in (d.get("flags") or [])):
             amounts = sorted(by_sup[jobs.canon_supplier(d["counterparty"])])
             mine = abs(float(d["net_amount"]))
-            if len(amounts) >= 3 and mine > 1000 and mine == amounts[-1] and mine > 10 * amounts[-2]:
+            if len(amounts) >= 5 and mine > 1000 and mine == amounts[-1] and mine > 10 * amounts[-2]:
                 d = {**d, "flags": list(d.get("flags") or []) + ["figure_outlier"]}
+            elif 0 < mine < 5 and len(amounts) >= 4 and amounts[1] >= 50 and "total_tiny" not in (d.get("flags") or []):
+                d = {**d, "flags": list(d.get("flags") or []) + ["total_tiny"]}  # a 1.00 among the supplier's hundreds: a misread, marked
         out.append(d)
     return out
 
@@ -217,17 +221,32 @@ def _flag_figure_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _flag_vat_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A supplier who charges VAT on nearly every invoice (three or more, 70 % with VAT) and an invoice of theirs with
     no VAT at all, net = total, under no reverse charge: the reader read the gross as the net, or missed the VAT
-    line. Flagged ``vat_missing_for_supplier`` so it is looked at; the figure stands."""
+    line. Flagged ``vat_missing_for_supplier`` so it is looked at. When the supplier's invoices all carry one rate
+    (23 % on nine in ten of them), the figure is taken as the gross and the net is what that rate implies
+    (615.00 at 23 % → 500.00 net, 115.00 VAT), flagged ``net_from_supplier_rate``; a hand-corrected row is left."""
     charged: dict[str, list[bool]] = defaultdict(list)
+    rates: dict[str, list[float]] = defaultdict(list)
     for d in docs:
         if d.get("treatment") == "expense" and d.get("model") not in jobs.SHEET_MODELS and d.get("total") and d.get("counterparty"):
-            charged[jobs.canon_supplier(d["counterparty"])].append(bool(d.get("vat_amount")))
+            sup = jobs.canon_supplier(d["counterparty"])
+            charged[sup].append(bool(d.get("vat_amount")))
+            if d.get("vat_amount") and d.get("net_amount"):
+                rates[sup].append(round(float(d["vat_amount"]) / float(d["net_amount"]), 3))
     usual = {k: v for k, v in charged.items() if len(v) >= 3 and sum(v) / len(v) >= 0.7}
+    usual_rate: dict[str, float] = {}
+    for sup in usual:
+        for r in IRISH_VAT_RATES:
+            if r and rates[sup] and sum(abs(x - r) <= 0.006 for x in rates[sup]) / len(rates[sup]) >= 0.9:
+                usual_rate[sup] = r
     out = []
     for d in docs:
-        if (d.get("treatment") == "expense" and d.get("counterparty") and jobs.canon_supplier(d["counterparty"]) in usual and not d.get("vat_amount")
-                and d.get("total") and "reverse_charge" not in (d.get("flags") or []) and "vat_missing_for_supplier" not in (d.get("flags") or [])):
-            d = {**d, "flags": list(d.get("flags") or []) + ["vat_missing_for_supplier"]}
+        sup = jobs.canon_supplier(d["counterparty"]) if d.get("counterparty") else None
+        if (d.get("treatment") == "expense" and sup in usual and not d.get("vat_amount") and d.get("total") and "reverse_charge" not in (d.get("flags") or [])):
+            flags = [f for f in (d.get("flags") or []) if f not in ("vat_missing_for_supplier", "net_from_supplier_rate")] + ["vat_missing_for_supplier"]
+            d = {**d, "flags": flags}
+            if sup in usual_rate and not d.get("overridden") and d.get("net_amount") is not None and abs(float(d["net_amount"]) - float(d["total"])) <= 0.01:
+                net = round(float(d["total"]) / (1 + usual_rate[sup]), 2)
+                d = {**d, "net_amount": net, "subtotal": net, "vat_amount": round(float(d["total"]) - net, 2), "flags": flags + ["net_from_supplier_rate"]}
         out.append(d)
     return out
 
