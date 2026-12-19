@@ -225,6 +225,33 @@ def test_sixth_pass_missing_figures_gross_as_net_absurd_totals_and_credit_notes(
     assert "vat_missing_for_supplier" in flagged[4]["flags"] and "vat_missing_for_supplier" not in flagged[0]["flags"]  # four with VAT, one without: the odd one is marked
 
 
+def test_seventh_pass_columns_decimals_credit_by_name_net_zero_tiny_totals_outliers_and_twins(fresh_db):
+    from app import analytics
+    column_box = "Lines...\nTotal ex. tax\nVAT 23.00 %\nTotal incl. tax\n20,000.00\n4,600.00\n24,600.00\n"
+    assert textract.vat_triple(column_box) == (20000.0, 4600.0, 24600.0)  # a totals box dumped column by column is paired line for line
+    bare = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "counterparty": "Membrane Co", "flags": []})
+    filled = extract.fill_missing_figures(bare, column_box)
+    assert (filled["subtotal"], filled["vat_amount"], filled["total"]) == (20000.0, 4600.0, 24600.0)
+    lost = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 1234560.0, "vat_amount": 0.0, "total": 1234560.0, "flags": []})
+    back = extract.apply_text_total(lost, "Day works site A\nTotal 12,345.60\nVAT to be accounted for by the principal contractor")
+    assert (back["subtotal"], back["total"]) == (12345.60, 12345.60) and "decimal_restored" in back["flags"]  # the decimal point the reader lost
+    cn = extract.credit_guard(extract.derive({"doc_type": "receipt", "direction": "money_out", "document_number": "77", "subtotal": 80.0, "vat_amount": 18.4, "total": 98.4, "flags": [], "name": "Fixings Co Credit Note 77.pdf"}), "Fixings Co\nAccount 1\nGoods returned 91.72")
+    assert (cn["doc_type"], cn["sign"], cn["treatment"]) == ("credit_note", -1, "expense")  # the file name says credit note, whatever the reader typed it
+    receipt = extract.credit_guard(extract.derive({"doc_type": "receipt", "direction": "money_out", "subtotal": 10.0, "total": 12.3, "flags": [], "name": "credit card receipt.pdf"}), "card payment")
+    assert receipt["doc_type"] == "receipt"  # a card receipt is not a credit note
+    zero = extract.sanity_figures(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 0.0, "vat_amount": None, "total": 615.0, "flags": []}), "Fixings Co\nVAT 23%\nTotal 615.00")
+    assert (zero["subtotal"], zero["vat_amount"]) == (500.0, 115.0) and "net_derived" in zero["flags"]  # a net of 0 is no net: the one VAT rate the text states implies it
+    tiny = extract.apply_text_total(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 1.0, "vat_amount": 0.0, "total": 1.0, "flags": []}), "Roof boards 12 x 48.50\n1.00\nQty 1.00\nCarriage 35.00")
+    assert "total_tiny" in tiny["flags"]
+    sup = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "net_amount": v, "total": v, "flags": [], "name": f"invoice {i}.docx"} for i, v in enumerate([1200.0, 4000.0, 15000.0, 1234560.0])]
+    flagged = analytics._flag_figure_outliers(sup)
+    assert "figure_outlier" in flagged[3]["flags"] and not any("figure_outlier" in d["flags"] for d in flagged[:3])  # a hundred times the supplier's largest other invoice
+    twins = analytics._drop_same_numbers([{"id": 1, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "name": "invoice 21.docx", "net_amount": 3300.0, "flags": []},
+                                          {"id": 2, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "name": "invoice 21.docx", "net_amount": 3300.0, "flags": []},
+                                          {"id": 3, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "name": "invoice 21.docx", "net_amount": 4100.0, "flags": []}])
+    assert twins[1].get("duplicate_of") == 1 and "duplicate_file" in twins[1]["flags"] and not twins[2].get("duplicate_of")  # the same file and amount twice counts once; a different amount is another invoice
+
+
 def test_rows_judged_under_older_rules_are_counted_for_the_backfill(fresh_db):
     from app import db, sync
     sid = db.create_source("local", "Box", local_folder=str(fresh_db))

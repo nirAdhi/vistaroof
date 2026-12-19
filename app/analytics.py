@@ -30,7 +30,7 @@ def with_vat(docs: list[dict[str, Any]], vat: str) -> list[dict[str, Any]]:
     total where the document has one — when the header switch says so. ``net_excl`` keeps the before-VAT figure."""
     if vat not in VAT_MODES:
         raise ValueError("vat must be excl or incl")
-    docs = _flag_vat_outliers(categorise.fill(start_year_floor(docs)))  # documents before the start year count nowhere; an uncategorised supplier invoice takes its supplier's category, else the words in it
+    docs = _flag_figure_outliers(_flag_vat_outliers(categorise.fill(start_year_floor(docs))))  # documents before the start year count nowhere; an uncategorised supplier invoice takes its supplier's category, else the words in it
     if vat == "excl":
         return docs
     return [{**d, "net_excl": d.get("net_amount"), "net_amount": d["total"] if d.get("total") is not None else d.get("net_amount")} for d in docs]
@@ -144,8 +144,8 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
     for d in mine:
         if d.get("model") in jobs.SHEET_MODELS and not d.get("project"):
             continue  # the workbook's own sheets (the Retention sheet itself) are not documents of a job
-        if "statement_not_invoice" in (d.get("flags") or []) and d.get("treatment") in MONEY_TREATMENTS:
-            d = {**d, "treatment": "none", "sign": 0}  # a statement adds nothing, positive or negative, whatever else was written on its row
+        if ("statement_not_invoice" in (d.get("flags") or []) or "figure_outlier" in (d.get("flags") or [])) and d.get("treatment") in MONEY_TREATMENTS:
+            d = {**d, "treatment": "none", "sign": 0}  # a statement adds nothing, positive or negative, whatever else was written on its row; a figure ten times the supplier's usual waits to be looked at
         record = d.get("model") in jobs.SHEET_MODELS and d.get("treatment") not in MONEY_TREATMENTS and bool(d.get("project"))  # a job's workbook row that counts nothing
         paper = d.get("treatment") not in MONEY_TREATMENTS and not record  # a document with no money in it: a delivery note, a certificate, a note
         ed = _eff_date(d)
@@ -192,6 +192,26 @@ def _by_category(rows: list[dict[str, Any]]) -> dict[str, float]:
 
 
 IRISH_VAT_RATES = (0.0, 0.09, 0.135, 0.23)
+
+
+def _flag_figure_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A supplier invoice more than ten times the supplier's largest other invoice (three or more of theirs, the
+    figure above 1,000) is a lost decimal or a misread until someone has looked: flagged ``figure_outlier`` and
+    counted nowhere (``_money``), listed with the mark. A hand-corrected row has been looked at."""
+    by_sup: dict[str, list[float]] = defaultdict(list)
+    for d in docs:
+        if d.get("treatment") == "expense" and d.get("model") not in jobs.SHEET_MODELS and d.get("net_amount") and d.get("counterparty"):
+            by_sup[jobs.canon_supplier(d["counterparty"])].append(abs(float(d["net_amount"])))
+    out = []
+    for d in docs:
+        if (d.get("treatment") == "expense" and d.get("model") not in jobs.SHEET_MODELS and d.get("net_amount") and d.get("counterparty") and not d.get("overridden")
+                and "figure_outlier" not in (d.get("flags") or [])):
+            amounts = sorted(by_sup[jobs.canon_supplier(d["counterparty"])])
+            mine = abs(float(d["net_amount"]))
+            if len(amounts) >= 3 and mine > 1000 and mine == amounts[-1] and mine > 10 * amounts[-2]:
+                d = {**d, "flags": list(d.get("flags") or []) + ["figure_outlier"]}
+        out.append(d)
+    return out
 
 
 def _flag_vat_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -264,18 +284,26 @@ def _drop_same_numbers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     and the same number (3+ characters) is the same invoice filed twice — it is marked a duplicate of the first and
     counts nowhere, flagged ``duplicate_number`` so it can be seen in the Documents list."""
     seen: dict[tuple[str, str], int] = {}
+    seen_files: dict[tuple[str, str, float], int] = {}
     out = []
     for d in docs:
         number = str(d.get("document_number") or "").strip().lower()
-        if d.get("model") in jobs.SHEET_MODELS or d.get("treatment") not in ("expense", "revenue") or len(number) < 3 or d.get("duplicate_of") or d.get("overridden"):
+        if d.get("model") in jobs.SHEET_MODELS or d.get("treatment") not in ("expense", "revenue") or d.get("duplicate_of") or d.get("overridden"):
             out.append(d)
             continue
-        key = (jobs.canon_supplier(d.get("counterparty")), number)
-        if key[0] and key in seen:
+        sup = jobs.canon_supplier(d.get("counterparty"))
+        key = (sup, number)
+        if sup and len(number) >= 3 and key in seen:
             out.append({**d, "duplicate_of": seen[key], "flags": list(d.get("flags") or []) + ["duplicate_number"]})
             continue
-        if key[0]:
+        fkey = (sup, str(d.get("name") or "").strip().lower(), round(abs(float(d.get("net_amount") or 0)), 2))  # the same file name and amount from one supplier: one invoice filed twice
+        if sup and fkey[1] and fkey[2] and fkey in seen_files:
+            out.append({**d, "duplicate_of": seen_files[fkey], "flags": list(d.get("flags") or []) + ["duplicate_file"]})
+            continue
+        if sup and len(number) >= 3:
             seen[key] = d["id"]
+        if sup and fkey[1] and fkey[2]:
+            seen_files[fkey] = d["id"]
         out.append(d)
     return out
 

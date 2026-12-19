@@ -215,7 +215,7 @@ def _cell_text(v) -> str:
 
 
 _AMT = r"(\d{1,3}(?:\.\d{3})+,\d{2}|\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d+,\d{2}|\d+\.\d{2}|\d+)(?!\d|[.,]\d|\s*%)"  # a whole amount, Irish "21,790.00" or Dutch "21.790,00", never a rate or part of one
-_NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|subtotaal|netto|totaal\s*excl\w*|net\s*(?:total|amount|value)?|total\s*(?:excl|exc|ex|before|net\s+of)\.?\w*\s*vat|goods(?:\s*(?:total|value))?"
+_NET_LINE = re.compile(r"\b(?:sub\s*-?\s*total|subtotaal|netto|totaal\s*excl\w*|net\s*(?:total|amount|value)?|total\s*(?:excl|exc|ex|before|net\s+of)\.?\w*\s*(?:vat|tax)|goods(?:\s*(?:total|value))?"
                        r"|amount\s*(?:excl|exc|ex)\.?\w*\s*vat|(?:excl|exc|ex)\.?\s*vat)\b[^\d\n]{0,40}?" + _AMT, re.I)  # "Ex VAT 1,675.20" on its own is a net line too
 _VAT_LINE = re.compile(r"\b(?:vat|btw|mwst|tva|iva)\b(?!\s*(?:no|nr|reg|number|registration|id|nummer))[^\d\n%]{0,30}?(?:(\d{1,2}(?:\.\d{1,2})?)\s*%)?[^\d\n]{0,30}?" + _AMT + r"(?!\s*%)", re.I)  # a rate may read "23.00%"
 
@@ -301,10 +301,45 @@ def amount_in_text(text: str, amount: float | None) -> bool:
 _LABEL_THEN_AMOUNT = re.compile(r"(?im)^([^\n\d]{0,60}(?:total|vat|subtotal|net)[^\n\d]{0,40}?(?:\d{1,2}(?:\.\d{1,2})?\s*%)?[^\n\d]{0,20})\n[ \t]*(-?\d)")
 
 
+_LABEL_ONLY = re.compile(r"^[^\d\n]*(?:total|vat|subtotal|net|tax)[^\d\n]*(?:\d{1,2}(?:\.\d{1,2})?\s*%)?[^\d\n]*$", re.I)
+_AMOUNT_ONLY = re.compile(r"^\s*(?:€|eur|gbp|£)?\s*-?" + _AMT + r"\s*(?:€|eur)?\s*$", re.I)
+
+
+def _pair_columns(text: str) -> str:
+    """A totals box dumped column by column — the labels on consecutive lines ("Total ex. tax" / "VAT 23 %" /
+    "Total incl. tax") and then the amounts on as many consecutive lines — is paired line for line, so each label
+    carries its own amount. Left alone unless the two blocks are the same length."""
+    lines = (text or "").split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        j = i
+        while j < len(lines) and lines[j].strip() and _LABEL_ONLY.match(lines[j]):
+            j += 1
+        n = j - i
+        if n >= 2:
+            k = j
+            while k < len(lines) and k - j < n and _AMOUNT_ONLY.match(lines[k]):
+                k += 1
+            if k - j == n:
+                out.extend(lines[i + m].rstrip() + " " + lines[j + m].strip() for m in range(n))
+                i = k
+                continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
 def _join_label_lines(text: str) -> str:
     """A label on one line and its amount on the next ("Total EUR" / "9,167.00", "VAT 0%" / "0.00"): the two joined,
-    so the line-by-line checks see them as one. A PDF rendered from a table often splits them."""
-    return _LABEL_THEN_AMOUNT.sub(lambda m: m.group(1) + " " + m.group(2), text or "")
+    so the line-by-line checks see them as one. A PDF rendered from a table often splits them; one dumped column
+    by column is paired block by block first (``_pair_columns``)."""
+    return _LABEL_THEN_AMOUNT.sub(lambda m: m.group(1) + " " + m.group(2), _pair_columns(text or ""))
+
+
+def largest_amount(text: str) -> float | None:
+    """The largest amount with cents written in the text, None when there is none."""
+    vals = [v for v in (_amount(m.group(1)) for m in re.finditer(_AMT, text or "") if re.search(r"[.,]\d{2}$", m.group(1))) if v is not None]
+    return max(vals) if vals else None
 
 
 def vat_triple(text: str) -> tuple[float, float, float] | None:

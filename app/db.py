@@ -337,7 +337,7 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='error') AS error_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='skipped') AS skipped_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status IN ('pending', 'processing')) AS waiting_count,
-                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 10) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
+                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 11) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
                FROM sources s ORDER BY s.position IS NULL, s.position, s.id"""  # the card order is the sync order (sync.start)
         ).fetchall()
         # the last run of each source, for the card's "100% complete · N read · finished at" line
@@ -609,7 +609,7 @@ def documents_without_refs(source_ref: int, limit: int = 100000, scan_version: i
     with connect() as conn:
         rows = conn.execute(
             "SELECT id, source, source_ref, source_id, name, mime, folder, web_link, size, modified_at, treatment, total, subtotal, vat_amount, net_amount, flags, overridden, "
-            "category, counterparty, summary, doc_type, direction, counterparty_role, document_number FROM documents "
+            "category, counterparty, summary, doc_type, direction, counterparty_role, document_number, sign FROM documents "
             "WHERE source_ref=? AND status='done' AND (text_refs IS NULL OR site_split IS NULL OR COALESCE(scan_version, 0) < ?) AND model != ? AND source != 'demo' AND source_id NOT LIKE ? "
             "ORDER BY modified_at DESC LIMIT ?",
             (source_ref, scan_version, MANUAL_MODEL, "%" + SHEET_SEP + "%", limit),

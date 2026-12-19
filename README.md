@@ -262,6 +262,20 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Seventh pass (2026-12-19).** A totals box a PDF dumped column by column — the labels on consecutive lines,
+then the amounts on as many — is paired line for line before the label checks (``textract._pair_columns``),
+and "Total ex. tax" is a net line. A reader's total written nowhere in the document while a hundredth of it is
+written there is the decimal point lost: the document's figure stands, net and VAT shrink with it
+(``decimal_restored``). A net of 0 against a total is no net: total less VAT, else the net the text's one VAT
+rate implies (``net_derived``), else the total marked ``net_missing``. A total under 5 on a document full of
+larger amounts, with no total line to take the real one from, is marked ``total_tiny``. "Credit note" or
+"credit memo" in the file name makes a credit note of any money document, whatever the reader typed it (a bare
+"credit" does not: a card receipt stays a receipt), and the text pass writes a changed sign. A supplier
+invoice more than ten times the supplier's largest other invoice (three or more of theirs, above 1,000) is
+marked ``figure_outlier`` and counts nothing until someone has looked — a hand-corrected row counts
+(``analytics._flag_figure_outliers``). The same file name and amount from one supplier counts once
+(``duplicate_file``). Scan version 11 runs the text rules over the rows read before.
+
 **Backfill first (2026-12-18).** When the rules change (a new scan version), the rows read under the older
 rules are put right before the reader reads anything new: a sync starts with the text pass over them
 (``db.stale_scan_count``), then re-pairs and re-links, so the pages show the corrected figures while the
