@@ -125,6 +125,77 @@ def site_hits(text: str | None, jobs: dict[str, dict[str, Any]] | None) -> list[
     return partial if len(partial) == 1 else []  # a partial match names a job only when it can name no other
 
 
+def unique_words(job_dir: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """{word: job key} for the words (five letters or more) that belong to one job's description alone: "riverside"
+    names its job on its own; "barracks", on two jobs, names neither."""
+    owners: dict[str, set[str]] = {}
+    for key, j in job_dir.items():
+        for w in j.get("words") or set():
+            if len(w) >= 5 and w.isalpha():
+                owners.setdefault(w, set()).add(key)
+    return {w: next(iter(ks)) for w, ks in owners.items() if len(ks) == 1}
+
+
+def job_of_line(line: str, job_dir: dict[str, dict[str, Any]], uniq: dict[str, str] | None = None) -> str | None:
+    """The job one line of an invoice names: its job number, its site code, its site's name as the sheet spells it,
+    or a word that is one job's alone. None when it names none or more than one."""
+    if not line or not job_dir:
+        return None
+    ref = ref_from(line)
+    if ref and ref in job_dir:
+        return ref
+    by_code = {j["code"]: k for k, j in job_dir.items() if j.get("code")}
+    for c in site_codes(line):
+        if c in by_code:
+            return by_code[c]
+    key = by_site_name(line, job_dir)
+    if key:
+        return key
+    uniq = uniq if uniq is not None else unique_words(job_dir)
+    hits = {uniq[w] for w in site_words(line) if w in uniq}
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
+def line_split(text: str | None, total: float | None, net: float | None, job_dir: dict[str, dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """A subcontractor's invoice whose lines name several jobs ("Day work Riverside 2 men ... 2,600.00") split by
+    job: per job the sum of the amounts ending the lines that name it (with cents, or a whole number of 100 or more:
+    "Invoice 14" and "8 hrs" are not amounts). Only when two jobs or more are named and their parts come to at
+    least half the invoice's net (its total when it has no net) and no more than it; what is left goes to the
+    invoice's own job as a remainder part. [{"site", "amount", "job"}], else None. The "Site:" sections of
+    ``textract.site_sections`` come first."""
+    from . import textract  # lazy: textract is the lower layer
+    figure = net if net is not None else total
+    if not text or not job_dir or figure is None or float(figure) <= 0:
+        return None
+    uniq = unique_words(job_dir)
+    sums: dict[str, float] = {}
+    order: list[str] = []
+    for line in text.splitlines():
+        if (textract._TOTAL_LABEL.search(line) or textract._NET_LABEL.search(line) or re.search(r"\bvat\b", line, re.I)
+                or re.match(r"\s*(?:sub\s*-?\s*)?total\b|\s*(?:invoice|inv|page|date|tel|ref|order|account|iban)\b", line, re.I)):
+            continue  # the invoice's own total, subtotal and VAT lines, its headings and references are not a job's amounts
+        v = textract.line_amount(line)
+        if v is None or abs(v) < 1 or (not re.search(r"[.,]\d{1,2}\s*\|*\s*$|\d,\d{3}", line.rstrip(" |")) and abs(v) < 100):
+            continue
+        key = job_of_line(line, job_dir, uniq)
+        if key is None:
+            continue
+        if key not in sums:
+            sums[key] = 0.0
+            order.append(key)
+        sums[key] += v
+    if len(order) < 2 or any(sums[k] <= 0 for k in order):
+        return None
+    named = round(sum(sums.values()), 2)
+    if named > float(figure) + 1 or named < 0.5 * float(figure):
+        return None
+    out = [{"site": job_dir[k]["name"], "amount": round(sums[k], 2), "job": k} for k in order]
+    rest = round(float(figure) - named, 2)
+    if rest > 1:
+        out.append({"site": "other lines", "amount": rest})
+    return out
+
+
 _directory_cache: tuple[float, str, dict[str, dict[str, Any]]] | None = None
 
 

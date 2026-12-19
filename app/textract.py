@@ -259,6 +259,14 @@ def invoice_net(text: str) -> float | None:
     return hits[-1] if hits else None
 
 
+def line_amount(line: str) -> float | None:
+    """The amount that ends a line ("Day work 2 men 8 hrs 2 x 480.00 = 960.00" → 960; a spreadsheet row's trailing
+    empty cells " |  | " stripped first), None when the line ends with none."""
+    tail = re.sub(r"(?:\s*\|\s*)+$", "", (line or "").rstrip())
+    a = _LINE_AMOUNT.search(tail)
+    return _amount(a.group(1)) if a else None
+
+
 def site_sections(text: str, total: float | None) -> list[dict[str, Any]] | None:
     """An invoice that covers more than one site ("Site: Beta Quay Town" … "Site: Alpha Barracks Town"): per site the
     sum of the amounts that end the lines of its section. Only when there are two sites or more and the sections
@@ -308,7 +316,8 @@ _AMOUNT_ONLY = re.compile(r"^\s*(?:€|eur|gbp|£)?\s*-?" + _AMT + r"\s*(?:€|e
 def _pair_columns(text: str) -> str:
     """A totals box dumped column by column — the labels on consecutive lines ("Total ex. tax" / "VAT 23 %" /
     "Total incl. tax") and then the amounts on as many consecutive lines — is paired line for line, so each label
-    carries its own amount. Left alone unless the two blocks are the same length."""
+    carries its own amount; when more amounts follow than labels (the line amounts dumped first), the labels take
+    the last ones. Left alone when fewer amounts follow than labels."""
     lines = (text or "").split("\n")
     out, i = [], 0
     while i < len(lines):
@@ -318,10 +327,11 @@ def _pair_columns(text: str) -> str:
         n = j - i
         if n >= 2:
             k = j
-            while k < len(lines) and k - j < n and _AMOUNT_ONLY.match(lines[k]):
+            while k < len(lines) and _AMOUNT_ONLY.match(lines[k]):
                 k += 1
-            if k - j == n:
-                out.extend(lines[i + m].rstrip() + " " + lines[j + m].strip() for m in range(n))
+            if k - j >= n:  # the labels take the last n amounts: the line amounts dumped above them stay as they are
+                out.extend(lines[j + m].rstrip() for m in range(k - j - n))
+                out.extend(lines[i + m].rstrip() + " " + lines[k - n + m].strip() for m in range(n))
                 i = k
                 continue
         out.append(lines[i])

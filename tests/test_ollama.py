@@ -179,7 +179,7 @@ def test_third_recheck_statements_never_count_dutch_amounts_and_rereads_keep_the
     neg = extract.sanity_figures(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": None, "total": 26.0, "net_amount": -404.61, "flags": []}))
     assert neg["net_amount"] == 26.0  # a negative net with no subtotal is put right too
     guess = extract.quote_guard(extract.derive({"doc_type": "other", "direction": "none", "counterparty": "Guard Rail Ltd", "flags": []}), "Invoice\nINVOICE NUMBER PRO-418\nPAYMENT DUE DATE 18/12/26\nSubtotal excl taxes\nVAT PAYABLE BY MAIN CONTRACTOR 0%\nTotal EUR\n8,307.00\n430.00\n430.00\n9,167.00\n0.00\n9,167.00")
-    assert (guess["treatment"], guess["total"], guess["net_amount"]) == ("expense", 9167.0, 9167.0) and "total_guessed" in guess["flags"]  # a table read column by column: the largest amount, marked a guess
+    assert (guess["treatment"], guess["total"], guess["net_amount"]) == ("expense", 9167.0, 9167.0) and "total_guessed" not in guess["flags"]  # a table read column by column: the labels take the last amounts, nothing is guessed
     # a re-read that fails keeps the earlier read
     fake = FakeOllama(); install_fake_ollama(monkeypatch, fake)
     folder = tmp_path / "Docs"; folder.mkdir(); (folder / "INV-1.txt").write_text(INVOICE_TEXT, encoding="utf-8")
@@ -1005,3 +1005,34 @@ def test_eighth_pass_credit_by_name_on_a_fresh_read_decimal_only_when_impossible
     did = db.upsert_file_metadata({"source": "local", "source_ref": sid, "source_id": "x:d", "name": "d.pdf", "mime": "application/pdf", "folder": "", "web_link": "", "size": 1, "modified_at": "2026-01-01T00:00:00+00:00"})
     db.save_extraction(did, {"doc_type": "supplier_invoice", "direction": "money_out", "treatment": "expense", "total": 36.0, "subtotal": 36.0, "net_amount": 36.0, "flags": ["decimal_restored"]}, "ollama/x")
     assert [d["id"] for d in db.list_documents({"flag": "decimal_restored"})] == [did] and db.list_documents({"flag": "figure_outlier"}) == []
+
+
+def test_ninth_pass_no_guessed_totals_day_first_dates_site_not_supplier_line_split_and_supplier_category(fresh_db):
+    from app import categorise, jobs
+    # no figure is ever guessed from the largest amount on the page: the terms of sale carry amounts too
+    terms = "Membrane Co\nInvoice 12\nTerms of sale: deliveries of less than 4,000.00 excluding VAT carry a charge.\nPage 2 of 2\n"
+    bare = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "counterparty": "Membrane Co", "flags": []})
+    assert extract.fill_missing_figures(bare, terms).get("total") is None and "needs_review" in extract.fill_missing_figures(bare, terms)["flags"]
+    # a date the reader took month first, put right by the document's own notation
+    dated = extract.day_first_dates({"issue_date": "2026-01-04", "due_date": "2026-02-03", "flags": []}, "Fixings Co\nInvoice date 01/04/26\nDue 03/02/26\n")
+    assert (dated["issue_date"], dated["due_date"]) == ("2026-04-01", "2026-02-03") and "date_day_first" in dated["flags"]
+    assert extract.day_first_dates({"issue_date": "2026-04-01", "flags": []}, "Invoice date 01/04/26") == {"issue_date": "2026-04-01", "flags": []}  # already right: untouched
+    # a site's name is never the supplier
+    jd = {"c1": {"key": "c1", "name": "Embassy Annex Town", "words": {"embassy", "annex", "town"}, "code": None},
+          "c2": {"key": "c2", "name": "Riverside Park", "words": {"riverside", "park"}, "code": None},
+          "c3": {"key": "c3", "name": "Cherry Grove Blk 3", "words": {"cherry", "grove", "blk"}, "code": None}}
+    assert extract.names_site("Embassy Annex", jd) and not extract.names_site("Annex Roofing Supplies Ltd", jd)
+    guarded = extract.supplier_guard(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "counterparty": "Embassy Annex", "subtotal": 100.0, "total": 123.0, "flags": []}), "Fixings Co Ltd\nInvoice\n", job_dir=jd)
+    assert guarded["counterparty"] == "Fixings Co Ltd" and "supplier_from_text" in guarded["flags"]  # the letterhead names the supplier instead
+    # one invoice over several jobs, split by its lines
+    text = ("Invoice 14\nDay work Riverside 2 men | 2,600.00\nEmbassy Annex Town roof repairs | 680.00 |  | \nDay work Cherry Grove 3 men 1,200.00\nTravel 120.00\nTotal 4,600.00\nVAT to be accounted for by the principal contractor")
+    split = jobs.line_split(text, 4600.0, 4600.0, jd)
+    assert split == [{"site": "Riverside Park", "amount": 2600.0, "job": "c2"}, {"site": "Embassy Annex Town", "amount": 680.0, "job": "c1"}, {"site": "Cherry Grove Blk 3", "amount": 1200.0, "job": "c3"}, {"site": "other lines", "amount": 120.0}]
+    assert jobs.line_split(text, 9000.0, 9000.0, jd) is None and jobs.line_split("Day work Riverside | 2,600.00\nTotal 2,600.00", 2600.0, 2600.0, jd) is None  # the lines must add up; one job is no split
+    # a category set by hand on one of a supplier's invoices settles all of them; the odd one out follows the rest
+    docs = [{"id": i, "treatment": "expense", "counterparty": "Membrane Co", "category": "materials_roofing", "flags": [], "name": f"m{i}.pdf"} for i in range(5)]
+    docs.append({"id": 9, "treatment": "expense", "counterparty": "Membrane Co", "category": "waste_disposal", "flags": [], "name": "m9.pdf"})
+    assert categorise.fill(docs)[5]["category"] == "materials_roofing"
+    by_hand = [{"id": 1, "treatment": "expense", "counterparty": "Board Co", "category": "materials_roofing", "flags": [], "overridden": 1, "name": "b1.pdf"},
+               {"id": 2, "treatment": "expense", "counterparty": "Board Co", "category": "waste_disposal", "flags": [], "name": "b2.pdf"}]
+    assert categorise.fill(by_hand)[1]["category"] == "materials_roofing"

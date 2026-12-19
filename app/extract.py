@@ -786,14 +786,7 @@ def quote_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
             figures = {"subtotal": stated if _REVERSE_CHARGE.search(text) else None, "vat_amount": 0.0 if _REVERSE_CHARGE.search(text) else None, "total": stated}
     flags = [f for f in (fields.get("flags") or []) if f not in ("type_from_text", "needs_review", "total_guessed")] + ["type_from_text"]
     if figures["total"] is None and figures["subtotal"] is None:
-        amounts = [v for v in (textract._amount(m.group(1)) for m in re.finditer(textract._AMT, text) if re.search(r"[.,]\d{2}$", m.group(1)))
-                   if v is not None and v >= 1]  # amounts with cents only: an invoice number or a date is not a total
-        if amounts:  # no labelled figure (a table read column by column): the largest amount on the invoice is its total, marked a guess
-            biggest = max(amounts)
-            figures = {"subtotal": biggest if _REVERSE_CHARGE.search(text) else None, "vat_amount": 0.0 if _REVERSE_CHARGE.search(text) else None, "total": biggest}
-            flags.append("total_guessed")
-        else:
-            flags.append("needs_review")  # an invoice by its words, with no figure anywhere: someone must look
+        flags.append("needs_review")  # an invoice by its words with no totals box in its text: someone must look; never the largest amount on the page (the terms carry amounts too)
     out = derive({**fields, **figures, "doc_type": "sales_invoice" if money_in else "supplier_invoice", "direction": "money_in" if money_in else "money_out",
                   "counterparty_role": "customer" if money_in else "supplier", "flags": flags,
                   "summary": ("Invoice from " + (fields.get("counterparty") or "the supplier") + " to the company" if not money_in else "Invoice issued by the company to " + (fields.get("counterparty") or "the customer"))
@@ -804,8 +797,9 @@ def quote_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
 
 def fill_missing_figures(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
     """An invoice (or credit note) the reader typed right but left without figures — a multi-page invoice whose totals
-    box it never saw — takes them from its own text: the VAT box, else the labelled total, else the largest amount
-    with cents (marked a guess). Nothing found: ``needs_review``. Fields after ``derive``."""
+    box it never saw — takes them from its own text: the VAT box, else the labelled total. Never the largest amount
+    on the page: the terms of sale carry amounts too ("deliveries of less than 4,000.00 excluding VAT"). Nothing
+    found: ``needs_review``, no figure. Fields after ``derive``."""
     if fields.get("doc_type") not in ("supplier_invoice", "sales_invoice", "credit_note") or not text:
         return fields
     if fields.get("total") is not None or fields.get("subtotal") is not None:
@@ -821,11 +815,7 @@ def fill_missing_figures(fields: dict[str, Any], text: str = "") -> dict[str, An
         figures = {"subtotal": net if net is not None and net <= stated else (stated if rc else None), "vat_amount": (round(stated - net, 2) if net is not None and net <= stated else (0.0 if rc else None)), "total": stated}
         flags.append("total_from_text")
     else:
-        amounts = [v for v in (textract._amount(m.group(1)) for m in re.finditer(textract._AMT, text) if re.search(r"[.,]\d{2}$", m.group(1))) if v is not None and v >= 1]
-        if not amounts:
-            return {**fields, "flags": flags + ["needs_review"]}
-        biggest = max(amounts)
-        figures = {"subtotal": biggest if rc else None, "vat_amount": 0.0 if rc else None, "total": biggest}; flags.append("total_guessed")
+        return {**fields, "flags": flags + ["needs_review"]}  # no totals box in the text: no figure, marked, never a guess
     out = derive({**fields, **figures, "flags": flags + (["reverse_charge"] if rc and "reverse_charge" not in flags else [])})
     out["raw"] = fields.get("raw")
     return out
@@ -874,14 +864,30 @@ def is_company(name: str | None) -> bool:
     return any(n == c or n == c.replace(" limited", "").replace(" ltd", "").strip() for c in _company_names())
 
 
-def supplier_guard(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
+def names_site(who: str | None, job_dir: dict[str, dict[str, Any]] | None = None) -> bool:
+    """Whether a counterparty is a site's name as the workbook spells a job ("Alpha Barracks"): every word of it a
+    word of one job's description. The job directory is the cached one unless given."""
+    from . import jobs  # lazy: jobs reads the ledger; extract is imported by it through the sync
+    if not (who or "").strip():
+        return False
+    words = jobs.site_words(who)
+    if not words:
+        return False
+    for j in (job_dir if job_dir is not None else jobs.cached_directory()).values():
+        jw = j.get("words") or set()
+        if len(jw) >= 2 and words <= jw:
+            return True
+    return False
+
+
+def supplier_guard(fields: dict[str, Any], text: str = "", job_dir: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """The supplier field must name the other party. The company's own name there (a merchant's "Sales Invoice" with
     "the company" in the To box), a table header ("Unit Vat Rate") or a job code ("C238") is the reader's mistake:
     the supplier is then the one the text's e-mail domain or the invoice number's prefix has been seen with before
     (learnt from the documents read correctly), else none, flagged ``supplier_unknown`` so it is looked at. A good
     supplier name teaches the domain and the prefix for next time."""
     who = (fields.get("counterparty") or "").strip()
-    bad = not who or is_company(who) or bool(_HEADER_LIKE.match(who)) or len(who) < 3
+    bad = not who or is_company(who) or bool(_HEADER_LIKE.match(who)) or len(who) < 3 or names_site(who, job_dir)  # a site's name is where the work was, not who billed it
     if fields.get("treatment") not in ("expense", "revenue"):
         return {**fields, "counterparty": None} if who and bad else fields  # a document with no money: a header or the company's name is still no supplier
     domains = {d.lower() for d in _EMAIL_DOMAIN.findall(text or "")}
@@ -960,6 +966,39 @@ def letterhead_supplier(text: str) -> str | None:
         if not is_company(name) and not _HEADER_LIKE.match(name):
             return name
     return None
+
+
+_TEXT_DATE = re.compile(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b")
+
+
+def day_first_dates(fields: dict[str, Any], text: str) -> dict[str, Any]:
+    """A date the reader took month first ("01/04/26" as 4 January) put right: the document's own dates are read day
+    first (Ireland and the UK), and when the reader's date is not among them but its day and month swapped is, the
+    swap is the date; flagged ``date_day_first``. Dates written in the text unambiguously (a day above 12) teach
+    nothing more than they say. Fields after ``derive``."""
+    if not text:
+        return fields
+    seen: set[str] = set()
+    for m in _TEXT_DATE.finditer(text):
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        iso = _iso(y, mo, d)
+        if iso:
+            seen.add(iso)
+    if not seen:
+        return fields
+    out, changed = dict(fields), False
+    for key in ("issue_date", "due_date"):
+        v = fields.get(key)
+        if not v or v in seen:
+            continue
+        y, mo, d = int(v[:4]), int(v[5:7]), int(v[8:10])
+        swapped = _iso(y, d, mo) if d <= 12 and mo != d else None
+        if swapped and swapped in seen:
+            out[key], changed = swapped, True
+    if not changed:
+        return fields
+    out["flags"] = [f for f in (fields.get("flags") or []) if f != "date_day_first"] + ["date_day_first"]
+    return out
 
 
 def undo_decimal(stored: dict[str, Any], raw: Any) -> dict[str, Any]:
@@ -1098,6 +1137,7 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
     fields = credit_guard(fields, text, name=meta.name)
     fields = statement_guard(meta.name, fields, text)  # and last: nothing above may have made an invoice or a credit note of it
     fields = supplier_guard(fields, text)
+    fields = day_first_dates(fields, text)  # "01/04/26" is 1 April, not 4 January
     fields = apply_text_total(fields, text)
     fields = sanity_figures(fields)
     fields = category_from_text(fields, text)

@@ -346,7 +346,7 @@ def _site_parts(d: dict[str, Any], job_dir: dict[str, dict[str, Any]]) -> list[d
     out = []
     for n, s in enumerate(split, 1):
         site = str(s.get("site") or "")
-        key = jobs.by_site_name(site, job_dir) or next((by_code[c] for c in jobs.site_codes(site) if c in by_code), None) or jobs.ref_from(site)
+        key = (s.get("job") if s.get("job") in job_dir else None) or jobs.by_site_name(site, job_dir) or next((by_code[c] for c in jobs.site_codes(site) if c in by_code), None) or jobs.ref_from(site)
         job = job_dir[key]["name"] if key and key in job_dir else None
         amount = _r(float(s.get("amount") or 0) * scale)
         out.append({**d, "part": n, "name": f"{d['name']} › {site}", "net_amount": amount, "net_excl": _r(float(d.get("net_excl") or d["net_amount"]) * float(s.get("amount") or 0) / whole) if d.get("net_excl") is not None else None,

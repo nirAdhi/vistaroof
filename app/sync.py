@@ -242,7 +242,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 12  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column)
+SCAN_VERSION = 13  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column)
 
 
 def _doubtful(row: dict[str, Any], text: str) -> bool:
@@ -298,7 +298,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
                 stored_fields = {"doc_type": row.get("doc_type"), "direction": row.get("direction"), "treatment": row.get("treatment"), "counterparty": row.get("counterparty"), "sign": row.get("sign"),
                                  "counterparty_role": row.get("counterparty_role"), "document_number": row.get("document_number"), "subtotal": row.get("subtotal"),
                                  "vat_amount": row.get("vat_amount"), "total": row.get("total"), "net_amount": row.get("net_amount"), "flags": [], "summary": row.get("summary")}
-                judged = extract.sanity_figures(extract.supplier_guard(extract.statement_guard(row["name"], extract.credit_guard(extract.fill_missing_figures(extract.quote_guard(extract.statement_guard(row["name"], extract.tidy_number({**stored_fields, "name": row["name"]}), text), text), text), text), text), text), text)
+                judged = extract.sanity_figures(extract.supplier_guard(extract.statement_guard(row["name"], extract.credit_guard(extract.fill_missing_figures(extract.quote_guard(extract.statement_guard(row["name"], extract.tidy_number({**stored_fields, "name": row["name"]}), text), text), text), text), text), text, job_dir=jd), text)
                 if any(judged.get(k) != stored_fields.get(k) for k in ("doc_type", "treatment", "counterparty", "document_number", "total", "subtotal", "sign")):
                     db.set_type(row["id"], judged, "type_from_text")  # the document says what it is: invoice, credit note, statement; who sent it
                     row = {**row, "treatment": judged.get("treatment"), "total": judged.get("total"), "subtotal": judged.get("subtotal"), "vat_amount": judged.get("vat_amount"), "net_amount": judged.get("net_amount")}
@@ -317,7 +317,11 @@ def _scan_refs(src: dict[str, Any]) -> int:
                 if fixed is not stored and (fixed.get("total") != stored.get("total") or fixed.get("subtotal") != stored.get("subtotal") or fixed.get("flags") != stored.get("flags")):
                     db.apply_text_total(row["id"], fixed)  # the invoice's own total line over the reader's misread figure
                     row = {**row, "total": fixed["total"]}
-            split = textract.site_sections(text, row.get("total")) if row.get("treatment") in ("revenue", "expense") else None
+            if not row.get("overridden") and (row.get("issue_date") or row.get("due_date")):
+                dated = extract.day_first_dates({"issue_date": row.get("issue_date"), "due_date": row.get("due_date"), "flags": []}, text)
+                if "date_day_first" in dated.get("flags", []):
+                    db.set_dates(row["id"], dated.get("issue_date"), dated.get("due_date"))  # "01/04/26" is 1 April
+            split = (textract.site_sections(text, row.get("total")) or jobs.line_split(text, row.get("total"), row.get("net_amount"), jd)) if row.get("treatment") in ("revenue", "expense") else None
             if row.get("treatment") == "expense" and not row.get("overridden"):
                 guessed = extract.category_from_text({"treatment": "expense", "category": row.get("category"), "counterparty": row.get("counterparty"), "summary": row.get("summary"), "flags": flags}, text)
                 if "category_from_text" in (guessed.get("flags") or []):

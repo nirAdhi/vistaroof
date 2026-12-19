@@ -77,6 +77,24 @@ def by_supplier(docs: list[dict[str, Any]]) -> dict[str, str]:
     return out
 
 
+def usual_category(docs: list[dict[str, Any]]) -> dict[str, str]:
+    """{supplier: category} for the suppliers with five invoices or more of which four in five carry one category: the
+    supplier's trade. The odd invoice labelled otherwise (a membrane maker's "waste disposal", from the recycling note
+    in its terms) is theirs too."""
+    counts: dict[str, Counter] = defaultdict(Counter)
+    for d in docs:
+        who, cat = (d.get("counterparty") or "").strip().lower(), d.get("category")
+        if who and d.get("treatment") == "expense" and valid_cost_category(cat):
+            counts[who][cat] += 1
+    out: dict[str, str] = {}
+    for who, c in counts.items():
+        n = sum(c.values())
+        cat, k = c.most_common(1)[0]
+        if n >= 5 and k / n >= 0.8:
+            out[who] = cat
+    return out
+
+
 def persist() -> int:
     """Write the categories the rules give (the supplier's history, the words, the name, a person billing for
     materials) into the documents, flagged ``category_from_rules``, so the detail panel and the tables show one
@@ -155,11 +173,17 @@ def fill(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     says how ("supplier" = the supplier's other invoices, "words" = words in the invoice); the rest keep None."""
     known = by_supplier(docs)
     known_hand = by_supplier([x for x in docs if x.get("overridden")])  # the categories set by hand, per supplier
+    usual = usual_category(docs)
     out = []
     for d in docs:
         guessed = bool({"category_from_text", "category_from_rules"} & set(d.get("flags") or []))
+        who_l = (d.get("counterparty") or "").strip().lower()
         by_name = name_category(d.get("counterparty")) if d.get("treatment") == "expense" and not d.get("overridden") else None
-        if by_name and by_name != d.get("category") and known_hand.get((d.get("counterparty") or "").strip().lower()) is None:
+        if d.get("treatment") == "expense" and not d.get("overridden") and known_hand.get(who_l) and known_hand[who_l] != d.get("category"):
+            d = {**d, "category": known_hand[who_l], "category_from": "supplier"}  # a category set by hand on one of the supplier's invoices settles all of them
+        elif d.get("treatment") == "expense" and not d.get("overridden") and usual.get(who_l) and usual[who_l] != d.get("category") and not by_name:
+            d = {**d, "category": usual[who_l], "category_from": "supplier"}  # the odd one out among a supplier's invoices follows the rest (waste disposal from a membrane maker)
+        elif by_name and by_name != d.get("category") and known_hand.get(who_l) is None:
             d = {**d, "category": by_name, "category_from": "name"}  # the supplier's name settles it: a construction company is not "vehicle fuel"
         elif d.get("treatment") == "expense" and (not valid_cost_category(d.get("category")) or guessed) and not d.get("overridden"):
             who = (d.get("counterparty") or "").strip().lower()

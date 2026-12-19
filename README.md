@@ -262,6 +262,16 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Ninth pass (2026-12-19).** No figure is ever guessed from the largest amount on a page: the terms of sale carry
+amounts too ("deliveries of less than 4,000.00 excluding VAT"), so an invoice with no totals box in its text is
+marked for a look and counts nothing. A totals box dumped column by column with the line amounts above it pairs
+its labels with the last amounts. A date the reader took month first ("01/04/26" as 4 January) is put right by the
+document's own day-first dates. A site's name as the workbook spells a job is never the supplier; the letterhead
+names the supplier instead. A subcontractor's invoice whose lines name several jobs is split by its lines, each job
+its part and the rest with the invoice's own job (after the "Site:" sections rule). A category set by hand on one
+of a supplier's invoices settles all of them, and the odd one out among five or more of a supplier's invoices
+follows the rest.
+
 **Eighth pass (2026-12-19).** A file named "credit note" is a credit note on a fresh read too, not only in the
 backfill (a scanned credit note has no text to say so). The lost-decimal rule only fires on an impossible figure:
 one bigger than any amount the document carries. A plausible figure is never shrunk, and rows an older pass shrunk
