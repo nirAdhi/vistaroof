@@ -15,6 +15,7 @@ Conventions
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
@@ -324,33 +325,51 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
     return job_dir, per_job
 
 
+_NUMBER_NOISE = re.compile(r"^(?:tax\s+)?(?:invoice|inv|credit\s+note|no|number|nr|num|#|[\s.:#/-])+", re.I)
+
+
+def _dup_number(number: Any) -> str:
+    """An invoice number as a key: "INVOICE No.01/2026", "Inv 01/2026" and "01/2026" are one number."""
+    n = _NUMBER_NOISE.sub("", str(number or "").strip().lower())
+    return re.sub(r"\s+", "", n)
+
+
 def _drop_same_numbers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One supplier, one invoice number, one cost: a second document with the same supplier (name variants being one)
-    and the same number (3+ characters) is the same invoice filed twice — it is marked a duplicate of the first and
-    counts nowhere, flagged ``duplicate_number`` so it can be seen in the Documents list."""
-    seen: dict[tuple[str, str], int] = {}
-    seen_files: dict[tuple[str, str, float], int] = {}
-    out = []
-    for d in docs:
-        number = str(d.get("document_number") or "").strip().lower()
-        if d.get("model") in jobs.SHEET_MODELS or d.get("treatment") not in ("expense", "revenue") or d.get("duplicate_of") or d.get("overridden"):
-            out.append(d)
+    """One supplier, one invoice, one cost, whatever the folder: a second document from the same supplier (name
+    variants being one) with the same number (3+ characters, "INVOICE No." and the like stripped), or the same file
+    name and amount, or the same date and amount, or the same file size and amount, is the same invoice filed twice.
+    It is marked a duplicate of the one kept and counts nowhere, flagged ``duplicate_number`` (the number) or
+    ``duplicate_file`` (the rest) so it can be seen in the Documents list. The one kept is the hand-edited one, else
+    the one read first (the lowest id). A hand-edited row is never marked (looked at), and one whose ``duplicate_of``
+    was set or cleared by hand stands as set."""
+    seen: dict[tuple[str, ...], int] = {}
+    marked: dict[int, dict[str, Any]] = {}
+    for d in sorted(docs, key=lambda d: (not d.get("overridden"), d["id"])):  # the hand-edited first, then the oldest: they are kept
+        if d.get("model") in jobs.SHEET_MODELS or d.get("treatment") not in ("expense", "revenue") or d.get("duplicate_of"):
             continue
         sup = jobs.canon_supplier(d.get("counterparty"))
-        key = (sup, number)
-        if sup and len(number) >= 3 and key in seen:
-            out.append({**d, "duplicate_of": seen[key], "flags": list(d.get("flags") or []) + ["duplicate_number"]})
+        if not sup:
             continue
-        fkey = (sup, str(d.get("name") or "").strip().lower(), round(abs(float(d.get("net_amount") or 0)), 2))  # the same file name and amount from one supplier: one invoice filed twice
-        if sup and fkey[1] and fkey[2] and fkey in seen_files:
-            out.append({**d, "duplicate_of": seen_files[fkey], "flags": list(d.get("flags") or []) + ["duplicate_file"]})
+        number = _dup_number(d.get("document_number"))
+        net = round(abs(float(d.get("net_amount") or 0)), 2)
+        name = str(d.get("name") or "").strip().lower()
+        keys: list[tuple[str, ...]] = []
+        if len(number) >= 3:
+            keys.append(("number", sup, number))
+        if net:
+            if name:
+                keys.append(("file", sup, name, str(net)))
+            if d.get("issue_date"):
+                keys.append(("date", sup, str(d["issue_date"]), str(net)))
+            if d.get("size"):
+                keys.append(("size", sup, str(d["size"]), str(net)))
+        hit = next((k for k in keys if k in seen), None)
+        if hit is not None and not d.get("overridden"):
+            marked[d["id"]] = {**d, "duplicate_of": seen[hit], "flags": list(d.get("flags") or []) + ["duplicate_number" if hit[0] == "number" else "duplicate_file"]}
             continue
-        if sup and len(number) >= 3:
-            seen[key] = d["id"]
-        if sup and fkey[1] and fkey[2]:
-            seen_files[fkey] = d["id"]
-        out.append(d)
-    return out
+        for k in keys:
+            seen.setdefault(k, d["id"])
+    return [marked.get(d["id"], d) for d in docs]
 
 
 def _site_parts(d: dict[str, Any], job_dir: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:

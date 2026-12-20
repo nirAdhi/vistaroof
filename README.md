@@ -262,6 +262,17 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Eleventh pass (2026-12-20).** When the pass repairs an invoice's net, the split by job that follows stands its
+lines over the repaired net in the same pass, not the next. When no split is made, the reason is kept with the
+document (``split_note``) and shown in its facts as "Split?": no text in the file, no jobs on the sheet yet, no
+figure, no line naming a job, one job only (named, with its sum), or the parts (each job named with its sum)
+fitting neither net nor total. ``GET /api/documents/{id}/text`` gives the text the pass read, so a "Split?" can be
+checked line by line. The duplicate rule works across folders: the same supplier with the same number ("INVOICE
+No." and the like stripped), or the same file name, date or file size with the same amount, is one invoice filed
+twice. The hand-edited copy is kept, else the one read first; the other is marked and counts nowhere. A
+``duplicate_of`` set by hand (the editor's "Duplicate of", or PATCH) stands, and one cleared by hand means its own
+invoice, whatever the rule says.
+
 **A figure over a million (2026-12-20).** No single supplier invoice runs to a million: a net above it is a number
 on the page (an account, a reference) read as the amount. It is marked "Figure?" and "Needs review", left as read,
 and counted nowhere until someone has looked; a hand-set figure counts. Judged on a fresh read, in the pass (scan

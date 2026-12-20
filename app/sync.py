@@ -242,7 +242,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 15  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column; 15: a figure over a million)
+SCAN_VERSION = 16  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column; 15: a figure over a million; 16: the split over the repaired net, with its reason)
 
 
 def _doubtful(row: dict[str, Any], text: str) -> bool:
@@ -321,12 +321,16 @@ def _scan_refs(src: dict[str, Any]) -> int:
                     fixed = extract.keep_good_figures(stored, fixed, text)  # never a worse figure for a good one
                 if fixed is not stored and (fixed.get("total") != stored.get("total") or fixed.get("subtotal") != stored.get("subtotal") or fixed.get("flags") != stored.get("flags")):
                     db.apply_text_total(row["id"], fixed)  # the invoice's own total line over the reader's misread figure
-                    row = {**row, "total": fixed["total"]}
+                    row = {**row, "total": fixed["total"], "subtotal": fixed.get("subtotal"), "net_amount": fixed.get("net_amount") if fixed.get("net_amount") is not None else fixed.get("subtotal")}  # the split below stands its lines over the repaired net
             if not row.get("overridden") and (row.get("issue_date") or row.get("due_date")):
                 dated = extract.day_first_dates({"issue_date": row.get("issue_date"), "due_date": row.get("due_date"), "flags": []}, text)
                 if "date_day_first" in dated.get("flags", []):
                     db.set_dates(row["id"], dated.get("issue_date"), dated.get("due_date"))  # "01/04/26" is 1 April
-            split = (textract.site_sections(text, row.get("total")) or jobs.line_split(text, row.get("total"), row.get("net_amount"), jd)) if row.get("treatment") in ("revenue", "expense") else None
+            split, split_note = None, None
+            if row.get("treatment") in ("revenue", "expense"):
+                split = textract.site_sections(text, row.get("total"))
+                if not split:
+                    split, split_note = jobs.line_split_why(text, row.get("total"), row.get("net_amount"), jd)  # why no split was made is kept with the document ("Split?")
             if row.get("treatment") == "expense" and not row.get("overridden"):
                 guessed = extract.category_from_text({"treatment": "expense", "category": row.get("category"), "counterparty": row.get("counterparty"), "summary": row.get("summary"), "flags": flags}, text)
                 if "category_from_text" in (guessed.get("flags") or []):
@@ -337,7 +341,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
             if failed == 1:
                 log.warning("%s: job references not searched (%s)", row["name"], exc)
             continue
-        db.set_text_refs(row["id"], refs, split, SCAN_VERSION)
+        db.set_text_refs(row["id"], refs, split, SCAN_VERSION, split_note)
         if fb_reader and _doubtful(row, text) and not row.get("overridden"):
             try:  # the figure is the reader's own, unconfirmed by the document: the better reader has a go at the file
                 reprocess(row["id"], provider=fb_reader)

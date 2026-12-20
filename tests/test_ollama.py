@@ -1078,3 +1078,49 @@ def test_tenth_pass_section_subtotal_is_not_the_net_sections_split_majority_cate
     rows = analytics.review_list(db.all_done_documents())
     assert [r["id"] for r in rows] == [ids[0]] and rows[0]["marks"] == ["total_tiny"]
     assert analytics.review_list(db.all_done_documents(), "2026-04-01", None) == []
+
+
+def test_eleventh_pass_split_reason_duplicates_across_folders_and_a_hand_set_duplicate(fresh_db):
+    from app import analytics, db, jobs
+    jd = {"c1": {"key": "c1", "name": "Embassy Annex Town", "words": {"embassy", "annex", "town"}, "code": None},
+          "c2": {"key": "c2", "name": "Riverside Park", "words": {"riverside", "park"}, "code": None}}
+    # why no split was made is said in one sentence
+    assert jobs.line_split_why("", 100.0, 100.0, jd) == (None, "no text in the file (a scan): the lines cannot be read")
+    assert jobs.line_split_why("Day work 2,600.00", 2600.0, 2600.0, {})[1].startswith("no jobs on the sheet")
+    assert jobs.line_split_why("Day work 2,600.00", None, None, jd)[1].startswith("no net or total")
+    assert jobs.line_split_why("Day work 2,600.00\nTravel 120.00", 2720.0, 2720.0, jd)[1] == "no line names a job the sheet knows (2 amount line(s), none under a job)"
+    assert jobs.line_split_why("Day work Riverside 2,600.00\nTravel 120.00", 2720.0, 2720.0, jd)[1] == "one job named only: Riverside Park 2,600.00 (1 amount line(s) under no job)"
+    text = "Day work Riverside 2,600.00\nEmbassy Annex Town 680.00\nTotal 9,000.00"
+    parts, why = jobs.line_split_why(text, 9000.0, 9000.0, jd)
+    assert parts is None and why == "the parts (Riverside Park 2,600.00; Embassy Annex Town 680.00) come to 3,280.00, which fits neither net nor total (9,000.00, 9,000.00): half to all of the figure"
+    parts, why = jobs.line_split_why(text, 3280.0, 3280.0, jd)
+    assert why is None and [p["amount"] for p in parts] == [2600.0, 680.0]
+    # the reason is kept with the document, cleared when a split is made
+    sid = db.create_source("local", "Box", local_folder=str(fresh_db))
+    ids = []
+    for key, folder, number, size in (("a", "May", "INVOICE No.01/2026", 500), ("b", "Jul", "01/2026", 500), ("c", "Jul", "", 700), ("d", "Sep", "", 500), ("e", "Sep", "77", 900)):
+        ids.append(db.upsert_file_metadata({"source": "local", "source_ref": sid, "source_id": f"x:{key}", "name": f"inv {key}.pdf", "mime": "application/pdf",
+                                            "folder": folder, "web_link": "", "size": size, "modified_at": "2026-01-01T00:00:00+00:00"}))
+        db.save_extraction(ids[-1], {"doc_type": "supplier_invoice", "direction": "money_out", "treatment": "expense", "counterparty": "Rain Co Ltd", "document_number": number,
+                                     "issue_date": "2026-06-29" if key != "e" else "2026-07-01", "total": 1230.0, "subtotal": 1000.0, "vat_amount": 230.0, "net_amount": 1000.0, "flags": []}, "ollama/x")
+    db.set_text_refs(ids[0], "", None, sync.SCAN_VERSION, "one job named only: Riverside Park 2,600.00 (1 amount line(s) under no job)")
+    db.set_text_refs(ids[1], "", [{"site": "A", "amount": 1.0}, {"site": "B", "amount": 2.0}], sync.SCAN_VERSION, "ignored: a split was made")
+    assert db.get_document(ids[0])["split_note"].startswith("one job named only") and db.get_document(ids[1])["split_note"] is None
+    # one invoice filed in two folders: the same number ("INVOICE No." stripped), the same date and amount, the same size and amount
+    docs = db.all_done_documents()
+    by = {d["id"]: d for d in analytics._drop_same_numbers(docs)}
+    assert not by[ids[0]].get("duplicate_of")  # the oldest is kept
+    assert by[ids[1]]["duplicate_of"] == ids[0] and "duplicate_number" in by[ids[1]]["flags"]
+    assert by[ids[2]]["duplicate_of"] == ids[0] and "duplicate_file" in by[ids[2]]["flags"]  # same supplier, date and amount, no number
+    assert by[ids[3]]["duplicate_of"] == ids[0] and "duplicate_file" in by[ids[3]]["flags"]  # same supplier, size and amount
+    assert not by[ids[4]].get("duplicate_of")  # another number, another date, another size: its own invoice
+    # the hand-edited copy is the one kept, whatever its age; a duplicate set or cleared by hand stands
+    db.update_document(ids[1], {"summary": "checked"}, {})
+    by = {d["id"]: d for d in analytics._drop_same_numbers(db.all_done_documents())}
+    assert not by[ids[1]].get("duplicate_of") and by[ids[0]]["duplicate_of"] == ids[1] and by[ids[2]]["duplicate_of"] == ids[1]
+    db.update_document(ids[4], {"duplicate_of": ids[1]}, {})
+    db.update_document(ids[3], {"duplicate_of": None}, {})
+    by = {d["id"]: d for d in analytics._drop_same_numbers(db.all_done_documents())}
+    assert by[ids[4]]["duplicate_of"] == ids[1] and not by[ids[3]].get("duplicate_of")
+    totals = analytics._money([d for d in by.values() if not d.get("duplicate_of")], None, None)[0]
+    assert totals["expenses"] == 2000.0  # the kept copy and the one cleared by hand

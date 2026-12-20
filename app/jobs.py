@@ -169,7 +169,18 @@ def job_of_line(line: str, job_dir: dict[str, dict[str, Any]], uniq: dict[str, s
 
 
 def line_split(text: str | None, total: float | None, net: float | None, job_dir: dict[str, dict[str, Any]] | None) -> list[dict[str, Any]] | None:
-    """A subcontractor's invoice whose lines name several jobs split by job. A line naming a job and ending with an
+    """``line_split_why`` without the reason."""
+    return line_split_why(text, total, net, job_dir)[0]
+
+
+def _eur(v: float) -> str:
+    return f"{v:,.2f}"
+
+
+def line_split_why(text: str | None, total: float | None, net: float | None, job_dir: dict[str, dict[str, Any]] | None) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """``line_split`` and, when no split is made, why in one sentence (stored as the document's ``split_note``, shown
+    as "Split?"): no text, no jobs on the sheet yet, no figure, no line naming a job, one job only (named, with its
+    sum), or the jobs' parts not fitting the net or the total. A subcontractor's invoice whose lines name several jobs split by job. A line naming a job and ending with an
     amount ("Day work Riverside 2 men ... 2,600.00") is that job's; a line naming a job with no amount opens that
     job's section, and the amount lines below it, up to the next such line, are its ("Riverside" / "Day work 2 men
     2,600.00" / "Travel 120.00"). An amount is a figure with cents or a whole number of 100 or more ("Invoice 14",
@@ -178,9 +189,14 @@ def line_split(text: str | None, total: float | None, net: float | None, job_dir
     [{"site", "amount", "job"}], else None. The "Site:" sections of ``textract.site_sections`` come first."""
     from . import textract  # lazy: textract is the lower layer
     figures = [float(x) for x in (net, total) if x is not None and float(x) > 0]
-    if not text or not job_dir or not figures:
-        return None
+    if not text:
+        return None, "no text in the file (a scan): the lines cannot be read"
+    if not job_dir:
+        return None, "no jobs on the sheet yet to match the lines against"
+    if not figures:
+        return None, "no net or total on the document to fit the parts to"
     uniq = unique_words(job_dir)
+    skipped_amounts = 0
     sums: dict[str, float] = {}
     order: list[str] = []
     section: str | None = None
@@ -198,22 +214,28 @@ def line_split(text: str | None, total: float | None, net: float | None, job_dir
             continue
         key = key or section
         if key is None:
+            skipped_amounts += 1  # an amount on a line naming no job, under no job's section
             continue
         if key not in sums:
             sums[key] = 0.0
             order.append(key)
         sums[key] += v
-    if len(order) < 2 or any(sums[k] <= 0 for k in order):
-        return None
+    found = "; ".join(f"{job_dir[k]['name']} {_eur(sums[k])}" for k in order)
+    if not order:
+        return None, f"no line names a job the sheet knows ({skipped_amounts} amount line(s), none under a job)"
+    if len(order) < 2:
+        return None, f"one job named only: {found} ({skipped_amounts} amount line(s) under no job)"
+    if any(sums[k] <= 0 for k in order):
+        return None, f"a job's lines add to nothing: {found}"
     named = round(sum(sums.values()), 2)
     figure = next((f for f in figures if 0.5 * f <= named <= f + 1), None)  # the net when the lines are net amounts, the total when the reader gave only that
     if figure is None:
-        return None
+        return None, f"the parts ({found}) come to {_eur(named)}, which fits neither net nor total ({', '.join(_eur(f) for f in figures)}): half to all of the figure"
     out = [{"site": job_dir[k]["name"], "amount": round(sums[k], 2), "job": k} for k in order]
     rest = round(figure - named, 2)
     if rest > 1:
         out.append({"site": "other lines", "amount": rest})
-    return out
+    return out, None
 
 
 _directory_cache: tuple[float, str, dict[str, dict[str, Any]]] | None = None

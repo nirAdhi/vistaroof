@@ -436,6 +436,10 @@
   viewerBackdrop.addEventListener("click", closeViewer);
   /** What was read from the document, laid out next to the file. */
   const DOUBT = ["total_not_in_text", "vat_odd", "needs_review", "supplier_unknown", "figures_fixed", "total_guessed", "total_mismatch", "reread_rejected", "vat_missing_for_supplier", "net_from_supplier_rate", "figure_outlier", "figure_huge", "total_tiny", "net_missing", "duplicate_file"];  // the reader's own confidence means nothing beside these
+  /** The sites an invoice was split over, as stored (a JSON string or a list). */
+  function splitParts(d) {
+    try { const p = typeof d.site_split === "string" ? JSON.parse(d.site_split || "[]") : d.site_split; return Array.isArray(p) ? p : []; } catch (_) { return []; }
+  }
   function factsHtml(d) {
     const open = new Set(["unpaid", "partial", "overdue", "unknown"]);
     const outstanding = (d.doc_type === "sales_invoice" || d.doc_type === "supplier_invoice") && open.has(d.payment_status) ? Math.max((d.total || d.net_amount || 0) - (d.amount_paid || 0), 0) : null;
@@ -454,6 +458,7 @@
         ${row("Date", d.issue_date ? fmtDate(d.issue_date) : null)}
         ${row("Due", d.due_date ? fmtDate(d.due_date) : null)}
         ${row("Job / site", esc(d.project))}
+        ${row("Split?", d.split_note && splitParts(d).length < 2 ? `<span class="muted">Not split by job: ${esc(d.split_note)}</span>` : null)}
         ${row("Category", d.category ? esc(label(d.category)) : null)}
         ${row("Net (ex VAT)", d.subtotal != null ? money(d.subtotal) : null)}
         ${row("VAT", d.vat_amount != null ? money(d.vat_amount) : null)}
@@ -1280,7 +1285,7 @@
       <div class="small"><button class="link-btn" id="drawerPreview">Open large preview</button>${d.web_link ? ` · <a href="${esc(d.web_link)}" target="_blank" rel="noopener">${openWhere(d)}</a>` : ""}${d.counterparty ? ` · <button class="link-btn" data-company="${esc(d.counterparty)}">All documents from ${esc(d.counterparty)}</button>` : ""}${d.source === "demo" ? ` · <span class="muted">sample rendering of demo data</span>` : ""}</div>
       ${d.summary ? `<p style="margin:12px 0 4px">${esc(d.summary)}</p>` : ""}
       <div class="flagline">${d.treatment ? treatmentChip(d.treatment) : ""}${d.confidence != null ? `<span class="chip">confidence ${(d.confidence * 100).toFixed(0)}%</span>` : ""}${(d.flags || []).map((f) => `<span class="flag">${esc(label(f))}</span>`).join("")}${d.overridden ? `<span class="chip">edited by hand</span>` : ""}</div>
-      ${d.duplicate_of ? `<div class="note" style="margin-top:8px"><b>Counted once.</b> This job-sheet invoice matches <button class="link-btn" data-open-doc="${d.duplicate_of}">${esc(d.duplicate_name || "another invoice document")}</button> (same net amount, same job or dates close together), so the dashboard counts that document and not this row.</div>` : ""}
+      ${d.duplicate_of ? `<div class="note" style="margin-top:8px"><b>Counted once.</b> This document doubles <button class="link-btn" data-open-doc="${d.duplicate_of}">${esc(d.duplicate_name || "another invoice document")}</button> (the same invoice: same number, or same file name, date or size with the same amount, from the same supplier; or a job-sheet row of an invoice document), so the dashboard counts that one and not this row. Set by hand with the editor's "Duplicate of" (blank = its own invoice).</div>` : ""}
       <form id="docForm">
       <dl class="kv">
         <dt>Type${manual ? " *" : ""}</dt><dd><select name="doc_type" ${manual ? "required" : ""}>${opt(m.doc_types, d.doc_type, manual, "Choose what this document is…")}</select></dd>
@@ -1298,6 +1303,7 @@
         ${full() ? `<dt>Payment status</dt><dd><select name="payment_status">${opt(m.payment_statuses, d.payment_status, manual, "Unknown")}</select></dd>` : ""}
         <dt>Category</dt><dd><select name="category"><option value="">—</option><optgroup label="Income">${m.income_categories.map((v) => `<option value="${v}" ${v === d.category ? "selected" : ""}>${label(v)}</option>`).join("")}</optgroup><optgroup label="Costs">${m.expense_categories.map((v) => `<option value="${v}" ${v === d.category ? "selected" : ""}>${label(v)}</option>`).join("")}</optgroup></select></dd>
         <dt>Job / site</dt><dd>${field("project")}</dd>
+        ${manual ? "" : `<dt>Duplicate of</dt><dd><input name="duplicate_of" type="number" step="1" min="1" value="${d.duplicate_of || ""}" placeholder="id of the document this one doubles; blank = its own invoice" title="The id of the invoice document this file doubles (the number in its link). It then counts nowhere; blank means it is its own invoice, whatever the duplicate rule says."></dd>`}
         <dt>Summary</dt><dd><textarea name="summary">${esc(d.summary || "")}</textarea></dd>
       </dl>
       <div class="actions">
@@ -1326,6 +1332,7 @@
       const fd = new FormData(e.target); const patch = {};
       for (const [k, v] of fd.entries()) {
         if (["subtotal", "vat_amount", "total", "amount_paid"].includes(k)) patch[k] = v === "" ? null : Number(v);
+        else if (k === "duplicate_of") patch[k] = v === "" ? null : parseInt(v, 10);
         else patch[k] = v === "" ? null : v;
       }
       if (manual) {

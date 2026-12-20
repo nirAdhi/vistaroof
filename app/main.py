@@ -53,7 +53,8 @@ from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import analytics, ask, backup, config, db, dedupe, demo, extract, gemini, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, previews, repair, settings, sources, sync
+from . import analytics, ask, backup, config, db, dedupe, demo, extract, gemini, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, previews, repair, settings, sources, sync, textract
+from .sources import FileMeta, open_source
 from .errors import ApiUnavailable
 
 log = logging.getLogger(__name__)
@@ -487,6 +488,26 @@ def document(doc_id: int) -> dict[str, Any]:
     return row
 
 
+@app.get("/api/documents/{doc_id}/text", dependencies=[Depends(require_login)])
+def document_text(doc_id: int) -> dict[str, Any]:
+    """The document's own text as the text pass reads it (the lines the split by job and the figure checks look at),
+    so a "Split?" or a "Figure?" can be checked against what the app saw. "" for a scan with no text layer."""
+    row = db.get_document(doc_id)
+    if row is None:
+        raise HTTPException(404, "document not found")
+    src = db.get_source(row["source_ref"]) if row.get("source_ref") else None
+    if src is None:
+        raise HTTPException(404, "This document has no file behind it.")
+    try:
+        meta = FileMeta(source=row["source"], source_ref=row["source_ref"], source_id=row["source_id"], name=row["name"], mime=row["mime"],
+                        folder=row["folder"], web_link=row["web_link"], size=row["size"], modified_at=row["modified_at"])
+        text = extract.plain_text(meta, textract.fetch_part(open_source(src), meta))
+    except Exception as exc:
+        log.warning("text of document %s failed: %s", doc_id, exc)
+        raise HTTPException(502, "Could not fetch the file from its source." + (f" ({exc})" if config.DEBUG else ""))
+    return {"id": doc_id, "name": row["name"], "text": text, "split_note": row.get("split_note"), "site_split": row.get("site_split")}
+
+
 @app.get("/api/documents/{doc_id}/preview", dependencies=[Depends(require_login)])
 def document_preview(doc_id: int, embed: bool = False):
     """The actual file (PDF / image / text). ``embed=1`` wraps images in a page that fits the frame width."""
@@ -530,6 +551,7 @@ class DocumentPatch(BaseModel):
     project: str | None = Field(None, max_length=200)
     summary: str | None = Field(None, max_length=1000)
     client: str | None = Field(None, max_length=200)  # the client when the job is not known: the client's "not yet on a job" bucket
+    duplicate_of: int | None = None  # by hand: the id of the document this one doubles (counted once); null: its own invoice, whatever the rule says
 
 
 class BulkPatch(BaseModel):

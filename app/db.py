@@ -162,7 +162,8 @@ _MIGRATIONS = {
                   ("site_split", "TEXT"),  # JSON [{site, amount}] when one invoice covers several sites (textract.site_sections); "[]" = looked, one site
                   ("scan_version", "INTEGER"),  # which pass of the text scan (sync._scan_refs, SCAN_VERSION) last looked at the file
                   ("project_read", "TEXT"),  # the site the reader itself named, kept when app/jobs.py writes the job's name into project
-                  ("client", "TEXT")],  # the client set by hand when the job is not known: the client's "not yet on a job" bucket (app/analytics.py)
+                  ("client", "TEXT"),
+                  ("split_note", "TEXT")],  # why the text pass made no split by job of this invoice (jobs.line_split_why), shown as "Split?"  # the client set by hand when the job is not known: the client's "not yet on a job" bucket (app/analytics.py)
     "sync_runs": [("source_ref", "INTEGER"), ("source_name", "TEXT"), ("force", "INTEGER DEFAULT 0"), ("message", "TEXT"),
                   ("removed", "INTEGER DEFAULT 0"), ("trigger", "TEXT"), ("files", "TEXT")],
 }
@@ -339,7 +340,7 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='error') AS error_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='skipped') AS skipped_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status IN ('pending', 'processing')) AS waiting_count,
-                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 15) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
+                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 16) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
                FROM sources s ORDER BY s.position IS NULL, s.position, s.id"""  # the card order is the sync order (sync.start)
         ).fetchall()
         # the last run of each source, for the card's "100% complete · N read · finished at" line
@@ -631,11 +632,12 @@ def stale_scan_count(source_ref: int, scan_version: int) -> int:
         return int(row[0] or 0)
 
 
-def set_text_refs(doc_id: int, refs: str, site_split: list[dict[str, Any]] | None = None, scan_version: int = 1) -> None:
-    """The job references found in the document's own text ("" when none) and the sites it covers: scanned,
-    whatever was found. A hand-corrected row keeps its project but gets the references too."""
+def set_text_refs(doc_id: int, refs: str, site_split: list[dict[str, Any]] | None = None, scan_version: int = 1, split_note: str | None = None) -> None:
+    """The job references found in the document's own text ("" when none), the sites it covers, and when no split
+    was made, why: scanned, whatever was found. A hand-corrected row keeps its project but gets the references too."""
     with connect() as conn:
-        conn.execute("UPDATE documents SET text_refs=?, site_split=?, scan_version=? WHERE id=?", (refs, json.dumps(site_split or []), scan_version, doc_id))
+        conn.execute("UPDATE documents SET text_refs=?, site_split=?, scan_version=?, split_note=? WHERE id=?",
+                     (refs, json.dumps(site_split or []), scan_version, split_note if not site_split else None, doc_id))
     _touch()  # the pages poll the ledger's version: a pass that places invoices must show
 
 
@@ -777,6 +779,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
 EDITABLE_FIELDS = {
     "doc_type", "direction", "counterparty", "counterparty_role", "document_number", "issue_date", "due_date",
     "currency", "subtotal", "vat_amount", "total", "amount_paid", "payment_status", "category", "project", "summary", "client",
+    "duplicate_of",  # set by hand: this document doubles another (counted once); null by hand: it is its own invoice, whatever the rule says
 }
 
 
@@ -905,7 +908,7 @@ def all_done_documents() -> list[dict[str, Any]]:
             """SELECT id, source_ref, source_id, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
                       counterparty_role, document_number, issue_date, due_date, currency, subtotal, vat_amount, total,
                       net_amount, amount_paid, payment_status, category, project, summary, confidence, flags, modified_at,
-                      model, duplicate_of, overridden, text_refs, site_split, project_read, client,
+                      model, duplicate_of, overridden, text_refs, site_split, project_read, client, size,
                       CASE WHEN model IN ('jobtable', 'jobsheet') THEN raw END AS raw
                FROM documents WHERE status='done'"""
         ).fetchall()  # raw only for the workbook rows (small: the parsed row), where the job's contract and margin live
@@ -941,9 +944,9 @@ def set_duplicates(mapping: dict[int, int], candidate_ids: list[int]) -> int:
     with connect() as conn:
         for doc_id in candidate_ids:
             target = mapping.get(doc_id)
-            cur = conn.execute("SELECT duplicate_of FROM documents WHERE id=?", (doc_id,)).fetchone()
-            if cur is None or cur["duplicate_of"] == target:
-                continue
+            cur = conn.execute("SELECT duplicate_of, overridden FROM documents WHERE id=?", (doc_id,)).fetchone()
+            if cur is None or cur["duplicate_of"] == target or cur["overridden"]:
+                continue  # a hand-set mark (or a hand-cleared one) stands
             conn.execute("UPDATE documents SET duplicate_of=? WHERE id=?", (target, doc_id))
             changed += 1
     if changed:
