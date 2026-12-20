@@ -339,7 +339,7 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='error') AS error_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='skipped') AS skipped_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status IN ('pending', 'processing')) AS waiting_count,
-                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 14) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
+                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 15) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
                FROM sources s ORDER BY s.position IS NULL, s.position, s.id"""  # the card order is the sync order (sync.start)
         ).fetchall()
         # the last run of each source, for the card's "100% complete · N read · finished at" line
@@ -650,7 +650,7 @@ def set_type(doc_id: int, fields: dict[str, Any], flag: str) -> bool:
             flags = json.loads(row["flags"] or "[]")
         except ValueError:
             flags = []
-        new_flags = [f for f in flags if f != flag and f not in ("supplier_unknown", "needs_review", "statement_not_invoice")] + [flag] + [f for f in (fields.get("flags") or []) if f in ("supplier_unknown", "needs_review", "statement_not_invoice", "supplier_from_text")]
+        new_flags = [f for f in flags if f != flag and f not in ("supplier_unknown", "needs_review", "statement_not_invoice")] + [flag] + [f for f in (fields.get("flags") or []) if f in ("supplier_unknown", "needs_review", "statement_not_invoice", "supplier_from_text", "figure_huge")]
         conn.execute(
             "UPDATE documents SET doc_type=?, direction=?, treatment=?, sign=?, counterparty=?, counterparty_role=?, document_number=?, summary=?, subtotal=?, vat_amount=?, total=?, net_amount=?, flags=? WHERE id=?",
             (fields.get("doc_type"), fields.get("direction"), fields.get("treatment"), fields.get("sign", 0), fields.get("counterparty"), fields.get("counterparty_role"), fields.get("document_number"), fields.get("summary"),

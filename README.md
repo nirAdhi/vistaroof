@@ -262,6 +262,13 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**A figure over a million (2026-12-20).** No single supplier invoice runs to a million: a net above it is a number
+on the page (an account, a reference) read as the amount. It is marked "Figure?" and "Needs review", left as read,
+and counted nowhere until someone has looked; a hand-set figure counts. Judged on a fresh read, in the pass (scan
+version 15) and at view time, so a stored row is out of the totals before the pass reaches it. The Documents tab's
+mark filter has "Figure? — over a million", and the rows sit in the "To check by hand" list. A sane net under a
+runaway total is the older case: the total is put back over the net.
+
 **Not yet on a job (2026-12-20).** An invoice whose client is known but whose job is not gets a ``client`` by hand
 (the document editor, "Set client…" on the "(no client)" page, or several at once). It then sits in that client's
 "Not yet on a job" list on the client's page: counted in the client's costs, in no project's cost, margin, progress

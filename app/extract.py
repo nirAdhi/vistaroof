@@ -904,18 +904,29 @@ def supplier_guard(fields: dict[str, Any], text: str = "", job_dir: dict[str, di
     return {**fields, "counterparty": None, "flags": flags + ["supplier_unknown"]}
 
 
+HUGE_FIGURE = 1_000_000.0  # no one supplier invoice runs to a million: above it the figure is a misread until looked at
+
+
 def sanity_figures(fields: dict[str, Any], text: str = "") -> dict[str, Any]:
     """Net and total must carry the same sign and the net must not exceed the total: a net of −16,953 with a total
     of 16.97, or −404 with 26, is the reader's. The total stands (it is the figure the document checks confirm);
     the net becomes total less the VAT when that is sensible, else the total; flagged ``figures_fixed``. A net of
     0 against a total is no net: total less VAT, else the net the text's one VAT rate implies (``net_derived``),
-    else the total under the reverse charge, else the total marked ``net_missing``."""
+    else the total under the reverse charge, else the total marked ``net_missing``. A net over ``HUGE_FIGURE``
+    is a number read as an amount: marked ``figure_huge`` + ``needs_review``, left as read, counted nowhere."""
     if fields.get("treatment") not in ("expense", "revenue"):
         return fields
     net, total, vat = fields.get("subtotal") if fields.get("subtotal") is not None else fields.get("net_amount"), fields.get("total"), fields.get("vat_amount")
     if net is None or total is None:
         return fields
     net, total = float(net), float(total)
+    if abs(net) > HUGE_FIGURE:
+        # No single supplier invoice runs to a million: a number on the page (an account, a reference) read as the amount.
+        # (A sane net under a runaway total is the ``absurd`` case below: the total is put back over the net.)
+        # The figures stay as read, marked ``figure_huge`` and ``needs_review``; counted nowhere until someone has looked.
+        if "figure_huge" in (fields.get("flags") or []):
+            return fields
+        return {**fields, "flags": [f for f in (fields.get("flags") or []) if f != "needs_review"] + ["figure_huge", "needs_review"]}
     if net == 0 and total:
         flags = [f for f in (fields.get("flags") or []) if f not in ("net_derived", "net_missing", "figures_fixed")]
         if vat is not None and 0 < abs(float(vat)) < abs(total) and float(vat) * total > 0:

@@ -19,7 +19,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from . import categorise, db, jobs, settings
+from . import categorise, db, extract, jobs, settings
 
 OPEN_STATUSES = {"unpaid", "partial", "overdue", "unknown"}
 VAT_MODES = ("excl", "incl")  # the one switch in the header: every figure before VAT (Cormac's default) or with VAT
@@ -144,8 +144,8 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
     for d in mine:
         if d.get("model") in jobs.SHEET_MODELS and not d.get("project"):
             continue  # the workbook's own sheets (the Retention sheet itself) are not documents of a job
-        if ("statement_not_invoice" in (d.get("flags") or []) or "figure_outlier" in (d.get("flags") or [])) and d.get("treatment") in MONEY_TREATMENTS:
-            d = {**d, "treatment": "none", "sign": 0}  # a statement adds nothing, positive or negative, whatever else was written on its row; a figure ten times the supplier's usual waits to be looked at
+        if ({"statement_not_invoice", "figure_outlier", "figure_huge"} & set(d.get("flags") or [])) and d.get("treatment") in MONEY_TREATMENTS:
+            d = {**d, "treatment": "none", "sign": 0}  # a statement adds nothing, positive or negative, whatever else was written on its row; a figure ten times the supplier's usual, or over a million, waits to be looked at
         record = d.get("model") in jobs.SHEET_MODELS and d.get("treatment") not in MONEY_TREATMENTS and bool(d.get("project"))  # a job's workbook row that counts nothing
         paper = d.get("treatment") not in MONEY_TREATMENTS and not record  # a document with no money in it: a delivery note, a certificate, a note
         ed = _eff_date(d)
@@ -197,7 +197,8 @@ IRISH_VAT_RATES = (0.0, 0.09, 0.135, 0.23)
 def _flag_figure_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A supplier invoice more than ten times the supplier's largest other invoice (five or more of theirs, the
     figure above 1,000) is a lost decimal or a misread until someone has looked: flagged ``figure_outlier`` and
-    counted nowhere (``_money``), listed with the mark. One under 5 from a supplier whose other invoices (three or
+    counted nowhere (``_money``), listed with the mark. One over a million (``extract.HUGE_FIGURE``) is a number
+    read as an amount whatever the supplier's others: ``figure_huge`` + ``needs_review``, counted nowhere. One under 5 from a supplier whose other invoices (three or
     more) are all 50 or above is a misread the other way: flagged ``total_tiny``, counted as it stands (it is
     pennies). A hand-corrected row has been looked at."""
     by_sup: dict[str, list[float]] = defaultdict(list)
@@ -206,8 +207,11 @@ def _flag_figure_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             by_sup[jobs.canon_supplier(d["counterparty"])].append(abs(float(d["net_amount"])))
     out = []
     for d in docs:
+        if (d.get("treatment") == "expense" and d.get("model") not in jobs.SHEET_MODELS and not d.get("overridden") and "figure_huge" not in (d.get("flags") or [])
+                and abs(float(d.get("net_amount") or 0)) > extract.HUGE_FIGURE):
+            d = {**d, "flags": [f for f in (d.get("flags") or []) if f != "needs_review"] + ["figure_huge", "needs_review"]}  # a number read as an amount: counted nowhere until looked at
         if (d.get("treatment") == "expense" and d.get("model") not in jobs.SHEET_MODELS and d.get("net_amount") and d.get("counterparty") and not d.get("overridden")
-                and "figure_outlier" not in (d.get("flags") or [])):
+                and not ({"figure_outlier", "figure_huge"} & set(d.get("flags") or []))):
             amounts = sorted(by_sup[jobs.canon_supplier(d["counterparty"])])
             mine = abs(float(d["net_amount"]))
             if len(amounts) >= 5 and mine > 1000 and mine == amounts[-1] and mine > 10 * amounts[-2]:
@@ -251,7 +255,7 @@ def _flag_vat_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-REVIEW_FLAGS = ("needs_review", "total_tiny", "figure_outlier", "duplicate_file", "duplicate_number", "supplier_unknown", "total_not_in_text",
+REVIEW_FLAGS = ("needs_review", "total_tiny", "figure_outlier", "figure_huge", "duplicate_file", "duplicate_number", "supplier_unknown", "total_not_in_text",
                 "reread_rejected", "net_missing", "vat_missing_for_supplier", "net_from_supplier_rate", "decimal_restored", "vat_odd", "total_mismatch")
 
 

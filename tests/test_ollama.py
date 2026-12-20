@@ -158,6 +158,15 @@ def test_statements_of_every_type_next_line_totals_and_signs(fresh_db):
     assert (fuel["subtotal"], fuel["vat_amount"], fuel["total"]) == (21.14, 4.86, 26.0)
     fine = extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 100.0, "vat_amount": 23.0, "total": 123.0, "flags": []})
     assert extract.sanity_figures(fine) is fine
+    # a net over a million is a number read as an amount: marked, left as read, counted nowhere
+    from app import analytics
+    huge = extract.sanity_figures(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 73_000_000.0, "vat_amount": None, "total": 73_000_000.0, "flags": []}))
+    assert {"figure_huge", "needs_review"} <= set(huge["flags"]) and huge["net_amount"] == 73_000_000.0
+    assert extract.sanity_figures(huge) is huge
+    docs = analytics._flag_figure_outliers([{"id": 1, "treatment": "expense", "model": "ollama/x", "counterparty": "Sealant Co", "net_amount": 73_000_000.0, "total": 73_000_000.0, "flags": [], "name": "h.pdf"},
+                                            {"id": 2, "treatment": "expense", "model": "ollama/x", "counterparty": "Sealant Co", "net_amount": 950.0, "total": 950.0, "flags": [], "name": "s.pdf"}])
+    assert "figure_huge" in docs[0]["flags"] and "figure_huge" not in docs[1]["flags"]
+    assert analytics._money(docs, None, None)[0]["expenses"] == 950.0
     rc = extract.apply_text_total(fine, "Goods 100.00\nVAT to be accounted for by the principal\nInvoice total 123.00")
     assert "reverse_charge" in rc["flags"]  # the wording is flagged even when the figures stand (the "VAT?" mark goes)
     assert extract.letterhead_supplier("Acme Merchants Ltd\nUnit 4, Business Park\nINVOICE") == "Acme Merchants Ltd" and extract.letterhead_supplier("INVOICE\nqty price") is None
@@ -243,7 +252,7 @@ def test_seventh_pass_columns_decimals_credit_by_name_net_zero_tiny_totals_outli
     assert (zero["subtotal"], zero["vat_amount"]) == (500.0, 115.0) and "net_derived" in zero["flags"]  # a net of 0 is no net: the one VAT rate the text states implies it
     tiny = extract.apply_text_total(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 1.0, "vat_amount": 0.0, "total": 1.0, "flags": []}), "Roof boards 12 x 48.50\n1.00\nQty 1.00\nCarriage 35.00")
     assert "total_tiny" in tiny["flags"]
-    sup = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "net_amount": v, "total": v, "flags": [], "name": f"invoice {i}.docx"} for i, v in enumerate([1200.0, 4000.0, 15000.0, 1234560.0, 900.0])]
+    sup = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "net_amount": v, "total": v, "flags": [], "name": f"invoice {i}.docx"} for i, v in enumerate([1200.0, 4000.0, 15000.0, 234560.0, 900.0])]
     flagged = analytics._flag_figure_outliers(sup)
     assert "figure_outlier" in flagged[3]["flags"] and not any("figure_outlier" in d["flags"] for d in flagged[:3] + flagged[4:])  # a hundred times the supplier's largest other invoice
     twins = analytics._drop_same_numbers([{"id": 1, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "name": "invoice 21.docx", "net_amount": 3300.0, "flags": []},
@@ -989,7 +998,7 @@ def test_eighth_pass_credit_by_name_on_a_fresh_read_decimal_only_when_impossible
     tiny = extract.apply_text_total(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "subtotal": 1.0, "vat_amount": 0.0, "total": 1.0, "flags": []}), "Roof boards 12 x 48.50\nTotal 1.00\nCarriage 35.00")
     assert "total_tiny" in tiny["flags"]
     # the outlier rule wants five invoices; a 1.00 among a supplier's hundreds is marked the other way
-    few = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "net_amount": v, "total": v, "flags": [], "name": f"i{i}.pdf"} for i, v in enumerate([1200.0, 4000.0, 15000.0, 1234560.0])]
+    few = [{"id": i, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "net_amount": v, "total": v, "flags": [], "name": f"i{i}.pdf"} for i, v in enumerate([1200.0, 4000.0, 15000.0, 234560.0])]
     assert not any("figure_outlier" in d["flags"] for d in analytics._flag_figure_outliers(few))
     five = few + [{"id": 9, "treatment": "expense", "model": "ollama/x", "counterparty": "Day Works Ltd", "net_amount": 800.0, "total": 800.0, "flags": [], "name": "i9.pdf"}]
     assert "figure_outlier" in analytics._flag_figure_outliers(five)[3]["flags"]
