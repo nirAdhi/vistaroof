@@ -68,8 +68,13 @@
   const fmtDate = (d) => d ? new Date(d + "T00:00:00").toLocaleDateString("en-IE", { day: "2-digit", month: "short", year: "numeric" }) : "—";
   const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
-  function toast(msg, ms = 2600) {
-    const t = $("#toast"); t.textContent = msg; t.style.display = "block";
+  function toast(msg, ms = 2600, undo = null) {
+    const t = $("#toast"); t.style.display = "block";
+    if (undo) {  // "Moved 3 invoices to Oak Drive · Undo"
+      t.innerHTML = `${esc(msg)} <button class="link-btn" id="toastUndo" style="color:inherit;text-decoration:underline;margin-left:8px">Undo</button>`;
+      $("#toastUndo").addEventListener("click", async () => { t.style.display = "none"; try { await undo(); } catch (err) { toast(err.message, 6000); } });
+      ms = Math.max(ms, 8000);
+    } else t.textContent = msg;
     clearTimeout(t._h); t._h = setTimeout(() => (t.style.display = "none"), ms);
   }
 
@@ -858,7 +863,7 @@
     const unread = (state.folders || []).reduce((a, f) => a + (f.unread || 0), 0);  // the one count: the folders' (files left unread on purpose do not count)
     $("#clients").innerHTML = `${full() ? `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · budget ${money(sum("contract"), false)} · turned over ${money(sum("revenue"), false)} in the period · ${sum("docs")} invoices and documents · ${vatWord()}${unread ? ` · <span class="neg" title="Documents in the connected folders that have not been read yet or could not be read (error / skipped / waiting). They are on no job until they are read. Admin → Sources shows why.">${unread} documents not read yet</span>` : ""}</p>` : `<p class="sub" style="margin:0 0 10px">${esc(periodLabel())}: ${rows.length} client${rows.length === 1 ? "" : "s"} · ${projects} project${projects === 1 ? "" : "s"} · ${sum("docs")} supplier invoices · each project on its own, with what is paid out on it · ${vatWord()}${unread ? ` · <span class="neg">${unread} documents not read yet</span>` : ""}</p>`}
     <div class="table-scroll">${tableHtml(full() ? [
-      { key: "name", label: "Client" },
+      { key: "name", label: "Client", render: (c) => `${esc(c.name)}${c.bucket && c.bucket.docs ? `<div class="muted small" title="Invoices of this client that name no job: counted in the client's costs, on no project's">not yet on a job: ${money(c.bucket.expenses, false)} · ${c.bucket.docs}</div>` : ""}` },
       { key: "jobs", label: "Projects", num: true, render: (c) => String(c.jobs.length) },
       { key: "contract", label: "Budget", num: true, render: (c) => c.contract ? money(c.contract) : "—" },
       { key: "revenue", label: "Turned over in the period", num: true, render: (c) => money(c.revenue) },
@@ -970,18 +975,72 @@
       has("expenses") && { key: "expenses", label: "Costs", num: true, render: (pj) => pj.expenses ? `<span title="Materials ${money(pj.materials)} · labour ${money(pj.labour)} · other ${money(pj.other_costs)}">${money(pj.expenses)}</span>` : "" },
     ] : costProjectCols()).filter(Boolean);
     const shown = full() ? docs : docs.filter(costDoc);
+    const bucket = c.bucket || { docs: 0, expenses: 0, documents: [] };
+    const bucketRows = (bucket.documents || []).filter((d) => COST_GROUPS.includes(d.group));
+    const jobOptions = (sel) => `<option value="">Move to job…</option>${c.jobs.filter((pj) => pj.name !== NO_PROJECT).map((pj) => `<option value="${esc(pj.name)}" ${pj.name === sel ? "selected" : ""}>${esc(jobLabel(pj.name))}</option>`).join("")}`;
+    const bucketCols = [
+      { key: "id", label: "", render: (d) => `<input type="checkbox" class="pick" data-pick="${d.id}" title="Select to move several at once">` },
+      { key: "date", label: "Date", render: (d) => d.date ? fmtDate(d.date) : "—" },
+      { key: "counterparty", label: "Supplier", render: (d) => d.counterparty ? companyLink(d.counterparty) : "" },
+      { key: "document_number", label: "Number", render: (d) => esc(d.document_number || "") },
+      { key: "net_amount", label: "Net", num: true, render: (d) => d.net_amount != null ? money(d.net_amount) : "" },
+      { key: "summary", label: "Reference", render: (d) => `${docLink(d)}${d.summary ? `<div class="muted small">${esc(d.summary.slice(0, 140))}</div>` : ""}` },
+      { key: "suggested_job", label: "Suggested job", render: (d) => d.suggested_job ? `<button class="btn sm" data-accept="${d.id}" data-accept-job="${esc(d.suggested_job)}" title="${d.suggested_how === "text" ? "The document's own text names this job" : "This supplier's other invoices sit on this job"}">${esc(jobLabel(d.suggested_job))} ✓</button>` : "" },
+      { key: "move", label: "", render: (d) => `<select class="sm" data-move="${d.id}" title="Put this invoice on one of the client's jobs">${jobOptions("")}</select>` },
+      { key: "preview", label: "", render: (d) => previewBtn(d) },
+    ];
+    const clientNames = (state.clients || []).map((x) => x.name).filter((n) => n !== NO_CLIENT).sort();
+    const clientOptions = `<option value="">Set client…</option>${clientNames.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("")}`;
+    const noClient = c.name === NO_CLIENT;
+    const shownCols = noClient
+      ? [{ key: "id", label: "", render: (d) => COST_GROUPS.includes(d.group) ? `<input type="checkbox" class="pick" data-pick="${d.id}">` : "" }, ...docCols(true),
+         { key: "client", label: "Client", render: (d) => COST_GROUPS.includes(d.group) ? `<select class="sm" data-set-client="${d.id}" title="The client this invoice belongs to, when the job is not known: it moves to that client's “not yet on a job” list">${clientOptions}</select>` : "" }]
+      : docCols(true);
     $("#client").innerHTML = `
       <div class="card" style="margin-bottom:14px"><div class="card-head"><div><button class="link-btn" id="clientBack">← All clients</button><h2 style="margin-top:4px">${esc(clientLabel(c.name))}</h2>
+        ${bucket.docs ? `<div class="small" style="margin:0 0 8px">Not yet on a job: <b>${money(bucket.expenses)}</b> (${bucket.docs} invoice${bucket.docs === 1 ? "" : "s"}) — counted in this client's costs, on no project's.</div>` : ""}
         ${full() ? `<div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"}${c.contract ? ` · total contract ${money(c.contract, false)}` : ""} · value ${money(c.revenue, false)} in the period · ${c.docs} invoice${c.docs === 1 ? "" : "s"} from ${c.suppliers} supplier${c.suppliers === 1 ? "" : "s"} · ${docs.length} documents in all · ${vatWord()} · the columns are the sheet's own</div>` : `<div class="sub">${esc(periodLabel())}: ${c.jobs.length} project${c.jobs.length === 1 ? "" : "s"} · ${c.docs} supplier invoice${c.docs === 1 ? "" : "s"} from ${c.suppliers} supplier${c.suppliers === 1 ? "" : "s"} · ${vatWord()} · each project on its own; the invoices Cormac sent are not costs and are left out${trackLine(c) ? `<br><b>Track record:</b> ${trackLine(c)}` : ""}</div>`}</div></div>
         ${c.unread_count ? `<div class="neg small" style="margin:0 0 8px">${c.unread_count} file${c.unread_count === 1 ? "" : "s"} naming this client's projects ${c.unread_count === 1 ? "is" : "are"} not read yet — the totals are incomplete until the reader gets to them.</div>` : ""}
-        <div class="table-scroll${full() ? "" : " fit"}">${tableHtml(projectCols, c.jobs, { rowAttr: (pj) => `class="row-link" data-job="${esc(pj.name)}"`, empty: "No projects in this period" })}</div></div>
+        <div class="table-scroll${full() ? "" : " fit"}">${tableHtml(projectCols, c.jobs, { rowAttr: (pj) => `class="row-link" data-job="${esc(pj.name)}" ${pj.name !== NO_PROJECT ? `data-drop-job="${esc(pj.name)}"` : ""}`, empty: "No projects in this period" })}</div></div>
+      ${!noClient ? `<details class="card" style="margin-bottom:14px" ${bucketRows.length ? "open" : ""}><summary><b>Not yet on a job</b> (${bucketRows.length}) — ${money(bucket.expenses)}</summary>
+        <div class="sub" style="margin:8px 0">Invoices that belong to this client but name no job. They count in the client's costs and in no project's. Drag a row onto a project above, or use “Move to job…”.
+          <span class="inline" style="margin-left:10px"><select class="sm" id="bulkMove">${jobOptions("")}</select> <button class="btn sm" id="bulkMoveBtn">Move selected</button></span></div>
+        <div class="table-scroll">${tableHtml(bucketCols, bucketRows, { rowAttr: (d) => `class="row-link" draggable="true" data-id="${d.id}" data-bucket="${d.id}"`, empty: "Nothing waiting: every invoice of this client is on a job" })}</div></details>` : ""}
+      ${noClient ? `<div class="sub" style="margin:0 0 8px"><span class="inline"><select class="sm" id="bulkClient">${clientOptions}</select> <button class="btn sm" id="bulkClientBtn">Set client for selected</button></span> — an invoice whose client is known but whose job is not goes to that client's “not yet on a job” list.</div>` : ""}
       <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">${full() ? "Everything linked with this client in the period, newest first." : "The invoices behind each project's costs, newest first, with the documents on the projects that carry no figures and the files not read yet."} Click one for its figures, or the eye for the file.</div></div></div>
-        <div class="table-scroll">${tableHtml(docCols(true), shown, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing linked with this client in the period" })}</div></div>`;
+        <div class="table-scroll">${tableHtml(shownCols, shown, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing linked with this client in the period" })}</div></div>`;
     $("#clientBack").addEventListener("click", () => showView("clients"));
+    // ---- moving invoices: drag onto a project, "Move to job…", the suggested job, bulk; "Set client…" on the no-client page
+    const picked = () => $$("#client .pick:checked").map((cb) => +cb.dataset.pick);
+    const move = async (ids, patch, msg, undoPatch) => {
+      if (!ids.length) { toast("Nothing selected"); return; }
+      try {
+        await api("/api/documents/bulk", { method: "PATCH", body: JSON.stringify({ ids, ...patch }) });
+        toast(msg, 4000, async () => { await api("/api/documents/bulk", { method: "PATCH", body: JSON.stringify({ ids, ...undoPatch }) }); toast("Undone"); await refresh(); openClient(name); });
+        await refresh(); openClient(name);
+      } catch (err) { toast(err.message, 6000); }
+    };
+    const toJob = (ids, job) => move(ids, { project: job }, `Moved ${ids.length} invoice${ids.length === 1 ? "" : "s"} to ${jobLabel(job)}`, { project: null, client: c.name });
+    $$("#client [data-move]").forEach((sel) => sel.addEventListener("change", (e) => { e.stopPropagation(); if (sel.value) toJob([+sel.dataset.move], sel.value); }));
+    $$("#client [data-accept]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); toJob([+b.dataset.accept], b.dataset.acceptJob); }));
+    $$("#client .pick").forEach((cb) => cb.addEventListener("click", (e) => e.stopPropagation()));
+    const bulkBtn = $("#bulkMoveBtn"); if (bulkBtn) bulkBtn.addEventListener("click", () => { const job = $("#bulkMove").value; if (!job) { toast("Choose a job first"); return; } toJob(picked(), job); });
+    $$("#client [data-set-client]").forEach((sel) => sel.addEventListener("change", (e) => { e.stopPropagation(); if (sel.value) move([+sel.dataset.setClient], { client: sel.value, project: null }, `Put on ${sel.value}'s “not yet on a job” list`, { client: null }); }));
+    const bulkClientBtn = $("#bulkClientBtn"); if (bulkClientBtn) bulkClientBtn.addEventListener("click", () => { const cl = $("#bulkClient").value; if (!cl) { toast("Choose a client first"); return; } move(picked(), { client: cl, project: null }, `Put ${picked().length} invoices on ${cl}'s “not yet on a job” list`, { client: null }); });
+    let dragging = [];
+    $$("#client tr[data-bucket]").forEach((tr) => {
+      tr.addEventListener("dragstart", (e) => { const own = +tr.dataset.bucket; const sel = picked(); dragging = sel.includes(own) ? sel : [own]; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragging.join(",")); tr.classList.add("dragging"); });
+      tr.addEventListener("dragend", () => tr.classList.remove("dragging"));
+    });
+    $$("#client tr[data-drop-job]").forEach((tr) => {
+      tr.addEventListener("dragover", (e) => { if (dragging.length) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; tr.classList.add("drop-ok"); } });
+      tr.addEventListener("dragleave", () => tr.classList.remove("drop-ok"));
+      tr.addEventListener("drop", (e) => { e.preventDefault(); tr.classList.remove("drop-ok"); const ids = dragging.slice(); dragging = []; if (ids.length) toJob(ids, tr.dataset.dropJob); });
+    });
     $$("#client [data-job]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJob(el.dataset.job); }));
     $$("#client [data-job-all]").forEach((el) => el.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); openJobAllTime(el.dataset.jobAll); }));
     $$("#client tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; openDoc(+tr.dataset.id); }));
-    bindDocLinks($("#client")); bindPreviews($("#client"), shown); bindCompanies($("#client"));
+    bindDocLinks($("#client")); bindPreviews($("#client"), shown.concat(bucketRows)); bindCompanies($("#client"));
     makeSortable($("#client"));
     showView("client");
   }
@@ -1019,8 +1078,17 @@
         ${full() && j.sheet_mismatch && sh.cells ? `<div class="small" style="margin-top:8px">Month cells as read from the sheet: ${Object.entries(sh.cells).map(([k, v]) => `${esc(k.length === 7 ? monthLabel(k) : k)} “${esc(v)}”`).join(" · ")}</div>` : ""}</div>
       ${full() ? "" : monthProof(j, j.documents)}
       <div class="card"><div class="card-head"><div><h2>Invoices and documents</h2><div class="sub">${full() ? "Everything on this project in the period: the turnover figures from the workbook and the invoices behind the costs." : "The invoices behind this project's costs in the period, newest first, with its documents that carry no figures and its files not read yet."} Click one for its figures, or the eye for the file.</div></div></div>
-        <div class="table-scroll">${tableHtml(docCols(false), shownJ, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing on this project in the period" })}</div></div>`;
+        <div class="table-scroll">${tableHtml([...docCols(false), { key: "unlink", label: "", render: (d) => COST_GROUPS.includes(d.group) && !d.part ? `<button class="btn sm" data-unlink="${d.id}" title="Take this invoice off the project: it goes to the client's “not yet on a job” list">Remove from job</button>` : "" }], shownJ, { rowAttr: (d) => d.group === "unread" ? "" : `class="row-link" data-id="${d.id}"`, empty: "Nothing on this project in the period" })}</div></div>`;
     $("#jobBack").addEventListener("click", () => (state.client && j.client === state.client ? showView("client") : showView("clients")));
+    $$("#job [data-unlink]").forEach((b) => b.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const ids = [+b.dataset.unlink], client = j.client && j.client !== NO_CLIENT ? j.client : null;
+      try {
+        await api("/api/documents/bulk", { method: "PATCH", body: JSON.stringify({ ids, project: null, client }) });
+        toast(client ? `Moved to ${client}'s “not yet on a job” list` : "Taken off the project", 4000, async () => { await api("/api/documents/bulk", { method: "PATCH", body: JSON.stringify({ ids, project: name }) }); toast("Undone"); await refresh(); openJob(name); });
+        await refresh(); openJob(name);
+      } catch (err) { toast(err.message, 6000); }
+    }));
     $$("#job tr[data-id]").forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; openDoc(+tr.dataset.id); }));
     bindDocLinks($("#job")); bindPreviews($("#job"), shownJ.concat(j.documents_before || [])); bindCompanies($("#job"));
     showView("job");

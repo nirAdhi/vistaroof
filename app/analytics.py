@@ -306,7 +306,7 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
             continue
         own = linked.get(d["id"]) or d.get("project")
         if own not in names:
-            own = jobs.NO_PROJECT  # a free-text site the reader wrote is not a job: it stays under "not on a job" with the text on the row
+            own = jobs.bucket_key(d.get("client")) or jobs.NO_PROJECT  # client set by hand, job not known: the client's bucket; else "not on a job" with the reader's text on the row
         parts = _site_parts(d, job_dir)
         if parts:
             for p in parts:  # one invoice, several sites: each site's job gets its part, the rest stays with the invoice's own job
@@ -407,7 +407,28 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
         unread_by_job[jname] += 1
     years = range(int(date_from[:4]) if date_from else 0, int(date_to[:4]) + 1 if date_to else 9999)  # the period's years
     out: dict[str, dict[str, Any]] = {}
+
+    def shell(client: str) -> dict[str, Any]:
+        return out.setdefault(client, {"name": client, "jobs": [], "contract": 0.0, "variations": 0.0, "wih": 0.0, "turnover_to_date": 0.0, "revenue": 0.0,
+                                       "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0, "docs": 0, "_months": {}, "_suppliers": set(),
+                                       "bucket": {"docs": 0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "documents": []}})
     for name in set(per_job) | set(by_name):
+        bucket_of = jobs.bucket_client(name)
+        if bucket_of:  # the client's invoices whose job is not known yet: the client's cost, no job's cost, margin, progress or forecast
+            totals, months, rows = _money(per_job[name], date_from, date_to)
+            c = shell(bucket_of)
+            b = c["bucket"]
+            b["docs"] = sum(1 for r in rows if r["group"] in COST_GROUPS)
+            for k in ("expenses", "materials", "labour", "other_costs"):
+                b[k] = _r(totals[k]); c[k] += totals[k]
+            c["docs"] += b["docs"]
+            c["_suppliers"].update(r["counterparty"] for r in rows if r["group"] in COST_GROUPS and r["counterparty"])
+            if documents:
+                b["documents"] = rows
+            for m in months:
+                cm = c["_months"].setdefault(m["month"], {"month": m["month"], "revenue": 0.0, "costs": 0.0})
+                cm["costs"] += m["costs"]
+            continue
         j = by_name.get(name) or {}
         client = jobs.canon_client(j.get("client")) or jobs.NO_CLIENT  # "Alphaserv" / "Alphaserve Ltd" / "Beta Construction" / "Beta": one client
         totals, months, rows = _money(per_job.get(name, []), date_from, date_to)
@@ -447,8 +468,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "suppliers": sorted({r["counterparty"] for r in rows if r["group"] in COST_GROUPS and r["counterparty"]})})
         if documents:
             job_row["documents"] = rows
-        c = out.setdefault(client, {"name": client, "jobs": [], "contract": 0.0, "variations": 0.0, "wih": 0.0, "turnover_to_date": 0.0, "revenue": 0.0,
-                                    "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0, "docs": 0, "_months": {}, "_suppliers": set()})
+        c = shell(client)
         c["jobs"].append(job_row)
         c["_suppliers"].update(job_row["suppliers"])
         c["contract"] += contract or 0
@@ -676,6 +696,20 @@ def client_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, 
     on_jobs = {d["id"] for p in c["jobs"] for d in p["documents"]}
     others = [d for d in with_vat(docs, vat) if (d.get("counterparty") or "") == name and d["id"] not in on_jobs and not d.get("duplicate_of")]
     _, _, c["other_documents"] = _money(others, date_from, date_to)
+    if c["bucket"]["documents"]:
+        job_dir = jobs.directory(docs)
+        mine = {k: j for k, j in job_dir.items() if jobs.canon_client(j.get("client")) == name}  # this client's jobs only: a suggestion never crosses clients
+        by_id = {d["id"]: d for d in docs}
+        placed: dict[str, list[tuple[str, str]]] = defaultdict(list)  # supplier → [(date, job)] over the client's placed invoices
+        for pj in c["jobs"]:
+            for d in pj["documents"]:
+                if d.get("group") in COST_GROUPS and d.get("counterparty"):
+                    placed[jobs.canon_supplier(d["counterparty"])].append((d.get("date") or "", pj["name"]))
+        for r in c["bucket"]["documents"]:
+            d = by_id.get(r["id"], {})
+            key = next((k for k in (jobs.job_of_line(t, mine) for t in (d.get("project_read"), d.get("name"), d.get("folder"), d.get("text_refs"), d.get("summary")) if t) if k), None)
+            r["suggested_job"] = (mine[key]["name"] if key else None) or (_suggest_job(placed.get(jobs.canon_supplier(r["counterparty"]), []), r.get("date")) if r.get("counterparty") else None)
+            r["suggested_how"] = "text" if key else ("supplier" if r["suggested_job"] else None)
     if unread:
         by_job = unread_rows(unread, jobs.directory(docs))
         for pj in c["jobs"]:

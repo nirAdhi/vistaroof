@@ -345,3 +345,59 @@ def test_the_dashboard_is_the_project_tracker_unless_the_admin_wants_everything(
     page = admin.get("/").text
     assert 'data-view="clients" class="active">Clients<' in page and 'data-view="projects" data-full' in page and 'data-view="money-out" data-full' in page and 'data-view="ask" data-full' in page
     assert 'data-view="documents" data-full' in page and 'data-view="sync" data-full' in page and 'id="uploadBtn" data-full' in page
+
+
+def test_a_clients_invoices_with_no_job_sit_in_its_bucket_counted_for_the_client_and_no_job(admin, fresh_db, fake_claude, tmp_path):
+    folder = tmp_path / "Office"; folder.mkdir()
+    _turnover_book(folder / "Vista Turnover.xlsx")
+    for n in ("hire.pdf", "bolts.pdf", "rain.pdf", "felt.pdf", "C274 bolts 2.pdf"):
+        (folder / n).write_bytes(b"%PDF-1.4 " + n.encode())
+    fake_claude.by_name["hire.pdf"] = {**BILL, "counterparty": "Hire Co", "document_number": "H-1", "category": "equipment_hire", "project": None, "subtotal": 500, "vat_amount": 115, "total": 615}
+    fake_claude.by_name["bolts.pdf"] = {**BILL, "counterparty": "Bolt Co", "document_number": "B-1", "project": None, "subtotal": 200, "vat_amount": 46, "total": 246}
+    fake_claude.by_name["rain.pdf"] = {**BILL, "counterparty": "Rain Co", "document_number": "R-1", "project": None, "subtotal": 300, "vat_amount": 69, "total": 369}
+    fake_claude.by_name["felt.pdf"] = {**BILL, "counterparty": "Felt Co", "document_number": "F-1", "project": None, "subtotal": 400, "vat_amount": 92, "total": 492}
+    fake_claude.by_name["C274 bolts 2.pdf"] = {**BILL, "counterparty": "Bolt Co", "document_number": "B-2", "project": None, "subtotal": 100, "vat_amount": 23, "total": 123}
+    src = admin.post("/api/admin/sources", json={"kind": "local", "name": "Office", "local_folder": str(folder)}).json()
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    docs = {d["name"]: d for d in admin.get("/api/documents?limit=200&from=2000-01-01").json()}
+    job = "Cherrywood T3 (job 274)"
+    assert docs["C274 bolts 2.pdf"]["project"] == job and docs["hire.pdf"]["project"] is None
+    tree = lambda: {c["name"]: c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json()}  # noqa: E731
+    before = tree()
+    assert before["(no client)"]["docs"] == 4 and before["Glenveagh"]["bucket"]["docs"] == 0
+    # the client known, the job not: the invoice goes to the client's bucket, counted for the client and for no job
+    r = admin.patch(f"/api/documents/{docs['hire.pdf']['id']}", json={"client": "Glenveagh"}); assert r.status_code == 200 and r.json()["overridden"] == 1 and r.json()["client"] == "Glenveagh"
+    t = tree()
+    g = t["Glenveagh"]
+    assert g["bucket"]["docs"] == 1 and g["bucket"]["expenses"] == 500.0 and g["expenses"] == before["Glenveagh"]["expenses"] + 500.0
+    assert next(pj for pj in g["jobs"] if pj["name"] == job)["expenses"] == 100.0  # the job's own cost: the bucket adds nothing to it
+    assert t["(no client)"]["docs"] == 3  # out of "(no client)"
+    page = admin.get("/api/clients?name=Glenveagh&from=2026-01-01&to=2026-12-31").json()
+    assert [d["id"] for d in page["bucket"]["documents"]] == [docs["hire.pdf"]["id"]]
+    # the hand-set client survives a re-sync and a re-link
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    assert tree()["Glenveagh"]["bucket"]["docs"] == 1
+    # several at once onto a job: hand-set, so the re-link leaves them
+    ids = [docs["bolts.pdf"]["id"], docs["rain.pdf"]["id"]]
+    assert admin.patch("/api/documents/bulk", json={"ids": ids, "project": job}).json()["changed"] == 2
+    moved = {d["name"]: d for d in admin.get("/api/documents?limit=200&from=2000-01-01").json()}
+    assert moved["bolts.pdf"]["project"] == job and moved["bolts.pdf"]["overridden"] == 1 and moved["rain.pdf"]["project"] == job
+    assert next(pj for pj in tree()["Glenveagh"]["jobs"] if pj["name"] == job)["expenses"] == 600.0
+    # a suggestion: the supplier's other invoices sit on the job (never applied by itself)
+    assert admin.patch(f"/api/documents/{docs['felt.pdf']['id']}", json={"client": "Glenveagh"}).status_code == 200
+    assert admin.patch("/api/documents/bulk", json={"ids": [docs["bolts.pdf"]["id"]], "project": None, "client": "Glenveagh"}).json()["changed"] == 1  # back off the job, into the bucket
+    page = admin.get("/api/clients?name=Glenveagh&from=2026-01-01&to=2026-12-31").json()
+    by_name = {d["name"]: d for d in page["bucket"]["documents"]}
+    assert by_name["bolts.pdf"]["suggested_job"] == job and by_name["bolts.pdf"]["suggested_how"] == "supplier" and by_name["felt.pdf"].get("suggested_job") is None
+    assert moved["bolts.pdf"]["project"] == job  # (the earlier read) and now:
+    assert admin.get(f"/api/documents/{docs['bolts.pdf']['id']}").json()["project"] is None
+    # the migration: the invoices parked on a job by hand whose supplier matches, into the client's bucket; others on the job stay
+    assert admin.patch("/api/documents/bulk", json={"ids": [docs["bolts.pdf"]["id"]], "project": job}).json()["changed"] == 1
+    dry = admin.post("/api/documents/to-bucket", json={"project": job, "suppliers": "rain|bolt co"}).json()
+    assert dry["client"] == "Glenveagh" and dry["would_move"] == 3 and dry["net"] == 600.0  # rain.pdf, bolts.pdf and C274 bolts 2.pdf
+    assert admin.post("/api/documents/to-bucket", json={"project": job, "suppliers": "rain|^bolt co$", "dry_run": False}).json()["moved"] == 3
+    after = {d["name"]: d for d in admin.get("/api/documents?limit=200&from=2000-01-01").json()}
+    assert all(after[n]["project"] is None and after[n]["client"] == "Glenveagh" and after[n]["overridden"] == 1 for n in ("rain.pdf", "bolts.pdf", "C274 bolts 2.pdf"))
+    t = tree()
+    assert t["Glenveagh"]["bucket"]["docs"] == 5 and next(pj for pj in t["Glenveagh"]["jobs"] if pj["name"] == job)["expenses"] == 0.0
+    assert admin.post("/api/documents/to-bucket", json={"project": job, "suppliers": "("}).status_code == 400

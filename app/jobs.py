@@ -36,6 +36,18 @@ LABOUR = {"subcontractor", "labour_wages"}
 SHEET_FIGURES = ("contract_value", "variations", "contract_total", "budget_margin", "turnover", "gross_profit", "carry_over", "wih", "cells")
 RETENTION_FIGURES = ("contract_value", "valuations_to_date", "paid_to_date", "current_due", "overdue", "retention_due")
 NO_CLIENT = "(no client)"
+BUCKET_PREFIX = "(not yet on a job) "  # per_job key of a client's invoices whose client is set by hand and whose job is not known: BUCKET_PREFIX + client
+
+
+def bucket_key(client: str | None) -> str | None:
+    """The per_job key of a client's "not yet on a job" bucket, None when no client is set."""
+    c = canon_client(client) if client else None
+    return BUCKET_PREFIX + c if c else None
+
+
+def bucket_client(name: str) -> str | None:
+    """The client a bucket key names, None for a job's name."""
+    return name[len(BUCKET_PREFIX):] if name.startswith(BUCKET_PREFIX) else None
 MATERIALS = {"materials_roofing", "materials_general"}
 
 
@@ -422,6 +434,14 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
         elif not key and d.get("project") in names and d.get("project") != NO_PROJECT:
             out[d["id"]] = None  # placed on a job earlier by a rule since withdrawn (the client's name): the link goes, the invoice sits under "not on a job"
     return out
+
+
+def client_of_job(job_name: str, docs: list[dict[str, Any]]) -> str | None:
+    """The client of a job, by the job's name as the app spells it, from the workbook rows; None when unknown."""
+    for j in directory(docs).values():
+        if j.get("name") == job_name:
+            return canon_client(j.get("client")) or None
+    return None
 
 
 def unread_on_job(unread: list[dict[str, Any]], jobs: dict[str, dict[str, Any]]) -> dict[int, str]:

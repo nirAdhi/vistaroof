@@ -262,6 +262,17 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Not yet on a job (2026-12-20).** An invoice whose client is known but whose job is not gets a ``client`` by hand
+(the document editor, "Set client…" on the "(no client)" page, or several at once). It then sits in that client's
+"Not yet on a job" list on the client's page: counted in the client's costs, in no project's cost, margin, progress
+or forecast, and no longer under "(no client)". A row is dragged onto a project (several at once with the
+checkboxes), or moved with "Move to job…", "Move selected", or the suggested-job chip when the document's own text
+or the supplier's other invoices name one of the client's jobs; a toast offers Undo. "Remove from job" on a project's
+list sends an invoice back to the bucket. Setting the client marks the row hand-edited, so syncs and re-links leave
+it. `PATCH /api/documents/bulk {ids, client?, project?}` moves several; `POST /api/documents/to-bucket {project,
+suppliers, dry_run}` (admin) moves the invoices parked on a catch-all job by hand whose supplier matches a pattern
+into the client's bucket — a dry run first, then `dry_run: false`.
+
 **Tenth pass (2026-12-19).** A "Subtotal" line below the total corrects the net only when the difference is VAT
 at an Irish rate; otherwise it is one section's subtotal (one site's share) and the invoice's net stands. Rows an
 older pass gave such a net are put back to the reader's answer and judged again. The split of one invoice over

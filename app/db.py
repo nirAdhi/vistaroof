@@ -161,7 +161,8 @@ _MIGRATIONS = {
                   ("text_refs", "TEXT"),  # job numbers / site codes found in the document's own text when it was read (app/jobs.py)
                   ("site_split", "TEXT"),  # JSON [{site, amount}] when one invoice covers several sites (textract.site_sections); "[]" = looked, one site
                   ("scan_version", "INTEGER"),  # which pass of the text scan (sync._scan_refs, SCAN_VERSION) last looked at the file
-                  ("project_read", "TEXT")],  # the site the reader itself named, kept when app/jobs.py writes the job's name into project
+                  ("project_read", "TEXT"),  # the site the reader itself named, kept when app/jobs.py writes the job's name into project
+                  ("client", "TEXT")],  # the client set by hand when the job is not known: the client's "not yet on a job" bucket (app/analytics.py)
     "sync_runs": [("source_ref", "INTEGER"), ("source_name", "TEXT"), ("force", "INTEGER DEFAULT 0"), ("message", "TEXT"),
                   ("removed", "INTEGER DEFAULT 0"), ("trigger", "TEXT"), ("files", "TEXT")],
 }
@@ -775,7 +776,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
 
 EDITABLE_FIELDS = {
     "doc_type", "direction", "counterparty", "counterparty_role", "document_number", "issue_date", "due_date",
-    "currency", "subtotal", "vat_amount", "total", "amount_paid", "payment_status", "category", "project", "summary",
+    "currency", "subtotal", "vat_amount", "total", "amount_paid", "payment_status", "category", "project", "summary", "client",
 }
 
 
@@ -844,7 +845,7 @@ _DOC_LIST_COLUMNS = ", ".join(
         "id", "source", "source_ref", "source_id", "name", "mime", "folder", "web_link", "size", "modified_at", "status", "error",
         "processed_at", "doc_type", "direction", "treatment", "sign", "counterparty", "counterparty_role", "document_number",
         "issue_date", "due_date", "currency", "subtotal", "vat_amount", "total", "net_amount", "amount_paid", "payment_status",
-        "category", "project", "summary", "confidence", "flags", "overridden", "uploaded_by", "model", "duplicate_of", "text_refs",
+        "category", "project", "summary", "confidence", "flags", "overridden", "uploaded_by", "model", "duplicate_of", "text_refs", "client",
     )
 ) + ", (SELECT x.name FROM documents x WHERE x.id = d.duplicate_of) AS duplicate_name"  # nosec B608 - constant fragment, no user input
 
@@ -866,7 +867,7 @@ def list_documents(filters: dict[str, Any]) -> list[dict[str, Any]]:
         where.append("COALESCE(d.issue_date, substr(d.modified_at, 1, 10)) >= ?"); vals.append(filters["date_from"])
     if filters.get("date_to"):
         where.append("COALESCE(d.issue_date, substr(d.modified_at, 1, 10)) <= ?"); vals.append(filters["date_to"])
-    for key in ("doc_type", "treatment", "status", "payment_status", "counterparty", "project"):  # fixed column names
+    for key in ("doc_type", "treatment", "status", "payment_status", "counterparty", "project", "client"):  # fixed column names
         if filters.get(key):
             where.append(f"d.{key} = ?"); vals.append(filters[key])  # nosec B608 - value is a bound parameter
     if not filters.get("status"):
@@ -904,7 +905,7 @@ def all_done_documents() -> list[dict[str, Any]]:
             """SELECT id, source_ref, source_id, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
                       counterparty_role, document_number, issue_date, due_date, currency, subtotal, vat_amount, total,
                       net_amount, amount_paid, payment_status, category, project, summary, confidence, flags, modified_at,
-                      model, duplicate_of, overridden, text_refs, site_split, project_read,
+                      model, duplicate_of, overridden, text_refs, site_split, project_read, client,
                       CASE WHEN model IN ('jobtable', 'jobsheet') THEN raw END AS raw
                FROM documents WHERE status='done'"""
         ).fetchall()  # raw only for the workbook rows (small: the parsed row), where the job's contract and margin live

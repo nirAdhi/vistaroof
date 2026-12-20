@@ -529,6 +529,65 @@ class DocumentPatch(BaseModel):
     category: str | None = Field(None, max_length=40)
     project: str | None = Field(None, max_length=200)
     summary: str | None = Field(None, max_length=1000)
+    client: str | None = Field(None, max_length=200)  # the client when the job is not known: the client's "not yet on a job" bucket
+
+
+class BulkPatch(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=2000)
+    client: str | None = Field(None, max_length=200)
+    project: str | None = Field(None, max_length=200)
+
+
+class ToBucket(BaseModel):
+    project: str = Field(..., min_length=1, max_length=200)  # the job the invoices sit on now
+    suppliers: str = Field(..., min_length=1, max_length=500)  # a pattern the supplier's name must match (case-insensitive regular expression, "|" for several)
+    client: str | None = Field(None, max_length=200)  # the client whose bucket takes them; the job's client when left out
+    dry_run: bool = True
+
+
+def _patch_one(row: dict[str, Any], changes: dict[str, Any]) -> None:
+    derived = extract.derive({**row, **changes})
+    db.update_document(row["id"], changes, {k: derived[k] for k in ("treatment", "sign", "net_amount")})
+
+
+@app.patch("/api/documents/bulk", dependencies=[Depends(require_login)])
+def patch_documents(patch: BulkPatch) -> dict[str, Any]:
+    """Several read documents moved at once: onto a job (``project``), into a client's bucket (``client`` with
+    ``project`` null), or out of a job (``project`` null). Each is stored with overridden=1, as a single edit is."""
+    changes = patch.model_dump(exclude_unset=True)
+    ids = changes.pop("ids")
+    if not changes:
+        raise HTTPException(400, "nothing to change: give client and/or project")
+    done = 0
+    for doc_id in ids:
+        row = db.get_document(doc_id)
+        if row is None or row["status"] != "done":
+            continue
+        _patch_one(row, changes)
+        done += 1
+    dedupe.refresh(); jobs.refresh()
+    return {"changed": done}
+
+
+@app.post("/api/documents/to-bucket", dependencies=[Depends(require_admin)])
+def move_to_bucket(req: ToBucket) -> dict[str, Any]:
+    """The invoices parked on a catch-all job by hand, moved into their client's "not yet on a job" bucket: those on
+    ``project`` whose supplier matches ``suppliers``. ``dry_run`` (the default) only lists them. Other hand-edited links
+    are not touched; the moved rows stay hand-edited."""
+    try:
+        rx = re.compile(req.suppliers, re.I)
+    except re.error as exc:
+        raise HTTPException(400, f"suppliers is not a valid pattern: {exc}") from exc
+    rows = [r for r in db.list_documents({"project": req.project, "status": "done", "limit": 10000}) if rx.search(r.get("counterparty") or "")]
+    client = req.client or jobs.client_of_job(req.project, db.all_done_documents())
+    if not client:
+        raise HTTPException(400, "the job names no client: give client")
+    if not req.dry_run:
+        for r in rows:
+            _patch_one(r, {"client": client, "project": None})
+        dedupe.refresh(); jobs.refresh()
+    return {"client": client, "moved" if not req.dry_run else "would_move": len(rows), "net": round(sum(float(r.get("net_amount") or 0) for r in rows), 2),
+            "documents": [{"id": r["id"], "name": r["name"], "counterparty": r.get("counterparty"), "net_amount": r.get("net_amount")} for r in rows]}
 
 
 @app.patch("/api/documents/{doc_id}", dependencies=[Depends(require_login)])
