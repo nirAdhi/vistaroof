@@ -53,7 +53,7 @@ from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import analytics, ask, backup, config, db, dedupe, demo, extract, gemini, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, previews, repair, settings, sources, sync, textract
+from . import analytics, ask, backup, config, db, dedupe, demo, extract, gemini, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, previews, repair, settings, sources, sync, templates, textract
 from .sources import FileMeta, open_source
 from .errors import ApiUnavailable
 
@@ -977,6 +977,35 @@ class SettingsPatch(BaseModel):
     backup_keep: int | None = Field(None, ge=1, le=100)
     llm_provider: str | None = Field(None, max_length=10)  # ollama | claude | gemini (default from .env)
     llm_fallback: str | bool | None = None  # second reader: "" | claude | gemini | ollama (True = claude); validated below
+
+
+class UnitMap(BaseModel):
+    client: str = Field("", max_length=200)
+    units: dict[str, str] = Field(default_factory=dict)  # {"ORDER 14": "C261", "6914 SYD": "C250"}
+
+
+@app.get("/api/admin/templates", dependencies=[Depends(require_admin)])
+def admin_templates() -> dict[str, Any]:
+    """The supplier templates loaded from templates/suppliers.yaml (and the errors in it), how many documents each
+    read, and the unit → job map."""
+    loaded, errors = templates.load()
+    counts = db.template_counts()
+    return {"path": str(templates.PATH), "errors": errors,
+            "templates": [{"id": t["id"], "supplier": t.get("supplier"), "documents": counts.get(t["id"], 0), "unit_map": bool(t.get("unit_map")),
+                           "rules": [k for k in ("job_ref", "amounts", "credit", "category", "overhead", "own_invoice", "purchase_order_if", "needs_review_if") if t.get(k)]} for t in loaded],
+            "unit_map": templates.unit_map()}
+
+
+@app.put("/api/admin/unit-map", dependencies=[Depends(require_admin)])
+def admin_unit_map(body: UnitMap) -> dict[str, Any]:
+    """The unit / order code → job map (a client's unit bills name the unit, not the job). Saving it sends the
+    client's documents, and those read with a template that uses the map, through the text pass again at the next
+    sync; a hand-edited row is left."""
+    units = {k.strip().upper(): v.strip() for k, v in body.units.items() if k.strip() and v.strip()}
+    templates.save_unit_map(body.client, units)
+    using = [t["id"] for t in templates.load()[0] if t.get("unit_map")]
+    stale = db.mark_scan_stale(body.client.strip() or None, using)
+    return {"client": body.client.strip(), "units": units, "rescan": stale}
 
 
 @app.put("/api/admin/settings", dependencies=[Depends(require_admin)])

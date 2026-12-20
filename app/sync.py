@@ -38,7 +38,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
-from . import categorise, config, db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, settings, textract
+from . import categorise, config, db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, settings, templates, textract
 from .sources import SUPPORTED_MIMES, FileContent, FileMeta, open_source
 
 log = logging.getLogger(__name__)
@@ -242,7 +242,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 16  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column; 15: a figure over a million; 16: the split over the repaired net, with its reason)
+SCAN_VERSION = 17  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column; 15: a figure over a million; 16: the split over the repaired net, with its reason; 17: supplier templates)
 
 
 def _doubtful(row: dict[str, Any], text: str) -> bool:
@@ -281,7 +281,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
     _set(phase="references", current_source=src["name"], current_source_id=src["id"],
          message=f"Finding job references in {len(todo)} files of {src['name']} read before…")
     _src_update(src["id"], phase="references")
-    done = found = failed = reread = 0
+    done = found = failed = reread = templated = 0
     first_failure: str | None = None
     fb = settings.llm_fallback_provider()
     fb_reader = fb if fb and fb != settings.llm_provider() and settings.provider_ready(fb) else None  # Gemini / Claude, when set and keyed
@@ -326,6 +326,17 @@ def _scan_refs(src: dict[str, Any]) -> int:
                 dated = extract.day_first_dates({"issue_date": row.get("issue_date"), "due_date": row.get("due_date"), "flags": []}, text)
                 if "date_day_first" in dated.get("flags", []):
                     db.set_dates(row["id"], dated.get("issue_date"), dated.get("due_date"))  # "01/04/26" is 1 April
+            if not row.get("overridden"):
+                try:
+                    tflags = json.loads(row.get("flags") or "[]")
+                except ValueError:
+                    tflags = []
+                base = {k: row.get(k) for k in ("doc_type", "direction", "treatment", "sign", "counterparty", "counterparty_role", "document_number", "issue_date", "due_date",
+                                                "currency", "subtotal", "vat_amount", "total", "net_amount", "category", "project", "summary", "client")}
+                tpl = templates.apply({**base, "flags": tflags}, text, row["name"], jd, invoice_job=db.job_of_invoice, is_company=extract.is_company, derive=extract.derive)
+                if tpl.get("template") and db.apply_template(row["id"], tpl):  # the supplier's own rules over the reader and the guards
+                    row = {**row, **{k: tpl.get(k) for k in ("doc_type", "treatment", "counterparty", "document_number", "subtotal", "vat_amount", "total", "net_amount", "category", "project")}}
+                    templated += 1
             split, split_note = None, None
             if row.get("treatment") in ("revenue", "expense"):
                 split = textract.site_sections(text, row.get("total"))
@@ -351,6 +362,8 @@ def _scan_refs(src: dict[str, Any]) -> int:
         done += 1
         found += 1 if refs else 0
     outcome = f"job references searched in {done} files of {src['name']} read before, found in {found}"
+    if templated:
+        outcome += f"; {templated} read with their supplier's template"
     if reread:
         outcome += f"; {reread} invoices whose figures the document did not confirm were read again by {fb_reader}"
     if failed:

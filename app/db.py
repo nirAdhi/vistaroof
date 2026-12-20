@@ -163,7 +163,9 @@ _MIGRATIONS = {
                   ("scan_version", "INTEGER"),  # which pass of the text scan (sync._scan_refs, SCAN_VERSION) last looked at the file
                   ("project_read", "TEXT"),  # the site the reader itself named, kept when app/jobs.py writes the job's name into project
                   ("client", "TEXT"),
-                  ("split_note", "TEXT")],  # why the text pass made no split by job of this invoice (jobs.line_split_why), shown as "Split?"  # the client set by hand when the job is not known: the client's "not yet on a job" bucket (app/analytics.py)
+                  ("split_note", "TEXT"),
+                  ("template", "TEXT"),  # the supplier template that read the document (templates/suppliers.yaml)
+                  ("template_from", "TEXT")],  # JSON {field: where the template took it from}, shown in the document panel  # why the text pass made no split by job of this invoice (jobs.line_split_why), shown as "Split?"  # the client set by hand when the job is not known: the client's "not yet on a job" bucket (app/analytics.py)
     "sync_runs": [("source_ref", "INTEGER"), ("source_name", "TEXT"), ("force", "INTEGER DEFAULT 0"), ("message", "TEXT"),
                   ("removed", "INTEGER DEFAULT 0"), ("trigger", "TEXT"), ("files", "TEXT")],
 }
@@ -273,7 +275,7 @@ def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if row is None:
         return None
     d = dict(row)
-    for key in ("flags", "line_items", "raw"):
+    for key in ("flags", "line_items", "raw", "template_from"):
         if d.get(key):
             try:
                 d[key] = json.loads(d[key])
@@ -340,7 +342,7 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='error') AS error_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='skipped') AS skipped_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status IN ('pending', 'processing')) AS waiting_count,
-                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 16) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
+                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 17) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
                FROM sources s ORDER BY s.position IS NULL, s.position, s.id"""  # the card order is the sync order (sync.start)
         ).fetchall()
         # the last run of each source, for the card's "100% complete · N read · finished at" line
@@ -641,6 +643,64 @@ def set_text_refs(doc_id: int, refs: str, site_split: list[dict[str, Any]] | Non
     _touch()  # the pages poll the ledger's version: a pass that places invoices must show
 
 
+def apply_template(doc_id: int, fields: dict[str, Any]) -> bool:
+    """A stored document read again with its supplier's template (templates.apply over the stored row): type,
+    supplier, number, date, figures, category, job reference, client and the template's trail written; a
+    hand-corrected row is left. Returns whether written."""
+    with connect() as conn:
+        row = conn.execute("SELECT overridden, client FROM documents WHERE id=?", (doc_id,)).fetchone()
+        if row is None or row["overridden"]:
+            return False
+        conn.execute(
+            """UPDATE documents SET doc_type=?, direction=?, treatment=?, sign=?, counterparty=?, counterparty_role=?, document_number=?,
+                      issue_date=COALESCE(?, issue_date), subtotal=?, vat_amount=?, total=?, net_amount=?, category=?, project=?, project_read=?,
+                      client=COALESCE(client, ?), flags=?, template=?, template_from=?, site_split=CASE WHEN ? IS NULL THEN site_split ELSE ? END
+               WHERE id=?""",
+            (fields.get("doc_type"), fields.get("direction"), fields.get("treatment"), fields.get("sign", 0), fields.get("counterparty"), fields.get("counterparty_role"),
+             fields.get("document_number"), fields.get("issue_date"), fields.get("subtotal"), fields.get("vat_amount"), fields.get("total"),
+             fields.get("net_amount") if fields.get("net_amount") is not None else fields.get("subtotal"), fields.get("category"), fields.get("project"), fields.get("project"),
+             fields.get("client"), json.dumps(fields.get("flags") or []), fields.get("template"), json.dumps(fields.get("template_from") or {}),
+             json.dumps(fields["site_split"]) if fields.get("site_split") else None, json.dumps(fields["site_split"]) if fields.get("site_split") else None, doc_id))
+    _touch()
+    return True
+
+
+def template_counts() -> dict[str, int]:
+    """{template id: documents read with it}."""
+    with connect() as conn:
+        return {r["template"]: r["n"] for r in conn.execute("SELECT template, COUNT(*) AS n FROM documents WHERE template IS NOT NULL GROUP BY template").fetchall()}
+
+
+def job_of_invoice(supplier: str, number: str) -> str | None:
+    """The job of a stored invoice by its number, from the same supplier: the job a credit memo credits."""
+    from . import jobs  # lazy: jobs imports db
+
+    with connect() as conn:
+        rows = conn.execute("SELECT project, counterparty FROM documents WHERE status='done' AND document_number=? COLLATE NOCASE AND project IS NOT NULL", (number,)).fetchall()
+    want = jobs.canon_supplier(supplier)
+    for r in rows:
+        if not want or jobs.canon_supplier(r["counterparty"]) == want:
+            return r["project"]
+    return None
+
+
+def mark_scan_stale(client: str | None, template_ids: list[str]) -> int:
+    """The next text pass reads these documents again (scan_version 0): a client's documents and those read with the
+    templates named — after the unit → job map changed. Hand-corrected rows are left. Returns how many."""
+    with connect() as conn:
+        marks = ["template IN (" + ",".join("?" * len(template_ids)) + ")"] if template_ids else []
+        vals: list[Any] = list(template_ids)
+        if client:
+            marks.append("client=?")
+            vals.append(client)
+        if not marks:
+            return 0
+        cur = conn.execute("UPDATE documents SET scan_version=0 WHERE status='done' AND overridden=0 AND (" + " OR ".join(marks) + ")", vals)  # nosec B608 - placeholders only
+        n = cur.rowcount
+    _touch()
+    return n
+
+
 def set_type(doc_id: int, fields: dict[str, Any], flag: str) -> bool:
     """A stored document's type, direction, treatment, sign, role, summary and figures as a text guard decided
     (quote → invoice); a hand-corrected row is left. Returns whether written."""
@@ -759,7 +819,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
                 doc_type=?, direction=?, treatment=?, sign=?, counterparty=?, counterparty_role=?,
                 document_number=?, issue_date=?, due_date=?, currency=?, subtotal=?, vat_amount=?, total=?,
                 net_amount=?, amount_paid=?, payment_status=?, category=?, project=?, summary=?, confidence=?,
-                flags=?, line_items=?, raw=?, text_refs=?, site_split=?
+                flags=?, line_items=?, raw=?, text_refs=?, site_split=?, template=?, template_from=?
                WHERE id=?""",
             (
                 now_iso(), model,
@@ -771,6 +831,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
                 fields.get("confidence"), json.dumps(fields.get("flags") or []),
                 json.dumps(fields.get("line_items") or []), json.dumps(fields.get("raw") or {}), fields.get("text_refs") if "text_refs" in fields else None,
                 json.dumps(fields.get("site_split") or []) if "site_split" in fields else None,
+                fields.get("template"), json.dumps(fields.get("template_from")) if fields.get("template_from") else None,
                 doc_id,
             ),
         )

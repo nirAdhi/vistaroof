@@ -13,6 +13,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+COPY templates ./templates
 RUN mkdir -p /data && chown -R ledger:ledger /app /data
 
 USER ledger

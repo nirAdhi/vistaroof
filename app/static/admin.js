@@ -451,6 +451,22 @@
     api("/api/config").then((c) => { $("#fullDashboard").checked = !!c.full_dashboard; $("#readFromYear").value = c.read_from_year || ""; }).catch(() => {});
     $("#readFromYear").addEventListener("change", (e) => run(api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ read_from_year: +e.target.value || 0 }) }), e.target.value ? `Documents before ${e.target.value} are left unread from the next sync` : "Every document is read"));
     $("#clearPreviews").style.display = p.files ? "" : "none";
+    api("/api/admin/templates").then((t) => {
+      const rows = t.templates.map((x) => `<li><b>${esc(x.id)}</b>${x.supplier ? ` — ${esc(x.supplier)}` : ""} · ${x.documents} document${x.documents === 1 ? "" : "s"}${x.unit_map ? " · uses the unit map" : ""} <span class="muted">(${x.rules.map((r) => r.replace(/_/g, " ")).join(", ")})</span></li>`).join("");
+      $("#templatesStatus").innerHTML = `${t.errors.length ? `<div class="missing">${t.errors.map(esc).join("<br>")}</div>` : ""}<div class="muted">${t.templates.length} template${t.templates.length === 1 ? "" : "s"} loaded from <code>${esc(t.path)}</code></div><ul style="margin:6px 0 0 18px">${rows}</ul>`;
+      $('#unitMapForm [name="client"]').value = t.unit_map.client || "";
+      $('#unitMapForm [name="units"]').value = Object.entries(t.unit_map.units || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
+    }).catch((e) => { $("#templatesStatus").innerHTML = `<span class="missing">${esc(e.message)}</span>`; });
+    $("#unitMapForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const units = {};
+      String(fd.get("units") || "").split(/\r?\n/).forEach((ln) => { const m = ln.match(/^\s*([^=]+?)\s*=\s*(.+?)\s*$/); if (m) units[m[1]] = m[2]; });
+      try {
+        const r = await api("/api/admin/unit-map", { method: "PUT", body: JSON.stringify({ client: fd.get("client") || "", units }) });
+        $("#unitMapStatus").textContent = `Saved ${Object.keys(r.units).length} code${Object.keys(r.units).length === 1 ? "" : "s"}; ${r.rescan} document${r.rescan === 1 ? "" : "s"} will go through the text pass at the next sync.`;
+      } catch (err) { $("#unitMapStatus").textContent = err.message; }
+    });
   }
   $("#fullDashboard").addEventListener("change", (e) => run(api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ full_dashboard: e.target.checked }) }), e.target.checked ? "Full dashboard on" : "Project tracker only (Jobs)"));
   $("#cachePreviews").addEventListener("change", (e) => run(api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ cache_previews: e.target.checked }) }), e.target.checked ? "Copies will be kept from now on" : "Copies disabled and deleted"));

@@ -40,7 +40,7 @@ from typing import Any
 
 import anthropic
 
-from . import config, gemini, images, modelout, ollama, settings, textract
+from . import config, db, gemini, images, modelout, ollama, settings, templates, textract
 from .errors import ApiUnavailable  # noqa: F401  (re-exported: sync and the tests use extract.ApiUnavailable)
 from .sources import FileContent, FileMeta
 
@@ -58,7 +58,7 @@ EXPENSE_CATEGORIES = [
     "materials_roofing", "materials_general", "equipment_purchase", "equipment_hire", "tools", "subcontractor",
     "labour_wages", "vehicle_fuel", "vehicle_other", "insurance", "scaffolding_access", "waste_disposal",
     "safety_ppe", "office_admin", "software_phone", "professional_fees", "marketing", "rent_utilities",
-    "tax_levies", "travel", "other",
+    "tax_levies", "travel", "overhead", "other",
 ]
 INCOME_CATEGORIES = [
     "roof_installation", "roof_repair", "roof_maintenance", "flat_roofing", "guttering_fascia", "cladding",
@@ -1159,8 +1159,10 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
     fields = apply_text_total(fields, text)
     fields = sanity_figures(fields)
     fields = category_from_text(fields, text)
-    fields["site_split"] = textract.site_sections(text, fields.get("total"))
     known = jobs.cached_directory()
+    fields = templates.apply(fields, text, meta.name, known, invoice_job=db.job_of_invoice, is_company=is_company, derive=derive)  # the supplier's own rules over the reader
+    if not fields.get("site_split"):
+        fields["site_split"] = textract.site_sections(text, fields.get("total"))
     if known:  # no jobs known yet (the workbook not read): left unsearched, the end of the sync searches it with the jobs known by then
         fields["text_refs"] = jobs.refs_in_text(text, jobs=known)
     return fields, model

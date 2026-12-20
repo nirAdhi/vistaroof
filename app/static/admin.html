@@ -234,6 +234,18 @@
         <p class="muted small">Off (recommended): a preview is fetched from the source every time it is opened and nothing is written to disk. On: the viewable copy is kept under <code>data/previews</code>.</p>
         <div class="actions"><button class="btn" id="clearPreviews">Delete stored copies</button></div>
       </div>
+      <div class="card" style="margin-bottom:14px" id="templatesCard">
+        <h3>Supplier templates</h3>
+        <p class="muted small">One small set of rules per supplier — how to recognise its documents, where the job reference sits, which labelled amounts are the net, VAT and total, what to ignore — in <code>templates/suppliers.yaml</code> on the server. Edit and save the file; it is reloaded when it changes, no rebuild. A template value overrides the reader; a hand edit overrides everything. The next sync's text pass applies new rules to the documents read before.</p>
+        <div id="templatesStatus" class="small"></div>
+        <h4 style="margin:14px 0 4px">Unit / order code → job</h4>
+        <p class="muted small">A client's unit bills name the unit or the order, not the job. One code per line, <code>CODE = C261</code> (the job number, or the job's name as the sheet spells it). Templates that use the map look the codes on their lines up here; several jobs on one invoice are split by line; a code the map does not know leaves the invoice in the client's "not yet on a job" list. Saving sends that client's documents through the text pass at the next sync.</p>
+        <form id="unitMapForm" class="form">
+          <label>Client whose unit bills these are <input name="client" placeholder="the client's name as the sheet spells it"></label>
+          <label>Codes <textarea name="units" rows="6" placeholder="ORDER 14 = C261&#10;6914 SYD = C250&#10;NRT080 = C249"></textarea></label>
+          <div class="actions"><button class="btn primary" type="submit">Save the map</button><span class="small" id="unitMapStatus"></span></div>
+        </form>
+      </div>
       <div class="card" style="margin-bottom:14px" id="backupCard">
         <h3>Backups</h3>
         <p class="muted small">Two kinds. <b>Application backup</b>: one zip with the database (every figure, setting, source and user), <code>documents.csv</code> and <code>summary.json</code> — seconds, no files from OneDrive. <b>Full backup</b>: the same plus every document file fetched again from SharePoint / OneDrive / Drive into a folder tree — takes a while, nothing on the sources is changed. Both land in the folder below (point it at a mounted USB / external drive) and can also be downloaded as a zip to save on a drive attached to this PC. Restore: stop the app, replace <code>data/ledger.db</code> with the one in the zip, start the app.</p>

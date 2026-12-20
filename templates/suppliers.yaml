@@ -1,0 +1,178 @@
+# Supplier templates: how to read one supplier's documents. Supplier rules only — no client, site or job names.
+# Edit and save; the app reloads the file when it changes (no rebuild). Each entry:
+#   id            short name kept on the document
+#   supplier      the supplier's name as the app should spell it
+#   match         how to recognise the document (any one rule holds): text (words on the letterhead), number_prefix,
+#                 vat_number, email_domain, iban, supplier (the reader's supplier name), file_name (regex),
+#                 company_issuer (the company's own name at the head: its own invoice)
+#   number        regex for the document number (group 1)
+#   job_ref       where the job reference sits, tried in order: {label: "Customer Reference"} (a labelled box, the value
+#                 on the same line or the next) or {regex: "...", name: "..."} (group 1)
+#   job_ref_strip regex removed from the reference first (a leading delivery-note number)
+#   job_ref_skip  values that mean "no job" (a yard code, a delivery-note reference)
+#   amounts       net / vat / total: the labels of the amount lines (the last such line wins); vat_zero: true (a UK or
+#                 EU supplier, a reverse-charge subcontractor); cost_is: net (the net is the cost, the total is after
+#                 a deduction)
+#   credit        when it is a credit note: number_prefix, number_regex, text (wording)
+#   credit_job_from_invoice  regex: the invoice number a credit note credits; the credit takes that invoice's job
+#   category      the usual cost category; category_unless: words in the lines that keep the reader's category
+#   ignore_from   regex: the text from here on is terms of sale, not read
+#   ignore_lines  regexes: lines not read (billed last time, a minimum-order clause)
+#   purchase_order_if  regexes: wording that makes it a purchase order (a commitment, not a cost)
+#   needs_review_if    regexes: wording that sends it to the "To check" list
+#   unit_map      true: the unit / order codes on the lines are looked up in the Admin page's unit → job map
+#   client_from_map  true: these are the map's client's unit bills — the client is set from the map even when no code is known
+#   overhead      true: a running cost of the company, category "overhead", shown under Overheads, not "not on a job"
+#   own_invoice   true: the company's own sales invoice — revenue, never a cost
+templates:
+  - id: iko
+    supplier: IKO Limited
+    match: {text: ["IKO Limited", "IKO Ltd"], number_prefix: ["SPI-", "SPCM-"], email_domain: ["iko.ie"]}
+    number: '(?i)\b(SP(?:I|CM)-\d{5,7})\b'
+    job_ref: [{label: "Customer Reference"}, {label: "Customer Ref"}]
+    amounts: {net: ["Sub-Total", "Sub Total", "Subtotal"], vat: ["Total VAT"], total: ["Total EUR Incl. VAT", "Total EUR Incl VAT", "Total Incl. VAT"]}
+    credit: {number_prefix: ["SPCM-"], text: ["Credit Memo"], why: "SPCM number / Credit Memo"}
+    credit_job_from_invoice: '(?i)\b(SPI-\d{5,7})\b'
+    category: materials_roofing
+
+  - id: max_fastener
+    supplier: Max Fastener Specialists Ltd
+    match: {text: ["MAX FASTENER SPECIALISTS", "Max Fastener"], email_domain: ["maxfastener.ie"]}
+    job_ref: [{label: "Your Ref"}, {label: "Job Ref"}]
+    amounts: {net: ["Total Net", "Net Total", "Goods Total", "Sub Total"], vat: ["VAT Total", "Total VAT", "VAT"], total: ["Total Due", "Invoice Total", "Grand Total", "Total"]}
+    category: materials_general
+
+  - id: bauder
+    supplier: Bauder Limited
+    match: {text: ["Bauder Ltd", "Bauder Limited", "BAUDER"], email_domain: ["bauder.ie", "bauder.co.uk"]}
+    number: '(?<!\d)([56]00\d{5})(?!\d)'
+    job_ref: [{label: "Project"}, {label: "Shipping address"}, {label: "Ship to"}]
+    amounts: {net: ["Total Net", "Net Amount", "Sub Total", "Subtotal"], vat: ["Total VAT", "VAT Amount", "VAT"], total: ["Total Amount", "Invoice Total", "Total Due", "Total"]}
+    credit: {number_regex: '^600\d{5}$', text: ["Credit Note"], why: "600… number / Credit Note"}
+    category: materials_roofing
+
+  - id: soprema
+    supplier: Soprema Ltd
+    match: {text: ["SOPREMA LTD", "SOPREMA LIMITED", "Soprema Ltd"], email_domain: ["soprema.ie", "soprema.com"]}
+    number: '(?i)INVOICE\s*No\.?\s*(5\d{4})\b'
+    job_ref: [{regex: '(?im)^\s*Ref\s*[:.]\s*(.+?)\s*$', name: "Ref line"}]
+    amounts: {net: ["Total ex. tax", "Total ex tax", "Total excl. tax"], vat: ["VAT"], total: ["Total incl. tax", "Total incl tax"]}
+    ignore_from: '(?i)(terms|conditions)\s+of\s+sale'
+    ignore_lines: ['(?i)deliveries\s+of\s+less\s+than', '(?i)^\s*page\s+\d+(\s*(of|/)\s*\d+)?\s*$']
+    category: materials_roofing
+    category_unless: ["skip", "waste", "disposal"]
+    unit_map: true
+
+  - id: bryko
+    supplier: Bryko Limited
+    match: {text: ["BRYKO", "Bagged Aggregates"], email_domain: ["bryko.ie"]}
+    job_ref: [{label: "Deliver To"}, {label: "Delivery Address"}, {label: "Deliver to"}]
+    amounts: {net: ["Net Total", "Total Net", "Goods", "Sub Total"], vat: ["VAT"], total: ["Total Due", "Invoice Total", "Total"]}
+    category: materials_general
+
+  - id: alupress
+    supplier: Alupress Ltd
+    match: {text: ["alupress ltd", "Alupress Limited"], email_domain: ["alupress.ie"]}
+    job_ref: [{label: "Reference"}, {label: "Your Reference"}]
+    job_ref_strip: '^\d{5}\s+'
+    job_ref_skip: ['^\s*DN\s*\d*\s*$', '^\s*\d{5}\s*$']
+    amounts: {net: ["Subtotal", "Sub Total"], vat: ["Total Tax", "Total VAT"], total: ["Total EUR", "Total"]}
+    category: materials_roofing
+
+  - id: abberanville
+    supplier: Abberanville Ltd Trading as Dublin Steel Pressings
+    match: {text: ["Abberanville", "Dublin Steel Pressings"], email_domain: ["dublinsteelpressings.ie"]}
+    job_ref: [{label: "Reference"}, {label: "Your Ref"}]
+    amounts: {net: ["Total Net", "Net Total", "Sub Total"], vat: ["Total VAT", "VAT"], total: ["Total", "Invoice Total"]}
+    category: materials_roofing
+    unit_map: true
+
+  - id: tj_omahony
+    supplier: TJ O'Mahony
+    match: {text: ["TJ O MAHONY", "TJ O'MAHONY", "T.J. O'Mahony"], email_domain: ["tjomahony.ie"]}
+    job_ref: [{label: "Your Reference"}, {label: "Your Ref"}]
+    amounts: {net: ["Total Goods", "Goods Total", "Net Total"], vat: ["Total VAT", "VAT"], total: ["Total Due", "Invoice Total", "Total"]}
+    category: materials_general
+
+  - id: fixfast
+    supplier: Fixfast Ltd
+    match: {text: ["FIXFAST", "Fixfast Ltd"], email_domain: ["fixfast.com"]}
+    date: '(?i)(?:invoice\s+date|date)\s*[:.]?\s*(\d{1,2}/\d{1,2}/\d{2,4})'
+    date_day_first: true
+    job_ref: [{label: "YOUR ORDER NO"}, {label: "Your Order No"}, {label: "Order No"}]
+    job_ref_skip: ['^\s*D\d{2}[A-Z]']
+    amounts: {net: ["TOTAL", "Total Goods", "Net"], vat_zero: true, why: "UK supplier, no Irish VAT"}
+    credit: {text: ["Credit Note"], why: "Credit Note"}
+    category: materials_general
+
+  - id: sedumextra
+    supplier: SedumExtra B.V.
+    match: {text: ["SedumExtra", "Verkoopfactuur"], email_domain: ["sedumextra.nl", "sedumextra.com"]}
+    job_ref: [{label: "Reference"}, {label: "Referentie"}, {label: "Delivery address"}, {label: "Afleveradres"}]
+    amounts: {net: ["Total excl. VAT", "Totaal excl. BTW", "Total excl VAT"], vat_zero: true, why: "EU supplier, reverse charge"}
+    category: materials_roofing
+
+  - id: nophadrain
+    supplier: Nophadrain B.V.
+    match: {text: ["NOPHADRAIN", "Nophadrain"], email_domain: ["nophadrain.com", "nophadrain.nl"]}
+    job_ref: [{label: "Your ref"}, {label: "Delivery address"}, {label: "Ship to"}]
+    amounts: {net: ["Net amount", "Total net", "Total excl. VAT", "Subtotal"], vat_zero: true, why: "EU supplier, reverse charge"}
+    purchase_order_if: ['(?i)\border\s+confirmation\b']
+    category: materials_roofing
+
+  - id: euro_quality_cladding
+    supplier: Euro Quality Cladding
+    match: {text: ["EURO QUALITY CLADDING", "Euro Quality Cladding"], email_domain: ["euroqualitycladding.ie"]}
+    number: '(?<!\d)(0{3,}\d{4,7})(?!\d)'
+    job_ref: [{label: "Customer Order"}, {label: "Cust Order"}, {label: "Your Order"}]
+    amounts: {net: ["NET", "Net Total", "Total Net"], vat: ["VAT", "Total VAT"], total: ["TOTAL", "Total Due", "Invoice Total"]}
+    category: materials_roofing
+    unit_map: true
+
+  - id: md_protect
+    supplier: MD Protect Safety Systems
+    match: {text: ["MD Protect", "MD PROTECT"], number_prefix: ["PRO026-"], email_domain: ["mdprotect.ie"]}
+    number: '(?i)\b(PRO\d{3}-\d{2,5})\b'
+    job_ref: [{label: "Cost Center"}, {label: "Cost Centre"}, {label: "File ID"}]
+    amounts: {net: ["Subtotal excl taxes", "Subtotal", "Sub Total"], vat: ["VAT"], total: ["Total EUR", "Total"]}
+    credit: {text: ["Credit Note", "Credit note"], why: "Credit Note"}
+    category: subcontractor
+
+  - id: moy
+    supplier: MOY Materials
+    match: {text: ["MOY Materials", "MOY MATERIALS"], email_domain: ["moymaterials.com", "moy.ie"]}
+    job_ref: [{label: "Shipping Address"}, {label: "Reference"}, {label: "Ship To"}]
+    amounts: {net: ["Untaxed Amount", "Untaxed"], vat: ["VAT", "Taxes"], total: ["Total"]}
+    needs_review_if: ['(?i)not\s+invoiced\s+in\s+error', '(?i)invoiced\s+in\s+error']
+    category: materials_roofing
+
+  - id: romat
+    supplier: Romat Construction Limited
+    match: {text: ["ROMAT CONSTRUCTION", "Romat Construction"]}
+    amounts: {net: ["SUBTOTAL", "Subtotal", "Sub Total", "TOTAL PAYABLE"], vat_zero: true, why: "subcontractor, VAT accounted for by the principal"}
+    category: subcontractor
+
+  - id: rainshield_vladmic
+    supplier: Rainshield Roofing Ltd
+    match: {text: ["Rainshield Roofing", "RAINSHIELD ROOFING", "Price work Silent Air"], supplier: ["Rainshield", "Vlad Mic"]}
+    amounts: {net: ["Subtotal", "Sub Total", "SUBTOTAL"], cost_is: net, why: "the total is after the 20 % RCT deduction"}
+    category: subcontractor
+    unit_map: true
+    client_from_map: true
+
+  - id: subcontractor_sheet
+    match: {text: ["Vat to be applied by the principal contractor", "VAT on this supply to be accounted for by the Principal Contractor", "to be accounted for by the principal contractor", "accounted for by the Principal Contractor"]}
+    amounts: {net: ["Gross Pay", "Invoice Total", "TOTAL PAYABLE", "Total Payable", "Invoice total"], vat_zero: true, why: "subcontractor, VAT accounted for by the principal"}
+    ignore_lines: ['(?i)included\s+in\s+the\s+last\s+invoice']
+    category: subcontractor
+    keep_type: true
+
+  - id: own_company
+    match: {company_issuer: true}
+    own_invoice: true
+
+  - id: overhead_suppliers
+    match: {supplier: ["Panda", "Starrus", "Flogas", "Flo Gas", "Goodwins", "Campion Insurance", "TaxAssist", "Blacknight", "Microsoft", "Apple Distribution", "SSE Airtricity", "Emerald Truck", "Frank Keane", "Erin Auto", "Costy Garage", "Perx", "Premier Inn", "Travelodge", "Holiday Inn", "Maldron", "Booking.com", "Airbnb"],
+            text: ["Panda Waste", "Starrus Eco", "Flogas", "Goodwins", "Campion Insurances", "TaxAssist Accountants", "Blacknight Solutions", "SSE Airtricity", "Emerald Truck & Van", "Frank Keane Volkswagen", "Erin Auto", "Costy Garage", "Perx Reward"]}
+    overhead: true
+    keep_type: true

@@ -129,7 +129,7 @@ EXPENSE_CATEGORIES = {
     "materials_roofing", "materials_general", "equipment_purchase", "equipment_hire", "tools", "subcontractor",
     "labour_wages", "vehicle_fuel", "vehicle_other", "insurance", "scaffolding_access", "waste_disposal",
     "safety_ppe", "office_admin", "software_phone", "professional_fees", "marketing", "rent_utilities",
-    "tax_levies", "travel", "other",
+    "tax_levies", "travel", "overhead", "other",
 }  # app/extract.py's list; an income category ("roof_installation") on a cost is the reader's mistake, not a type
 
 

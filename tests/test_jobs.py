@@ -296,12 +296,12 @@ def test_vat_is_taken_from_the_text_when_the_reader_gives_only_a_gross_total(mon
     settings.set_many({"company_name": "Vista Roofing Limited"})
     # the subtotal and VAT lines add up to the total
     fake.answers.append(_answer())
-    text = "FIXFAST INVOICE 4471 Job C274\nFixings 1,000.00\nSubtotal 1,000.00\nVAT @ 23% 230.00\nTotal 1,230.00\nVAT No IE1234567X"
+    text = "FIXCO INVOICE 4471 Job C274\nFixings 1,000.00\nSubtotal 1,000.00\nVAT @ 23% 230.00\nTotal 1,230.00\nVAT No IE1234567X"
     f, _ = extract.extract(_meta("fixfast.txt"), FileContent(mime="text/plain", text=text))
     assert (f["subtotal"], f["vat_amount"], f["total"], f["net_amount"]) == (1000, 230, 1230, 1000) and "vat_from_text" in f["flags"]
     # only a VAT rate is stated
     fake.answers.append(_answer(total=1135.0))
-    f, _ = extract.extract(_meta("fixfast2.txt"), FileContent(mime="text/plain", text="FIXFAST INVOICE 4472\nAll prices subject to VAT at 13.5%\nAmount due 1,135.00"))
+    f, _ = extract.extract(_meta("fixfast2.txt"), FileContent(mime="text/plain", text="FIXCO INVOICE 4472\nAll prices subject to VAT at 13.5%\nAmount due 1,135.00"))
     assert (f["subtotal"], f["vat_amount"], f["net_amount"]) == (1000, 135, 1000) and "vat_from_rate" in f["flags"]
     # a reverse-charge subcontractor invoice is all net
     fake.answers.append(_answer(total=5000.0, cost_category="subcontractor", counterparty="Joe Bloggs Roofing"))

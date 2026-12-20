@@ -141,7 +141,7 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
     """(totals, months, document rows) for the money documents of one job within the period: revenue, costs split
     materials / labour / other, quotes; revenue and costs by month; one row per document, newest first."""
     rows, months = [], {}
-    totals = {"revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "pipeline": 0.0}
+    totals = {"revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "overheads": 0.0, "pipeline": 0.0}
     for d in mine:
         if d.get("model") in jobs.SHEET_MODELS and not d.get("project"):
             continue  # the workbook's own sheets (the Retention sheet itself) are not documents of a job
@@ -166,6 +166,8 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
             totals["revenue"] += amt; group = "revenue"
         elif d["treatment"] == "expense":
             totals["expenses"] += amt; group = jobs.cost_group(d.get("category")); totals[group] += amt
+            if d.get("category") == "overhead":
+                totals["overheads"] += amt  # the company's running costs (a supplier template's "overhead"): within other costs, shown apart
         else:
             totals["pipeline"] += amt; group = "quotes"
         if ed and group in ("revenue", "materials", "labour", "other_costs"):
@@ -256,7 +258,7 @@ def _flag_vat_outliers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-REVIEW_FLAGS = ("needs_review", "total_tiny", "figure_outlier", "figure_huge", "duplicate_file", "duplicate_number", "supplier_unknown", "total_not_in_text",
+REVIEW_FLAGS = ("needs_review", "job_ambiguous", "total_tiny", "figure_outlier", "figure_huge", "duplicate_file", "duplicate_number", "supplier_unknown", "total_not_in_text",
                 "reread_rejected", "net_missing", "vat_missing_for_supplier", "net_from_supplier_rate", "decimal_restored", "vat_odd", "total_mismatch")
 
 

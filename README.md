@@ -262,6 +262,29 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**Supplier templates (2026-12-20).** One small set of rules per supplier in ``templates/suppliers.yaml``: how to
+recognise its documents (letterhead words, an invoice number prefix, a VAT number, an e-mail domain, an IBAN, the
+reader's supplier name, a file name, the company's own name at the head), where the job reference sits (a labelled
+box, a "Ref:" line; a leading delivery-note number stripped; values that mean no job), which labelled amounts are the
+net, the VAT and the total (the last such line wins; ``vat_zero`` for a UK or EU supplier or a reverse-charge
+subcontractor; ``cost_is: net`` when the total is after a deduction), which pages and lines to ignore (terms of sale,
+a minimum-order clause, a line billed last time), when it is a credit note (a number prefix or pattern, wording; a
+credit memo takes the job of the invoice it credits), its usual category (kept unless the lines say skip / waste),
+an "Order confirmation" as a purchase order, wording that sends it to the "To check" list, the company's own sales
+invoice as revenue, and the running-cost suppliers as ``overhead`` (shown apart as "Overheads" under the costs not
+on a job). The first template whose match rules hold wins; it is applied on a fresh read after the text guards and
+in the text pass over the stored rows (scan version 17); a template value overrides the reader, a hand edit
+overrides everything. The document panel shows the template and where each value came from ("Job from Customer
+Reference: C270 …"). The job reference is resolved in order: a job number → that job; a site name or code naming
+one job → that job; one naming several → not linked, marked "Job?"; nothing → no job (the client's "not yet on a
+job" list when the client is known). The file is reloaded when it changes, no rebuild; the Admin page's Data
+section lists the templates loaded, the errors in the file, and how many documents each read. No client data in the
+file: supplier rules only. **Unit → job map:** a client's unit bills name the unit or the order, not the job; the
+Admin page's map (``CODE = C261`` per line, with the client) is looked up by the templates marked ``unit_map``: one
+job → the job, several → split by line, none → the map's client, no job. Saving the map sends that client's
+documents and those read with such a template through the text pass at the next sync. The map starts empty.
+``GET /api/admin/templates`` and ``PUT /api/admin/unit-map`` behind it.
+
 **Eleventh pass (2026-12-20).** When the pass repairs an invoice's net, the split by job that follows stands its
 lines over the repaired net in the same pass, not the next. When no split is made, the reason is kept with the
 document (``split_note``) and shown in its facts as "Split?": no text in the file, no jobs on the sheet yet, no
