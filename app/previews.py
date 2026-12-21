@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config, db, images, settings, textract
-from .sources import FileContent, FileMeta, open_source
+from .sources import XLS_MIME, FileContent, FileMeta, open_source
 
 PREVIEW_DIR = config.DATA_DIR / "previews"
 EXT = {"application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "text/plain": "txt", "text/html": "html"}
@@ -93,7 +93,7 @@ def to_viewable(content: FileContent) -> tuple[bytes, str]:
         return content.data or b"", "application/pdf"
     if mime.startswith("image/"):
         return images.normalize(content.data or b"", mime)
-    if mime.endswith("wordprocessingml.document") or mime.endswith("spreadsheetml.sheet"):
+    if mime.endswith("wordprocessingml.document") or mime.endswith("spreadsheetml.sheet") or mime == XLS_MIME:
         from .extract import _office_to_text
 
         return (_office_to_text(content) or "").encode("utf-8"), "text/plain"

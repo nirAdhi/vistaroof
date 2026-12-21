@@ -39,14 +39,16 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from . import categorise, config, db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, settings, templates, textract
-from .sources import SUPPORTED_MIMES, FileContent, FileMeta, open_source
+from dataclasses import replace as dc_replace
+
+from .sources import SUPPORTED_MIMES, FileContent, FileMeta, is_generic_mime, open_source, retyped, sniff_mime
 
 log = logging.getLogger(__name__)
 
 _lock = threading.Lock()
 _state: dict[str, Any] = {
     "running": False, "phase": "idle", "message": "", "trigger": None, "current_source": None, "current_file": None,
-    "queue": [], "total": 0, "processed": 0, "skipped": 0, "errors": 0, "removed": 0, "recent_errors": [],
+    "queue": [], "total": 0, "processed": 0, "skipped": 0, "errors": 0, "waiting": 0, "removed": 0, "recent_errors": [],
     "last_finished_at": None, "last_watch_at": None, "stop_requested": False, "stop_reason": None,
     "current_source_id": None, "sources": {},  # per-source progress of the current run, see _src()
 }
@@ -91,7 +93,26 @@ _rerun: dict[int | None, bool] = {}  # source id -> force; None = all enabled so
 TRIGGER_WHY = {
     "watch": "SharePoint / Drive reported a change", "queued": "requested while the previous sync was running",
     "schedule": "automatic sync timer", "oauth": "just connected",
+    "retry": "files the reader could not take earlier are due another try",
 }
+EXCLUDED_PREFIX = "folder excluded: its name contains"  # Admin → Settings → "Skip folders whose name contains"
+UNKNOWN_BYTES_PREFIX = "unknown file type"  # served under a generic type, and the bytes are nothing the app reads
+DEFAULT_SKIP_FOLDER_WORDS = "supersed, superced, superceed"  # stems: "Superseded", "Superceded" and "Superceeded Copies" alike
+WORKBOOK_EXTENSIONS = (".xlsx", ".xlsm", ".xls", ".ods")
+
+
+def excluded_folder_word(folder: str) -> str | None:
+    """The first word of Admin → Settings → "Skip folders whose name contains" that the file's folder path carries
+    (blank = the default, superseded copies; "none" = nothing excluded)."""
+    raw = (settings.get("skip_folder_words", "") or "").strip() or DEFAULT_SKIP_FOLDER_WORDS
+    if raw.lower() == "none":
+        return None
+    low = (folder or "").lower()
+    for w in raw.split(","):
+        w = w.strip().lower()
+        if w and w in low:
+            return w
+    return None
 
 
 def status() -> dict[str, Any]:
@@ -144,10 +165,10 @@ def start(source_ids: list[int] | None = None, force: bool = False, wait: bool =
             return False
         _state.update({
             "running": True, "phase": "starting", "message": "Starting…", "trigger": trigger, "current_source": None,
-            "current_file": None, "queue": [s["name"] for s in sources], "total": 0, "processed": 0, "skipped": 0, "errors": 0,
+            "current_file": None, "queue": [s["name"] for s in sources], "total": 0, "processed": 0, "skipped": 0, "errors": 0, "waiting": 0,
             "removed": 0, "recent_errors": [], "stop_requested": False, "stop_reason": None, "current_source_id": None, "refs_outcome": None,
             "sources": {s["id"]: {"name": s["name"], "phase": "queued", "trigger": trigger, "total": 0, "checked": 0, "read": 0,
-                                  "unchanged": 0, "skipped": 0, "errors": 0, "to_read": 0, "reading": [], "recent": [], "started_at": None}
+                                  "unchanged": 0, "skipped": 0, "errors": 0, "waiting": 0, "to_read": 0, "reading": [], "recent": [], "started_at": None}
                         for s in sources},
         })
     if not sources:
@@ -216,6 +237,8 @@ def _run_all(sources: list[dict[str, Any]], force: bool, trigger: str) -> None:
             _scan_refs(src)
         reason = _state["stop_reason"]
         message = "Sync complete" if not _state["stop_requested"] else "Sync stopped" if reason == ADMIN_STOP else f"Sync stopped: {reason}"
+        if _state.get("waiting"):
+            message += f" · {_state['waiting']} file(s) wait for another try: the reader was busy or over its limit (1, 5, 15, then 60 min between tries)"
         if _state.get("refs_outcome"):
             message += " · " + _state["refs_outcome"]
         dedupe.refresh(); jobs.refresh()  # job-sheet invoices that double an invoice document are counted once
@@ -435,7 +458,7 @@ def _run_source(src: dict[str, Any], force: bool, trigger: str) -> None:
         files = list(source.list_files())
         # Photos last: on a small GPU the text model and the vision model cannot both stay loaded, and alternating
         # between them swaps models on every file (seconds each, and the swap counts against the file's timeout).
-        files.sort(key=lambda m: (not m.name.lower().endswith((".xlsx", ".xlsm", ".ods")), m.mime.startswith("image/")))  # workbooks first: the jobs they name are then known when the invoices are read
+        files.sort(key=lambda m: (not m.name.lower().endswith(WORKBOOK_EXTENSIONS), m.mime.startswith("image/")))  # workbooks first: the jobs they name are then known when the invoices are read
         _bump("total", len(files))
         _set(phase="processing", message=f"{len(files)} files in {src['name']}")
         _src_update(src["id"], phase="processing", total=len(files))
@@ -443,7 +466,7 @@ def _run_source(src: dict[str, Any], force: bool, trigger: str) -> None:
         base = dict(processed=_state["processed"], skipped=_state["skipped"], errors=_state["errors"])
         # Skipped files worth another look: photos / scans once a vision reader exists, and file types the app has
         # since learnt to read (a still-unsupported type is skipped again in a millisecond, no download involved).
-        retry = ("unsupported file type", "text file too large", BEFORE_START_PREFIX) + ((extract.NEEDS_VISION_PREFIX,) if extract.vision_available() else ())
+        retry = ("unsupported file type", "text file too large", BEFORE_START_PREFIX, EXCLUDED_PREFIX) + ((extract.NEEDS_VISION_PREFIX,) if extract.vision_available() else ())
         # (BEFORE_START_PREFIX: a file left unread for its year is looked at again every sync, cheaply, so lowering the start year reads it)
         # ("text file too large": the wording before spreadsheet rows were trimmed; such files may fit now)
         fb = settings.llm_fallback_provider()
@@ -453,7 +476,7 @@ def _run_source(src: dict[str, Any], force: bool, trigger: str) -> None:
         # The workbooks first, on their own, before the pool: the jobs they name must be known before any invoice
         # is read beside them (with several workers an invoice could otherwise be read while the sheets are
         # half written and be searched against a half-built job list).
-        books = [m for m in files if m.name.lower().endswith((".xlsx", ".xlsm", ".ods"))]
+        books = [m for m in files if m.name.lower().endswith(WORKBOOK_EXTENSIONS)]
         for meta in books:
             if _state["stop_requested"]:
                 break
@@ -548,8 +571,13 @@ def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[
     _src_bump(sid, "to_read"); _src_reading(sid, meta.name, True)
     result = "error"
     try:
-        if meta.mime not in SUPPORTED_MIMES:
+        if meta.mime not in SUPPORTED_MIMES and not is_generic_mime(meta.mime):
             db.mark_skipped(doc_id, f"unsupported file type ({meta.mime})")
+            _bump("skipped")
+            return (result := "skipped")
+        word = excluded_folder_word(meta.folder)
+        if word:  # a superseded copy of a workbook read beside the current one would count its jobs twice
+            db.mark_skipped(doc_id, f"{EXCLUDED_PREFIX} '{word}' (Admin → Settings)")
             _bump("skipped")
             return (result := "skipped")
         floor = settings.get_int("read_from_year", 0)
@@ -565,6 +593,16 @@ def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[
             return (result := "skipped")
         db.set_status(doc_id, "processing")
         content = textract.fetch_part(source, meta)
+        if meta.mime not in SUPPORTED_MIMES:  # served under a generic type: the file's own first bytes say what it is
+            real = "text/plain" if content.text is not None else sniff_mime(content.data or b"")
+            if real not in SUPPORTED_MIMES:
+                db.mark_skipped(doc_id, f"{UNKNOWN_BYTES_PREFIX} ({meta.mime}{f'; the bytes are {real}' if real else ''})")
+                _bump("skipped")
+                return (result := "skipped")
+            log.info("%s: served as %s, read as %s (from its first bytes)", meta.name, meta.mime, real)
+            meta = dc_replace(meta, mime=real)
+            content = retyped(content, real)
+            db.set_mime(doc_id, real)
         if textract.is_spreadsheet(content.mime):
             sheets = textract.workbook_sheets(content)
             if textract.should_split(sheets):
@@ -584,19 +622,24 @@ def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[
         _note_error(meta.name, str(exc))
         _abort(str(exc))
         return "error"
+    except extract.Temporary as exc:  # the reader was busy for the moment (5xx): the file waits, pending, with a growing pause
+        note = db.set_waiting(doc_id, str(exc))
+        _bump("waiting")
+        log.info("%s: %s", meta.name, note)
+        return (result := "waiting")
     except Exception as exc:
         msg = f"{type(exc).__name__}: {str(exc)[:400]}"
         if "quota" in msg.lower() or "resource_exhausted" in msg.lower():
-            db.set_status(doc_id, "pending", "waiting: the reader's quota is used up; the next sync tries again")  # not the file's fault, not counted
-            _bump("skipped")
-            return (result := "pending")
+            db.set_waiting(doc_id, "the reader's quota is used up")  # not the file's fault, not counted: tried again after the pause
+            _bump("waiting")
+            return (result := "waiting")
         attempts = db.mark_error(doc_id, msg)  # counted: after MAX_ATTEMPTS the sync stops retrying this file
         _note_error(meta.name, msg)
         log.warning("failed to read %s (attempt %d): %s", meta.name, attempts, msg)
         return "error"
     finally:
         _src_bump(sid, "checked")
-        _src_bump(sid, {"done": "read", "split": "read", "skipped": "skipped", "stopped": "skipped"}.get(result, "errors"))
+        _src_bump(sid, {"done": "read", "split": "read", "skipped": "skipped", "stopped": "skipped", "waiting": "waiting"}.get(result, "errors"))
         _src_reading(sid, meta.name, False, result)
 
 
@@ -889,6 +932,7 @@ def process_uploaded(src: dict[str, Any], files: list[tuple[str, bytes, str]]) -
 
 _scheduler_started = False
 LLM_STATUS_EVERY = 60  # seconds between checks of the document reader (Ollama reachability)
+RETRY_RUN_GAP = 60.0  # at least this long between two syncs started for files due another try
 MIN_WATCH_SECONDS = 10  # floor for watch_interval_seconds: one delta call per source per interval is cheap for us, not for Graph if faster
 
 
@@ -929,6 +973,7 @@ def start_scheduler() -> None:
 
     def loop() -> None:
         last_watch = last_full = time.monotonic()
+        last_retry = -RETRY_RUN_GAP
         last_llm = -LLM_STATUS_EVERY  # first check right away
         while True:
             time.sleep(15)
@@ -946,6 +991,11 @@ def start_scheduler() -> None:
                     changed = check_for_changes()
                     if changed:
                         start(changed, trigger="watch")
+                if not _state["running"] and time.monotonic() - last_retry >= RETRY_RUN_GAP:
+                    due = db.sources_with_due_retries()  # files a busy reader could not take, whose pause has passed
+                    if due:
+                        last_retry = time.monotonic()
+                        start(due, trigger="retry")
                 full_every = settings.get_int("auto_sync_minutes", 0)
                 if full_every > 0 and time.monotonic() - last_full >= full_every * 60:
                     last_full = time.monotonic()

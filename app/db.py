@@ -164,6 +164,8 @@ _MIGRATIONS = {
                   ("project_read", "TEXT"),  # the site the reader itself named, kept when app/jobs.py writes the job's name into project
                   ("client", "TEXT"),
                   ("split_note", "TEXT"),
+                  # a file the reader could not take for the moment (5xx, rate limit): when it is due another try, and how many pauses so far
+                  ("retry_after", "TEXT"), ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
                   ("template", "TEXT"),  # the supplier template that read the document (templates/suppliers.yaml)
                   ("template_from", "TEXT")],  # JSON {field: where the template took it from}, shown in the document panel  # why the text pass made no split by job of this invoice (jobs.line_split_why), shown as "Split?"  # the client set by hand when the job is not known: the client's "not yet on a job" bucket (app/analytics.py)
     "sync_runs": [("source_ref", "INTEGER"), ("source_name", "TEXT"), ("force", "INTEGER DEFAULT 0"), ("message", "TEXT"),
@@ -342,6 +344,8 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='error') AS error_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status='skipped') AS skipped_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status IN ('pending', 'processing')) AS waiting_count,
+                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'pending' AND d.retry_after IS NOT NULL) AS retry_waiting_count,
+                      (SELECT MIN(d.retry_after) FROM documents d WHERE d.source_ref = s.id AND d.status = 'pending' AND d.retry_after IS NOT NULL) AS retry_next,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 17) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
                FROM sources s ORDER BY s.position IS NULL, s.position, s.id"""  # the card order is the sync order (sync.start)
         ).fetchall()
@@ -482,8 +486,10 @@ def upsert_file_metadata(meta: dict[str, Any]) -> int:
             )
             return int(cur.lastrowid)
         conn.execute(
-            "UPDATE documents SET name=?, mime=?, folder=?, web_link=?, size=?, modified_at=?, status=CASE WHEN status='removed' THEN 'pending' ELSE status END WHERE id=?",
-            (meta["name"], meta["mime"], meta.get("folder"), meta.get("web_link"), meta.get("size"), meta.get("modified_at"), row["id"]),
+            # a type found from the file's own bytes (set_mime) outlives a listing that still serves the generic type
+            "UPDATE documents SET name=?, mime=CASE WHEN ? LIKE '%octet%' OR ?='' THEN COALESCE(mime, ?) ELSE ? END, folder=?, web_link=?, size=?, modified_at=?, "
+            "status=CASE WHEN status='removed' THEN 'pending' ELSE status END WHERE id=?",
+            (meta["name"], meta["mime"], meta["mime"], meta["mime"], meta["mime"], meta.get("folder"), meta.get("web_link"), meta.get("size"), meta.get("modified_at"), row["id"]),
         )
         return int(row["id"])
 
@@ -582,7 +588,7 @@ def needs_processing(doc_id: int, force: bool = False, retry_prefix: str | tuple
         retry_prefix = (retry_prefix,)
     with connect() as conn:
         row = conn.execute(
-            "SELECT status, error, modified_at, processed_modified_at, overridden, attempts FROM documents WHERE id=?", (doc_id,)
+            "SELECT status, error, modified_at, processed_modified_at, overridden, attempts, retry_after FROM documents WHERE id=?", (doc_id,)
         ).fetchone()
     if row is None:
         return False
@@ -590,6 +596,8 @@ def needs_processing(doc_id: int, force: bool = False, retry_prefix: str | tuple
         return False
     if force:
         return True
+    if row["status"] == "pending" and row["retry_after"] and row["retry_after"] > now_iso():
+        return False  # waiting to retry: the pause after a busy reader has not passed yet
     if row["status"] == "skipped" and retry_prefix and (row["error"] or "").startswith(tuple(retry_prefix)):
         return True
     if row["status"] == "error" and retry_errors and (row["error"] or "").startswith(tuple(retry_errors)):
@@ -777,7 +785,7 @@ def mark_error(doc_id: int, message: str) -> int:
         if attempts >= MAX_ATTEMPTS:
             message = f"{message[:380]} — gave up after {attempts} attempts; enter the figures by hand or use Re-read"
         conn.execute(
-            "UPDATE documents SET status='error', error=?, attempts=?, processed_at=?, processed_modified_at=modified_at WHERE id=?",
+            "UPDATE documents SET status='error', error=?, attempts=?, retry_after=NULL, retry_count=0, processed_at=?, processed_modified_at=modified_at WHERE id=?",
             (message[:500], attempts, now_iso(), doc_id),
         )
     return attempts
@@ -793,6 +801,66 @@ def reset_stuck_processing() -> int:
 TOO_SLOW_PREFIX = "reader too slow"  # ollama.TooSlow reasons start with this; such skips are retried up to MAX_ATTEMPTS
 
 
+RETRY_MINUTES = (1, 5, 15, 60)  # the pauses before a file a busy reader could not take is tried again; the last one repeats
+WAITING_PREFIX = "waiting to retry:"
+
+
+def set_waiting(doc_id: int, message: str) -> str:
+    """The reader was busy or over its limit (a 5xx, a rate limit): the file goes back to pending with the next pause of
+    ``RETRY_MINUTES`` before the sync looks at it again. Not an error, no attempt counted. Returns the note stored."""
+    from datetime import timedelta
+
+    with connect() as conn:
+        row = conn.execute("SELECT retry_count FROM documents WHERE id=?", (doc_id,)).fetchone()
+        n = (row["retry_count"] if row else 0) or 0
+        minutes = RETRY_MINUTES[min(n, len(RETRY_MINUTES) - 1)]
+        due = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        note = f"{WAITING_PREFIX} {message[:300]} — next try in {minutes} min"
+        conn.execute("UPDATE documents SET status='pending', error=?, retry_after=?, retry_count=? WHERE id=?", (note[:500], due, n + 1, doc_id))
+    return note
+
+
+_TEMPORARY_ERROR_SQL = ("(error LIKE '%Gemini API 5__:%' OR error LIKE '%UNAVAILABLE%' OR error LIKE '%Gemini API 429%' "
+                        "OR error LIKE '%QuotaExhausted%' OR error LIKE '%RESOURCE_EXHAUSTED%' OR error LIKE '%quota%')")
+
+
+def requeue_temporary_errors() -> int:
+    """Files an older build put in error because the reader was busy or over its limit are not failed files: back to
+    pending and due another try now. Run at start-up. Returns the count."""
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE documents SET status='pending', error=? || ' ' || substr(error, 1, 300), retry_after=?, retry_count=0, attempts=0 "  # nosec B608 - constant fragment
+            f"WHERE status='error' AND overridden=0 AND {_TEMPORARY_ERROR_SQL}",
+            (WAITING_PREFIX, now_iso()),
+        )
+        return cur.rowcount
+
+
+def retry_now(source_ref: int | None = None) -> int:
+    """Every file waiting for another try is made due now (Admin → "retry now"). Returns the count."""
+    with connect() as conn:
+        sql, vals = "UPDATE documents SET retry_after=? WHERE status='pending' AND retry_after IS NOT NULL", [now_iso()]
+        if source_ref is not None:
+            sql += " AND source_ref=?"; vals.append(source_ref)
+        return conn.execute(sql, vals).rowcount
+
+
+def sources_with_due_retries() -> list[int]:
+    """The enabled sources with a file whose pause has passed: the scheduler syncs them (trigger "retry")."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT d.source_ref FROM documents d JOIN sources s ON s.id = d.source_ref "
+            "WHERE s.enabled = 1 AND d.status='pending' AND d.retry_after IS NOT NULL AND d.retry_after <= ?", (now_iso(),)
+        ).fetchall()
+        return [r["source_ref"] for r in rows]
+
+
+def set_mime(doc_id: int, mime: str) -> None:
+    """The type found from the file's own bytes, kept so previews and re-reads know what the file is."""
+    with connect() as conn:
+        conn.execute("UPDATE documents SET mime=? WHERE id=?", (mime, doc_id))
+
+
 def mark_skipped(doc_id: int, reason: str, count: bool = False) -> int:
     """Skip a file with the reason. ``count`` (a model that did not finish in time) counts the attempt like an
     error, so the next syncs try it again a couple of times — the queue or a model swap may have been the cause —
@@ -804,7 +872,7 @@ def mark_skipped(doc_id: int, reason: str, count: bool = False) -> int:
             if attempts >= MAX_ATTEMPTS:
                 reason = f"{reason[:380]} — gave up after {attempts} attempts; enter the figures by hand or use Re-read"
         conn.execute(
-            "UPDATE documents SET status='skipped', error=?, attempts=?, processed_at=?, processed_modified_at=modified_at WHERE id=?",
+            "UPDATE documents SET status='skipped', error=?, attempts=?, retry_after=NULL, retry_count=0, processed_at=?, processed_modified_at=modified_at WHERE id=?",
             (reason[:500], attempts, now_iso(), doc_id),
         )
     return attempts
@@ -815,7 +883,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
     with connect() as conn:
         conn.execute(
             """UPDATE documents SET
-                status='done', error=NULL, attempts=0, processed_at=?, processed_modified_at=modified_at, model=?,
+                status='done', error=NULL, attempts=0, retry_after=NULL, retry_count=0, processed_at=?, processed_modified_at=modified_at, model=?,
                 doc_type=?, direction=?, treatment=?, sign=?, counterparty=?, counterparty_role=?,
                 document_number=?, issue_date=?, due_date=?, currency=?, subtotal=?, vat_amount=?, total=?,
                 net_amount=?, amount_paid=?, payment_status=?, category=?, project=?, summary=?, confidence=?,

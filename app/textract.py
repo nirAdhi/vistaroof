@@ -21,7 +21,7 @@ import logging
 import re
 
 from . import db
-from .sources import FileContent, FileMeta
+from .sources import XLS_MIME, FileContent, FileMeta
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ ODS_MIME = "application/vnd.oasis.opendocument.spreadsheet"
 
 
 def is_spreadsheet(mime: str) -> bool:
-    return mime.endswith("spreadsheetml.sheet") or mime == ODS_MIME
+    return mime.endswith("spreadsheetml.sheet") or mime == ODS_MIME or mime == XLS_MIME
 
 
 def workbook_sheets(content: FileContent) -> list[tuple[str, str]]:
@@ -93,6 +93,11 @@ def workbook_sheets(content: FileContent) -> list[tuple[str, str]]:
             if rows:
                 sheets.append((name, "\n".join(rows)))
         return sheets
+    if content.mime == XLS_MIME:
+        for name, rows in _xls_sheets(content.data):
+            if rows:
+                sheets.append((name, "\n".join(rows)))
+        return sheets
     import openpyxl
 
     wb = openpyxl.load_workbook(io.BytesIO(content.data), read_only=True, data_only=True)
@@ -102,6 +107,40 @@ def workbook_sheets(content: FileContent) -> list[tuple[str, str]]:
         if rows:  # an empty sheet adds nothing
             sheets.append((ws.title, "\n".join(rows)))
     return sheets
+
+
+def _xls_sheets(data: bytes) -> list[tuple[str, list[str]]]:
+    """(sheet name, rows as text) of an Excel 97-2003 workbook through xlrd; dates become dates, errors and blanks
+    nothing. A file xlrd cannot open (not an .xls after all, protected) is a ValueError: skipped with the reason."""
+    import xlrd
+
+    try:
+        wb = xlrd.open_workbook(file_contents=data, logfile=io.StringIO())
+    except Exception as exc:
+        raise ValueError(f"unreadable .xls file ({str(exc)[:120]})") from exc
+    out: list[tuple[str, list[str]]] = []
+    for ws in wb.sheets():
+        rows: list[str] = []
+        for r in range(ws.nrows):
+            vals = []
+            for c in range(ws.ncols):
+                cell = ws.cell(r, c)
+                v = cell.value
+                if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK, xlrd.XL_CELL_ERROR):
+                    v = None
+                elif cell.ctype == xlrd.XL_CELL_DATE:
+                    try:
+                        v = xlrd.xldate_as_datetime(v, wb.datemode)
+                    except Exception:  # a number formatted as a date that is no date
+                        pass
+                elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
+                    v = bool(v)
+                vals.append(v)
+            line = _cells(tuple(vals))
+            if line:
+                rows.append(line)
+        out.append((ws.name, rows))
+    return out
 
 
 def office_to_text(content: FileContent) -> str | None:

@@ -12,6 +12,7 @@ oauthlib==4.0.1          # transitive; pinned past CVE-2026-49272 (pip-audit 202
 pyasn1==0.6.5            # transitive; pinned past CVE-2026-119194..119197 (pip-audit 2026-11-08)
 python-docx==1.2.0
 openpyxl==3.1.5
+xlrd==2.0.2              # Excel 97-2003 (.xls) workbooks (app/textract.py)
 pillow==13.0.0
 pillow-heif==1.8.1
 python-multipart==0.0.32

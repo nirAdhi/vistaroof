@@ -115,6 +115,7 @@
             <label>Model for "Ask" <select name="ask_model"><option value="">Same as reading model</option></select></label>
             <label>Files read in parallel <input name="concurrency" type="number" min="1" max="10"></label>
             <label>Skip files larger than (MB) <input name="max_file_mb" type="number" min="1" max="100" step="1"></label>
+            <label>Skip folders whose name contains (comma-separated words; blank = superseded copies, which would count a workbook's jobs twice; "none" = skip nothing) <input name="skip_folder_words" placeholder="supersed, superced, superceed"></label>
             <label>Check Microsoft 365 / Google Drive for changes every (seconds, 0 = off, minimum 10; a check is one small request per folder and reads nothing unless a file changed) <input name="watch_interval_seconds" type="number" min="0" max="86400"></label>
             <label>Full re-scan of every source every (minutes, 0 = off) <input name="auto_sync_minutes" type="number" min="0" max="10080"></label>
           </div>

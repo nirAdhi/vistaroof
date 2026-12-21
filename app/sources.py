@@ -64,13 +64,14 @@ for _ext, _mime in (
 
 ODT_MIME = "application/vnd.oasis.opendocument.text"           # LibreOffice / OpenOffice Writer
 ODS_MIME = "application/vnd.oasis.opendocument.spreadsheet"    # LibreOffice / OpenOffice Calc
+XLS_MIME = "application/vnd.ms-excel"                          # Excel 97-2003 workbooks (.xls), read with xlrd
 SUPPORTED_MIMES = {
     "application/pdf",
     "image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/heif", "image/tiff", "image/bmp", "image/x-ms-bmp",
     "text/plain", "text/csv", "text/markdown",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    ODT_MIME, ODS_MIME,
+    ODT_MIME, ODS_MIME, XLS_MIME,
     GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES,
 }
 UPLOADABLE_MIMES = SUPPORTED_MIMES - {GOOGLE_DOC, GOOGLE_SHEET, GOOGLE_SLIDES}
@@ -109,6 +110,82 @@ class FileContent:
 
 def guess_mime(filename: str) -> str:
     return mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+
+# ---------------------------------------------------------------- a file's type from its own bytes
+GENERIC_MIMES = {"application/octet-stream", "binary/octet-stream", "application/unknown", "application/x-unknown", ""}
+
+
+def is_generic_mime(mime: str) -> bool:
+    """A type that says nothing about the file: SharePoint serves a file it cannot classify as octet-stream, and a
+    name without a known extension guesses the same. Such a file is fetched and its first bytes decide."""
+    low = (mime or "").lower()
+    return low in GENERIC_MIMES or "octet" in low
+
+
+_ZIP_KINDS = (  # the first entries of an Office / OpenDocument package name the kind
+    (b"xl/", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    (b"word/", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    (b"ppt/", "application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+    (ODS_MIME.encode(), ODS_MIME),
+    (ODT_MIME.encode(), ODT_MIME),
+)
+_OLE_KINDS = (  # stream names in an OLE2 compound file's directory (UTF-16), the Excel ones first
+    ("Workbook", XLS_MIME), ("Book", XLS_MIME), ("WordDocument", "application/msword"),
+    ("__substg1.0_", "application/vnd.ms-outlook"), ("PowerPoint Document", "application/vnd.ms-powerpoint"),
+)
+_BIFF_BOF = (b"\x09\x00", b"\x09\x02", b"\x09\x04", b"\x09\x08")  # BOF record of Excel 2.x to 8 BIFF streams
+
+
+def sniff_mime(data: bytes) -> str | None:
+    """The file's type from its own first bytes, for a file served under a generic type: %PDF, the PNG / JPEG / GIF /
+    WebP / TIFF / BMP signatures, a zip holding an Office or OpenDocument package, an OLE2 compound file (old Excel,
+    Word or Outlook, told apart by the stream names in its directory), a bare old-Excel BIFF stream, or plain text.
+    None when the bytes match nothing known."""
+    head = data[:16]
+    if head.startswith(b"%PDF"):
+        return "application/pdf"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head.startswith((b"II*\x00", b"MM\x00*")):
+        return "image/tiff"
+    if head.startswith(b"BM") and len(data) > 26 and data[14] in (12, 40, 52, 56, 108, 124):
+        return "image/bmp"
+    if head.startswith(b"PK\x03\x04"):
+        window = data[: 1 << 20]
+        if b"[Content_Types].xml" in window or b"mimetype" in window[:64]:
+            for marker, mime in _ZIP_KINDS:
+                if marker in window:
+                    return mime
+        return "application/zip"
+    if head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        for name, mime in _OLE_KINDS:
+            if name.encode("utf-16-le") in data:
+                return mime
+        return "application/x-ole-storage"
+    if head[:2] in _BIFF_BOF and len(head) >= 4 and head[3] == 0 and head[2] in (4, 6, 8, 16):
+        return XLS_MIME
+    sample = data[:4096]
+    if sample and b"\x00" not in sample:
+        try:
+            sample.decode("utf-8")
+            return "text/plain"
+        except UnicodeDecodeError:
+            pass
+    return None
+
+
+def retyped(content: FileContent, mime: str) -> FileContent:
+    """The same bytes under the type the sniff found; a text type gets its text decoded."""
+    if mime.startswith("text/") and content.text is None:
+        return FileContent(mime=mime, text=(content.data or b"").decode("utf-8", "replace"))
+    return FileContent(mime=mime, data=content.data, text=content.text)
 
 
 # ------------------------------------------------------------------ Google OAuth helpers

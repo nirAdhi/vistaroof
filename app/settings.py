@@ -53,7 +53,7 @@ from . import config, crypto, db
 SECRET_KEYS = {"anthropic_api_key", "gemini_api_key", "gemini_api_keys_extra", "smtp_password", "google_client_config", "ms_client_config", "admin_password_hash", "session_secret"}
 PUBLIC_KEYS = [
     "company_name", "company_address", "company_vat", "base_currency", "country", "extract_model", "extract_effort",
-    "ask_model", "concurrency", "max_file_mb", "auto_sync_minutes", "cache_previews", "gemini_model",
+    "ask_model", "concurrency", "max_file_mb", "skip_folder_words", "auto_sync_minutes", "cache_previews", "gemini_model",
     "backup_dir", "backup_every_hours", "backup_keep",
     "smtp_host", "smtp_port", "smtp_security", "smtp_user", "smtp_from", "alert_to", "alerts_enabled",
 ]

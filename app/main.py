@@ -89,6 +89,9 @@ async def _lifespan(_app: FastAPI):
     stuck = db.reset_stuck_processing()  # a restart mid-sync leaves rows 'processing'; they are simply read again
     if stuck:
         log.info("%d document(s) were left 'processing' by the last shutdown; back to pending", stuck)
+    requeued = db.requeue_temporary_errors()  # files once failed on a busy reader (5xx, rate limit) are due another try
+    if requeued:
+        log.info("%d document(s) in error from a busy reader are back to pending and due a retry", requeued)
     sync.start_scheduler()
     llm.refresh_in_background()  # populate the "document reader" status without delaying start-up
     repair.run_in_background()  # dates a stricter parser once rejected are recovered from the stored answers
@@ -955,6 +958,7 @@ class SettingsPatch(BaseModel):
     ask_model: str | None = Field(None, max_length=60)
     concurrency: int | None = Field(None, ge=1, le=10)
     max_file_mb: float | None = Field(None, ge=1, le=100)
+    skip_folder_words: str | None = Field(None, max_length=300)  # files in a folder whose path carries one of these words are left unread
     auto_sync_minutes: int | None = Field(None, ge=0, le=10080)
     watch_interval_seconds: int | None = Field(None, ge=0, le=86400)
     anthropic_api_key: str | None = Field(None, max_length=300)
@@ -1348,6 +1352,16 @@ def admin_refs_source(source_id: int) -> dict[str, Any]:
     except KeyError:
         raise HTTPException(404, "source not found")
     return {"started": started, "status": sync.status()}
+
+
+@app.post("/api/admin/retry-now", dependencies=[Depends(require_admin)])
+def admin_retry_now() -> dict[str, Any]:
+    """Files waiting for another try (the reader was busy or over its limit) are made due now, and a sync of their sources starts."""
+    _require_api_key()
+    n = db.retry_now()
+    due = db.sources_with_due_retries()
+    started = bool(due) and sync.start(due, trigger="retry")
+    return {"due": n, "sources": due, "started": started}
 
 
 @app.post("/api/admin/sources/{source_id}/sync", dependencies=[Depends(require_admin)])

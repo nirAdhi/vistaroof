@@ -121,6 +121,45 @@ def test_transient_503_is_retried(monkeypatch, fresh_db):
     assert fields["doc_type"] == "sales_invoice" and len(fake.requests) == 1
 
 
+def test_a_busy_gemini_puts_the_file_on_hold_and_tries_again_later(admin, fresh_db, monkeypatch, tmp_path):
+    """A 5xx that outlasts the retries is not the file's error: the file waits as pending ("waiting to retry"), the
+    Admin card counts it, a sync before its pause has passed leaves it alone (no request), "retry now" makes it due
+    and syncs it, and a file an older build put in error for such an answer is requeued at start-up."""
+    fake = FakeGemini()
+    install_fake_gemini(monkeypatch, fake)
+    folder = tmp_path / "Docs"
+    folder.mkdir()
+    for i in range(2):
+        (folder / f"INV-{i}.txt").write_text(INVOICE_TEXT, encoding="utf-8")
+    src = admin.post("/api/admin/sources", json={"kind": "local", "name": "Docs", "local_folder": str(folder)}).json()
+    fake.flaky_503 = 10 ** 6
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()
+    st = sync.status()
+    assert st["errors"] == 0 and st["processed"] == 0 and st["waiting"] == 2 and "wait for another try" in st["message"]
+    docs = admin.get("/api/documents?limit=100").json()
+    assert all(d["status"] == "pending" and d["error"].startswith("waiting to retry: Gemini API 503") and "next try in 1 min" in d["error"] for d in docs)
+    card = next(s for s in admin.get("/api/admin/sources").json() if s["id"] == src["id"])
+    assert card["retry_waiting_count"] == 2 and card["retry_next"] and card["error_count"] == 0
+    calls = len(fake.requests)
+    admin.post(f"/api/admin/sources/{src['id']}/sync"); wait_sync()  # the pause has not passed: untouched, no request made
+    assert len(fake.requests) == calls and sync.status()["processed"] == 0 and db.sources_with_due_retries() == []
+    fake.flaky_503 = 0
+    r = admin.post("/api/admin/retry-now").json()
+    assert r["due"] == 2 and r["started"] and r["sources"] == [src["id"]]
+    wait_sync()
+    docs = admin.get("/api/documents?limit=100").json()
+    assert all(d["status"] == "done" and d["error"] is None for d in docs) and sync.status()["trigger"] == "retry"
+    # the pause grows with each wait: 1, 5, 15, then 60 min
+    for minutes in (1, 5, 15, 60, 60):
+        assert f"next try in {minutes} min" in db.set_waiting(docs[0]["id"], "Gemini API 503: busy")
+    # a file the old build put in error for the same reason is requeued at start-up, due now
+    db.mark_error(docs[1]["id"], "RuntimeError: fallback reader Gemini: Gemini API 503: UNAVAILABLE The model is overloaded")
+    db.mark_error(docs[0]["id"], "RuntimeError: Ollama (small) did not return a valid answer")
+    assert db.requeue_temporary_errors() == 1
+    assert db.get_document(docs[1]["id"])["status"] == "pending" and db.get_document(docs[0]["id"])["status"] == "error"
+    assert db.sources_with_due_retries() == [src["id"]]
+
+
 def test_a_slow_answer_is_retried_once_then_a_per_file_error(monkeypatch, fresh_db):
     """A read timeout (large photo, slow moment at Google) is retried once; a second one is this file's error,
     not an outage that stops the run or fails the fallback for every file."""

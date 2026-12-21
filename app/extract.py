@@ -41,7 +41,7 @@ from typing import Any
 import anthropic
 
 from . import config, db, gemini, images, modelout, ollama, settings, templates, textract
-from .errors import ApiUnavailable  # noqa: F401  (re-exported: sync and the tests use extract.ApiUnavailable)
+from .errors import ApiUnavailable, Temporary  # noqa: F401  (re-exported: sync and the tests use extract.ApiUnavailable / extract.Temporary)
 from .sources import FileContent, FileMeta
 
 log = logging.getLogger(__name__)
@@ -232,7 +232,7 @@ def build_content_blocks(meta: FileMeta, content: FileContent) -> list[dict[str,
         except Exception as exc:  # unreadable / unsupported encoding
             raise ValueError(f"could not read image ({exc})")
         blocks.append({"type": "image", "source": {"type": "base64", "media_type": img_mime, "data": _b64(data)}})
-    elif mime.endswith("wordprocessingml.document") or mime.endswith("spreadsheetml.sheet") or mime.startswith("application/vnd.oasis.opendocument."):
+    elif mime.endswith("wordprocessingml.document") or textract.is_spreadsheet(mime) or mime.startswith("application/vnd.oasis.opendocument."):
         text = _office_to_text(content)
         if not text or not text.strip():
             raise ValueError("no text found in office document")

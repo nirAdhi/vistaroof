@@ -262,6 +262,25 @@ rests. The page shows each key masked with how long it rests. "Forget the extra 
 main key alone once the backlog is read. With one key nothing changes. The extra keys are stored
 encrypted like the main one and travel only in the ``x-goog-api-key`` header.
 
+**A busy reader is not a failed file (2026-12-21).** A 5xx from Gemini that outlasts the retries, or a quota
+answer, is not the file's error and no attempt is used up: the file goes back to pending as "waiting to retry", with a
+growing pause before the next try (1, 5, 15, then 60 minutes), and a sync inside the pause leaves it alone. The
+scheduler starts a sync of its own (trigger "retry") when a pause has passed, the source card counts the files waiting
+with the next time, and "retry now" makes them all due at once. Files an older build put in error for such an answer
+are requeued at start-up.
+
+**A file's type from its own bytes (2026-12-21).** SharePoint serves a file it cannot classify as octet-stream, as
+does a name without a known extension. Such a file is fetched and its first bytes decide: PDF, PNG / JPEG / GIF / WebP /
+TIFF / BMP, a zip holding an Office or OpenDocument package, an OLE2 file (old Excel, Word, Outlook), a bare old-Excel
+stream, or plain text. The type found stays on the document across listings. Bytes matching nothing known are skipped
+as "unknown file type". Excel 97-2003 workbooks (.xls) are read through xlrd, sheet by sheet like .xlsx, and sort
+first with the other workbooks.
+
+**Excluded folders (2026-12-21).** Admin → Settings → "Skip folders whose name contains": a file whose folder path
+carries one of the words is left unread with the reason "folder excluded". Blank means the default, the stems
+"supersed, superced, superceed" (a superseded copy of a job-summary workbook read beside the current one would count
+its jobs twice); "none" excludes nothing. Changing the words takes effect at the next sync without a download.
+
 **Supplier templates (2026-12-20).** One small set of rules per supplier in ``templates/suppliers.yaml``: how to
 recognise its documents (letterhead words, an invoice number prefix, a VAT number, an e-mail domain, an IBAN, the
 reader's supplier name, a file name, the company's own name at the head), where the job reference sits (a labelled

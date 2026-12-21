@@ -12,7 +12,7 @@ null branch flattened).
 
 Failures that no retry fixes raise ``errors.ApiUnavailable`` subclasses so the sync stops with one
 message: ``KeyRejected`` (400 API_KEY_INVALID / 403), ``ModelMissing`` (404), ``QuotaExhausted``
-(429 after retries). 5xx are retried, then raised as a per-file RuntimeError.
+(429 after retries). 5xx are retried, then raised as ``errors.Temporary``: the file waits and is tried again later.
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 
 from . import config
-from .errors import ApiUnavailable
+from .errors import ApiUnavailable, Temporary
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +100,8 @@ def _request(method: str, path: str, key: str, body: dict[str, Any] | None = Non
             continue
         if resp.status_code == 429:
             raise QuotaExhausted(f"Gemini quota or rate limit exhausted ({detail[:160]}). Wait, or raise the quota in Google AI Studio, then sync again.")
+        if resp.status_code >= 500:  # Google's side is busy or down for the moment: not this file's fault, not an attempt used up
+            raise Temporary(f"Gemini API {resp.status_code}: {detail[:300]}")
         raise RuntimeError(f"Gemini API {resp.status_code}: {detail[:300]}")
     raise RuntimeError("Gemini API: no response")  # pragma: no cover - loop always returns or raises
 

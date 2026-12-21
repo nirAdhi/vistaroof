@@ -8,3 +8,9 @@ class ApiUnavailable(RuntimeError):
 
     ``sync`` stops the whole run on the first one (one clear message, the touched files go back to
     pending) instead of recording the same error on every file."""
+
+
+class Temporary(RuntimeError):
+    """The reader could not take the request right now (a 5xx or a rate limit that outlasted the retries) and will
+    be able to later. The file is not in error and no attempt is counted: it waits as pending, with a growing
+    pause (1, 5, 15, then 60 minutes) before the sync tries it again."""
