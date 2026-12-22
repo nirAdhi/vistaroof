@@ -684,7 +684,7 @@ def set_overhead_group(doc_id: int, group: str | None, by: str) -> bool:
         row = conn.execute("SELECT overhead_group_by FROM documents WHERE id=?", (doc_id,)).fetchone()
         if row is None or (by != "hand" and row["overhead_group_by"] == "hand"):
             return False
-        conn.execute("UPDATE documents SET overhead_group=?, overhead_group_by=? WHERE id=?", (group, by if group else None, doc_id))
+        conn.execute("UPDATE documents SET overhead_group=?, overhead_group_by=? WHERE id=?", (group, by, doc_id))  # a hand that cleared the group is a hand too: the rules stay away
     _touch()
     return True
 
