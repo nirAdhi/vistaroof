@@ -1208,3 +1208,22 @@ def test_a_place_word_shared_by_two_jobs_names_or_addresses_names_neither():
     ])
     assert jd2["260"]["place"] >= {"navan", "meath"} and "navan" in jd2["262"]["place"] and jd2["221"]["place"] == {"oakfield", "developments"}
     assert jobs.job_of_line("Day work Navan 2 men 480.00", jd2) is None and jobs.job_of_line("Riverside 2 men 480.00", jd2) == "262"
+
+
+def test_a_pdfs_descriptions_scattered_among_header_words_and_a_bare_iban_still_pair_with_the_amounts():
+    """The sheet's own layout read column by column: the two descriptions come after the Gross Pay line and the
+    closing words, split by the lone words "Invoice" and "Description" and by a bare IBAN, and the first amount's
+    description comes last. "x 4nr" pairs the second amount; the one description left pairs with the amount left."""
+    from app import jobs
+    jd = {"c274": {"key": "c274", "name": "St Fintan's Lodge (job 274)", "words": {"fintan", "lodge"}, "code": None, "client": "Oakfield Developments"},
+          "c278": {"key": "c278", "name": "Millfield Navan (job 278)", "words": {"millfield", "navan"}, "code": None, "client": "Pinecroft Builders"}}
+    text = ("Invoice No:\nDate:08.10.2026\nCompany: Someone\nAddress: 12 Some Road\nSome Estate\nDublin 15\nPhone No: 0871234567\nGmail someone@example.com\n"
+            "VAT No: 1234567AB\nBank Acc No:\nInvoice To: Own Roofing LTD.\nUnit Price Subtotal\n8.986,00€             8.986,00€\n650,00€                2.600,00€\n"
+            "VAT on this supply to be accounted for by the Principal Contractor. Gross Pay €11.586,00\nThank You for your Business.\nMillfield Navan x 4nr dormers\n"
+            "Invoice\nIE29AIBK93115212345678\nDescription\nSt. Fintas Lodge - High Roof PVC\n")
+    parts, why = jobs.line_split_why(text, 11586.0, 11586.0, jd)
+    assert why is None and parts == [{"site": "St Fintan's Lodge (job 274)", "amount": 8986.0, "job": "c274"}, {"site": "Millfield Navan (job 278)", "amount": 2600.0, "job": "c278"}]
+    assert jobs._not_a_job_line("IE29AIBK93115212345678") and jobs._not_a_job_line("Bank Acc No: 12345678") and not jobs._not_a_job_line("Day work Navan 2 men 480.00")
+    # no quantity clue and a stray line between the descriptions: the lines naming a job pair in order
+    text = "8.986,00€ 8.986,00€\n2.600,00€ 2.600,00€\nGross Pay 11.586,00€\nSt. Fintas Lodge - High Roof PVC\nDublin 15 office\nMillfield Navan dormers\n"
+    assert [p["job"] for p in jobs.line_split(text, 11586.0, 11586.0, jd)] == ["c274", "c278"]

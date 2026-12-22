@@ -458,7 +458,18 @@
       $("#templatesStatus").innerHTML = `${t.errors.length ? `<div class="missing">${t.errors.map(esc).join("<br>")}</div>` : ""}<div class="muted">${t.templates.length} template${t.templates.length === 1 ? "" : "s"} loaded from <code>${esc(t.path)}</code></div><ul style="margin:6px 0 0 18px">${rows}</ul>`;
       $('#unitMapForm [name="client"]').value = t.unit_map.client || "";
       $('#unitMapForm [name="units"]').value = Object.entries(t.unit_map.units || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
+      $('#placeMapForm [name="places"]').value = Object.entries(t.place_map || {}).map(([k, v]) => `C${k} = ${v}`).join("\n");
     }).catch((e) => { $("#templatesStatus").innerHTML = `<span class="missing">${esc(e.message)}</span>`; });
+    $("#placeMapForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const places = {};
+      String(new FormData(e.target).get("places") || "").split(/\r?\n/).forEach((ln) => { const m = ln.match(/^\s*([^=]+?)\s*=\s*(.+?)\s*$/); if (m) places[m[1]] = m[2]; });
+      try {
+        const r = await api("/api/admin/place-words", { method: "PUT", body: JSON.stringify({ places }) });
+        const n = Object.keys(r.places).length;
+        $("#placeMapStatus").textContent = `Saved place words for ${n} job${n === 1 ? "" : "s"}; ${r.rescan} document${r.rescan === 1 ? "" : "s"} will go through the text pass at the next sync.`;
+      } catch (err) { $("#placeMapStatus").textContent = err.message; }
+    });
     $("#unitMapForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);

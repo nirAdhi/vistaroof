@@ -1014,7 +1014,20 @@ def admin_templates() -> dict[str, Any]:
     return {"path": str(templates.PATH), "errors": errors,
             "templates": [{"id": t["id"], "supplier": t.get("supplier"), "documents": counts.get(t["id"], 0), "unit_map": bool(t.get("unit_map")),
                            "rules": [k for k in ("job_ref", "amounts", "credit", "category", "overhead", "own_invoice", "purchase_order_if", "needs_review_if") if t.get(k)]} for t in loaded],
-            "unit_map": templates.unit_map()}
+            "unit_map": templates.unit_map(), "place_map": jobs.place_map()}
+
+
+class PlaceMap(BaseModel):
+    places: dict[str, str] = Field(default_factory=dict)  # {"C260": "Navan"}
+
+
+@app.put("/api/admin/place-words", dependencies=[Depends(require_admin)])
+def admin_place_map(body: PlaceMap) -> dict[str, Any]:
+    """Extra place words per job (a town a job's site is in that the sheet does not mention): a word of one job's
+    name that is another job's place names neither on its own. Saving sends every money document through the text
+    pass again at the next sync; a hand-edited row is left."""
+    places = jobs.save_place_map(body.places)
+    return {"places": places, "rescan": db.mark_all_scan_stale()}
 
 
 @app.put("/api/admin/unit-map", dependencies=[Depends(require_admin)])

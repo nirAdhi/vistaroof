@@ -206,3 +206,26 @@ def test_the_overheads_card_the_filter_and_a_group_set_by_hand_that_nothing_over
     # the group cleared by hand stays cleared; a hand edit of the figures leaves the group alone
     assert admin.patch(f"/api/documents/{a}", json={"overhead_group": None, "total": 500.0}).json()["overhead_group"] is None
     assert db.get_document(a)["overridden"] == 1 and db.get_document(a)["total"] == 500.0
+
+
+def test_the_admins_place_words_make_a_town_shared_by_two_jobs_name_neither(admin, fresh_db):
+    """Admin → "Job → extra place words": a job named for a town, another job's site in that town that the sheet does
+    not mention. With the town set on the other job, a line carrying the town alone names neither; the full site
+    name still names its job. Saving sends the money documents through the text pass again."""
+    from app import db, jobs
+    docs = [{"id": 1, "model": "jobtable", "project": "Clonmore Navan (job 221)", "counterparty": "Oakfield Developments", "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": "C221", "sheet": "Retention"}},
+            {"id": 2, "model": "jobtable", "project": "Boyne Weir (job 260)", "counterparty": "Pinecroft Builders", "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": "C260", "sheet": "Retention"}}]
+    assert jobs.job_of_line("Day work Navan 2 men 480.00", jobs.directory(docs)) == "221"
+    r = admin.put("/api/admin/place-words", json={"places": {"C260": " Navan ", "job 999": "Nowhere", "": "x", "C221": ""}})
+    assert r.status_code == 200 and r.json()["places"] == {"260": "Navan", "999": "Nowhere"}
+    assert admin.get("/api/admin/templates").json()["place_map"] == {"260": "Navan", "999": "Nowhere"}
+    jd = jobs.directory(docs)
+    assert jd["260"]["place"] == {"navan", "pinecroft", "builders"} and "navan" not in jobs.unique_words(jd)
+    assert jobs.job_of_line("Day work Navan 2 men 480.00", jd) is None
+    assert jobs.job_of_line("Clonmore Navan 2 men 480.00", jd) == "221" and jobs.job_of_line("Boyne Weir Navan Blk D 240.00", jd) == "260"
+    jobs.cached_directory()
+    assert "Navan" in jobs._directory_cache[1]  # the readers' cached directory is rebuilt when the map changes
+    admin.put("/api/admin/place-words", json={"places": {}})
+    jobs.cached_directory()
+    assert jobs.place_map() == {} and "Navan" not in jobs._directory_cache[1]
+    assert db.mark_all_scan_stale() == 0  # nothing stored here to send through the pass

@@ -298,7 +298,7 @@ def line_split_why(text: str | None, total: float | None, net: float | None, job
 
 
 _SKIP_LINE = re.compile(r"\s*(?:sub\s*-?\s*)?total\b|\s*(?:invoice|inv|page|date|tel|ref|order|account|iban|bic|to|from|bill)\b", re.I)
-_BANK_LINE = re.compile(r"\b(?:iban|bic|swift|sort\s*code|account\s*(?:no|nr|number)|a/c|tel|phone|mobile|mob|fax|vat\s*(?:no|nr|number|reg\w*)|pps|tax\s*(?:ref|reg\w*)|e-?mail)\b", re.I)
+_BANK_LINE = re.compile(r"\b(?:iban|bic|swift|sort\s*code|acc(?:ount)?\.?\s*(?:no|nr|number)|a/c|tel|phone|mobile|mob|fax|vat\s*(?:no|nr|number|reg\w*)|pps|tax\s*(?:ref|reg\w*)|e-?mail)\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b", re.I)  # the last: an IBAN written bare ("IE29AIBK93115212345678")
 
 
 def _not_a_job_line(line: str) -> bool:
@@ -314,6 +314,8 @@ _FOOT_LINE = re.compile(r"\b(?:gross\s+pay|total\s+payable|amount\s+payable|bala
 _ONLY_FIGURES = re.compile(r"[\d.,\-€£$%x×*|:/\s]|\b(?:eur|euro|gbp|nr|no|qty|hrs?|hours?|each|pcs?|units?)\b", re.I)
 _QTY = re.compile(r"(?:\bx\s*(\d+)\b|\b(\d+)\s*(?:nr|no|x|pcs?|units?|each)\b)", re.I)
 _DATE_LINE = re.compile(r"^\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s*$")
+_HEADER_WORDS = {"invoice", "description", "descriptions", "qty", "quantity", "unit", "price", "subtotal", "total", "amount", "date", "item", "items",
+                 "details", "rate", "hours", "hrs", "days", "net", "vat", "gross", "pay", "ref", "reference", "number", "code", "company", "address", "name"}
 _FOOT_TEXT = re.compile(r"\b(?:thank|thanks|regards|payment|payments|due|terms|please|signed|signature|yours|sincerely|bank|cheque|transfer|paid|within|days|contact|queries|query|question|questions|e&oe|errors|omissions)\b", re.I)
 
 
@@ -330,7 +332,8 @@ def _paired_lines(lines: list[str], job_dir: dict[str, dict[str, Any]], uniq: di
     if len(amount_only) < 2:
         return lines
     first = amount_only[0]
-    descs = [i for i, ln in enumerate(lines) if i > first and i not in amount_only and textract.line_amount(ln) is None and len(site_words(ln)) >= 1
+    descs = [i for i, ln in enumerate(lines) if i > first and i not in amount_only and textract.line_amount(ln) is None
+             and any(w.isalpha() and w not in _HEADER_WORDS for w in site_words(ln))  # a plain word of its own: "Description", "Invoice", a bare IBAN are none
              and not _not_a_job_line(ln) and not _FOOT_TEXT.search(ln)]  # anywhere after the first amount; the sheet's own total and its closing words are no description
     if len(descs) < 2:
         return lines
@@ -358,6 +361,10 @@ def _paired_lines(lines: list[str], job_dir: dict[str, dict[str, Any]], uniq: di
     for i in amount_only:  # the rest in order: the first descriptions still free, as many as there are amounts
         if i not in pairing:
             left = [j for j in descs if j not in pairing.values()]
+            free = sum(1 for a in amount_only if a not in pairing)
+            if len(left) > free:  # more descriptions than amounts: the ones naming a job over stray lines
+                named = [j for j in left if job_of_line(lines[j], job_dir, uniq)]
+                left = named or left
             if left:
                 pairing[i] = left[0]
     if len(pairing) < 2:
@@ -372,6 +379,35 @@ def _paired_lines(lines: list[str], job_dir: dict[str, dict[str, Any]], uniq: di
     return out
 
 
+PLACE_KEY = "job_places"  # settings: JSON {"260": "Navan", ...} — words that are a job's place too, set by hand on the Admin page
+
+
+def place_map() -> dict[str, str]:
+    """The extra place words the admin gave jobs: {job key: "Navan, Meath"}. A job named for a town, when another
+    job's site is in that town the sheet does not mention, gets the town here; the town then names neither job on
+    its own."""
+    import json
+    from . import settings
+    try:
+        data = json.loads(settings.get(PLACE_KEY, "") or "{}")
+    except ValueError:
+        data = {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(data, dict) else {}
+
+
+def save_place_map(places: dict[str, str]) -> dict[str, str]:
+    """Store the map, the jobs keyed as the directory keys them ("C260", "job 260" and "260" alike)."""
+    import json
+    from . import settings
+    out: dict[str, str] = {}
+    for k, v in places.items():
+        key = ref_from(k) or k.strip()
+        if key and v.strip():
+            out[key] = " ".join(v.split())
+    settings.set_many({PLACE_KEY: json.dumps(out)})
+    return out
+
+
 _directory_cache: tuple[float, str, dict[str, dict[str, Any]]] | None = None
 
 
@@ -380,7 +416,8 @@ def cached_directory() -> dict[str, dict[str, Any]]:
     thousands of files and the workbook's jobs do not change between two of them)."""
     global _directory_cache
     import time
-    stamp = f"{config.DB_PATH}|{db.ledger_version()}"
+    from . import settings
+    stamp = f"{config.DB_PATH}|{db.ledger_version()}|{settings.get(PLACE_KEY, '')}"
     if _directory_cache is None or _directory_cache[1] != stamp:
         _directory_cache = (time.monotonic(), stamp, directory(db.all_done_documents()))
     return _directory_cache[2]
@@ -551,6 +588,9 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for j in jobs.values():
         if j.get("code") and seen.get(j["code"]) != j["key"]:
             j["code"] = None  # shared by two jobs: not a way to tell them apart
+    for key, words in place_map().items():  # the admin's place words: "Navan" for a job the sheet does not put in Navan
+        if key in jobs:
+            jobs[key]["place"] |= site_words(words) - jobs[key]["words"]
     return jobs
 
 

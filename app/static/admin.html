@@ -246,6 +246,12 @@
           <label>Codes <textarea name="units" rows="6" placeholder="ORDER 14 = C261&#10;6914 SYD = C250&#10;NRT080 = C249"></textarea></label>
           <div class="actions"><button class="btn primary" type="submit">Save the map</button><span class="small" id="unitMapStatus"></span></div>
         </form>
+        <h4 style="margin:14px 0 4px">Job → extra place words</h4>
+        <p class="muted small">A job named for a town, when another job's site is in that town and the sheet does not say so: give that other job the town here, one job per line, <code>C260 = Navan</code>. A word that is one job's name and another job's place then names neither on its own, and a subcontractor's line carrying it alone goes to "other lines"; the full site name still names its job. Saving sends every supplier invoice through the text pass at the next sync.</p>
+        <form id="placeMapForm" class="form">
+          <label>Place words <textarea name="places" rows="4" placeholder="C260 = Navan&#10;C221 = Navan, Meath"></textarea></label>
+          <div class="actions"><button class="btn primary" type="submit">Save the place words</button><span class="small" id="placeMapStatus"></span></div>
+        </form>
       </div>
       <div class="card" style="margin-bottom:14px" id="backupCard">
         <h3>Backups</h3>

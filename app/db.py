@@ -717,6 +717,16 @@ def job_of_invoice(supplier: str, number: str) -> str | None:
     return None
 
 
+def mark_all_scan_stale() -> int:
+    """The next text pass reads every money document again (the place words changed: the split of every sheet may
+    change). Hand-corrected rows are left. Returns how many."""
+    with connect() as conn:
+        cur = conn.execute("UPDATE documents SET scan_version=0 WHERE status='done' AND overridden=0 AND treatment IN ('expense', 'revenue')")
+        n = cur.rowcount
+    _touch()
+    return n
+
+
 def mark_scan_stale(client: str | None, template_ids: list[str]) -> int:
     """The next text pass reads these documents again (scan_version 0): a client's documents and those read with the
     templates named — after the unit → job map changed. Hand-corrected rows are left. Returns how many."""
@@ -941,7 +951,7 @@ EDITABLE_FIELDS = {
 
 
 MANUAL_MODEL = "manual"  # ``documents.model`` for figures typed in by a person (a file no reader could read)
-SCAN_VERSION = 20  # the text pass the source cards count stale rows against: kept equal to sync.SCAN_VERSION (a test checks)
+SCAN_VERSION = 21  # the text pass the source cards count stale rows against: kept equal to sync.SCAN_VERSION (a test checks)
 SHEET_SEP = "#sheet:"  # source_id of a sheet document = "<file id>#sheet:<sheet name>" (textract.sheet_ref / split_ref)
 
 
