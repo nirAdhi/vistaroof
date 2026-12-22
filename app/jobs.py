@@ -101,7 +101,7 @@ def close_word(word: str, words: set[str], ratio: float = 0.8) -> bool:
     return any(len(w) >= 5 and abs(len(w) - len(word)) <= 2 and SequenceMatcher(None, word, w).ratio() >= ratio for w in words)
 
 
-def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]], fuzzy: bool = False) -> str | None:
+def _by_site_name(text: str | None, jobs: dict[str, dict[str, Any]], fuzzy: bool = False) -> str | None:
     """The one job whose description the text names: every telling word of the description is in the text (or the
     text's own words are all in the description, two or more of them). None unless exactly one job fits. With
     ``fuzzy`` the text's words may be run together ("Park west" for "Parkwest") or spelt a little wrong (at least
@@ -531,7 +531,53 @@ def superseded(docs: list[dict[str, Any]]) -> set[int]:
     return {i for i, sheet, copy in rows if newest[sheet][2:] != copy[2:]}
 
 
+_dir_memo: list[tuple[Any, str, dict[str, dict[str, Any]]]] = []
+DIR_ENTRIES = 6
+
+
 def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """``_directory_build`` once per document list object (and the place words set by hand): every page of one
+    request, and every request on the same cached list, shares the one directory. The last few lists are kept."""
+    global _dir_memo
+    from . import settings
+    places = settings.get(PLACE_KEY, "")
+    for m in _dir_memo:
+        if m[0] is docs and m[1] == places:
+            return m[2]
+    built = _directory_build(docs)
+    _dir_memo = [m for m in _dir_memo if m[0] is not docs][-(DIR_ENTRIES - 1):] + [(docs, places, built)]
+    return built
+
+
+_site_memo: list[tuple[Any, dict[tuple[str | None, bool], str | None]]] = []  # per directory object: {(text, fuzzy): the job}
+SITE_MEMO_DIRS = 4
+SITE_MEMO_TEXTS = 60000
+
+
+def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]], fuzzy: bool = False) -> str | None:
+    """``_by_site_name`` once per (directory object, text): a directory is built once per document list and the
+    same file names, folders and reader's sites are matched against it by every page."""
+    global _site_memo
+    for entry in _site_memo:
+        if entry[0] is jobs:
+            table = entry[1]
+            break
+    else:
+        table = {}
+        _site_memo = _site_memo[-(SITE_MEMO_DIRS - 1):] + [(jobs, table)]
+    key = (text, fuzzy)
+    try:
+        return table[key]
+    except KeyError:
+        pass
+    value = _by_site_name(text, jobs, fuzzy)
+    if len(table) >= SITE_MEMO_TEXTS:
+        table.clear()
+    table[key] = value
+    return value
+
+
+def _directory_build(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """{job key: {key, name, client, contract, quoted_margin}} from the job records and turnover figures the
     workbooks gave (model jobtable / jobsheet). The contract is the latest year sheet's contract total (contract
     plus variations) when there is one, else the job record's total; the quoted margin the latest sheet's budget

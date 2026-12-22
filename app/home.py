@@ -283,8 +283,16 @@ def _candidates(d: dict[str, Any], job_dir: dict[str, dict[str, Any]], pool: dic
 
 def inbox(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The invoices waiting for a decision, each with one plain question and the jobs it may belong to (the ones its
-    words name first, then the supplier's usual jobs with this client, then the client's live jobs; four at most)."""
+    words name first, then the supplier's usual jobs with this client, then the client's live jobs; four at most).
+    Built once per document list (``analytics._memo``): Home and the inbox page share it. Read, never changed."""
+    return analytics._memo("inbox", docs, (settings.get(jobs.PLACE_KEY, ""), settings.get("unit_jobs", "")), lambda: _inbox_build(docs))
+
+
+def _inbox_build(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     job_dir = jobs.directory(docs)
+    by_name = {j["name"]: j for j in job_dir.values()}
+    years_of = {k: max((int(y) for y in (j.get("sheets") or {})), default=0) for k, j in job_dir.items()}
+    pool_order: dict[int, list[dict[str, Any]]] = {}  # a client's jobs sorted newest sheet first, once per pool
     lines = db.line_items_for([d["id"] for d in docs if d.get("treatment") == "expense" and (d.get("client") or "job_ambiguous" in (d.get("flags") or []) or d.get("split_note"))])
     names = {j["name"] for j in job_dir.values()}
     latest_year = max((int(y) for j in job_dir.values() for y in (j.get("sheets") or {})), default=0)
@@ -294,7 +302,7 @@ def inbox(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     placed: dict[tuple[str, str | None], dict[str, int]] = defaultdict(lambda: defaultdict(int))  # (supplier, client) → {job: invoices}
     for d in docs:
         if d.get("treatment") == "expense" and d.get("project") in names and d.get("counterparty"):
-            cj = next((j for j in job_dir.values() if j["name"] == d["project"]), None)
+            cj = by_name.get(d["project"])
             placed[(jobs.canon_supplier(d["counterparty"]), jobs.canon_client((cj or {}).get("client")))][d["project"]] += 1
     items: list[dict[str, Any]] = []
     for d in docs:
@@ -323,8 +331,12 @@ def inbox(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if job not in options:
                 options.append(job)
         if kind == "bucket":
-            for j in sorted(pool.values(), key=lambda j: (-(max((int(y) for y in (j.get("sheets") or {})), default=0)), j["name"])):
-                if j["name"] not in options and (latest_year == 0 or latest_year in {int(y) for y in (j.get("sheets") or {})}):
+            ordered = pool_order.get(id(pool))
+            if ordered is None:
+                ordered = pool_order[id(pool)] = [j for k, j in sorted(pool.items(), key=lambda kj: (-years_of.get(kj[0], 0), kj[1]["name"]))
+                                                  if latest_year == 0 or latest_year in {int(y) for y in (j.get("sheets") or {})}]
+            for j in ordered:
+                if j["name"] not in options:
                     options.append(j["name"])
         if kind == "split" and d.get("project") in names and d["project"] not in options:
             options.append(d["project"])
@@ -344,7 +356,7 @@ def inbox(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             m = _CODE.search(" ".join(t for t in (d.get("name"), d.get("summary"), refs, d.get("project_read")) if t))
             code = m.group(1).upper() if m else None
         items.append({"id": d["id"], "kind": kind, "supplier": supplier, "amount": amount, "date": when, "client": client,
-                      "question": question, "ref": refs or None, "what": what_for(d, lines.get(d["id"], [])), "options": [{"job": n, "name": _short_name(n), "code": code_of(next((j for j in job_dir.values() if j["name"] == n), {"name": n}))} for n in options],
+                      "question": question, "ref": refs or None, "what": what_for(d, lines.get(d["id"], [])), "options": [{"job": n, "name": _short_name(n), "code": code_of(by_name.get(n, {"name": n}))} for n in options],
                       "suggested": options[0] if named else None, "reusable_code": code, "web_link": d.get("web_link"),
                       "previous": {"project": d.get("project"), "client": d.get("client"), "category": d.get("category")}})
     order = {"bucket": 0, "ambiguous": 1, "split": 2}

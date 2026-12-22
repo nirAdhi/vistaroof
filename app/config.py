@@ -85,6 +85,7 @@ ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 PROVIDERS = ("ollama", "claude", "gemini")
 PROVIDER_LABELS = {"ollama": "Ollama", "claude": "Claude", "gemini": "Gemini"}
 LLM_PROVIDER = (os.getenv("LLM_PROVIDER", "ollama").strip().lower() or "ollama")
+SYNC_WORKER = os.getenv("SYNC_WORKER", "0").strip() in ("1", "true", "yes")  # the sync, the file reading and the readers run in a separate low-priority process (app/worker.py), started by the web process
 AUTO_REFS = os.getenv("AUTO_REFS", "1").strip() != "0"  # the scheduler starts the job-reference search by itself (off in the tests: they drive it)
 if LLM_PROVIDER not in PROVIDERS:
     raise RuntimeError(f"LLM_PROVIDER must be one of {', '.join(PROVIDERS)}, not {LLM_PROVIDER!r}")

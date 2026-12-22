@@ -38,7 +38,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
-from . import categorise, config, db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, overheads, settings, templates, textract
+from . import cache, categorise, config, db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, overheads, settings, templates, textract
 from dataclasses import replace as dc_replace
 
 from .sources import SUPPORTED_MIMES, FileContent, FileMeta, is_generic_mime, open_source, retyped, sniff_mime
@@ -54,6 +54,170 @@ _state: dict[str, Any] = {
 }
 RECENT_FILES = 8  # names of the last files read per source (card: "recently read: …")
 
+# ------------------------------------------------------------------ the worker process
+# With SYNC_WORKER=1 (the Docker image) the sync, the file reading and the readers run in app/worker.py, a separate
+# low-priority process the web process starts. The web's sync functions then only ask: a request row in the
+# worker_requests table, which the worker takes within a second. Progress travels the other way through the runtime
+# table: the worker writes a snapshot of ``_state`` (``_publish``) and a heartbeat; ``status()`` reads them.
+IS_WORKER = False  # set by app/worker.py in the worker process
+STATE_KEY = "sync_state"
+HEARTBEAT_KEY = "worker_heartbeat"
+HEARTBEAT_EVERY = 5.0  # seconds between the worker's heartbeats
+WORKER_DEAD_AFTER = 30.0  # no heartbeat for this long: the worker is not running
+REPROCESS_WAIT = 240.0  # the web waits this long for the worker's re-read of one document
+_published_at = 0.0
+_flushed_at = 0.0
+_published_lock = threading.Lock()
+SHARED_FLUSH_EVERY = 5.0  # seconds between bumps of the shared revision during a run: the web's page caches live that long while files are read
+_snap_cache: tuple[float, dict[str, Any]] | None = None
+
+
+def worker_mode() -> bool:
+    """This process asks a worker instead of doing the work itself: the web process when SYNC_WORKER is set."""
+    return config.SYNC_WORKER and not IS_WORKER
+
+
+def _snapshot() -> dict[str, Any]:
+    with _lock:
+        snap = dict(_state)
+        snap["recent_errors"] = list(_state["recent_errors"])[-10:]
+        snap["queue"] = list(_state["queue"])
+        snap["sources"] = {sid: {**e, "reading": list(e["reading"]), "recent": list(e["recent"])} for sid, e in _state["sources"].items()}
+    return snap
+
+
+def _publish(force: bool = False) -> None:
+    """The worker writes its progress for the web process: at most twice a second, at once when ``force`` (a run
+    starts or ends). Also bumps the shared revision when this process wrote figures since the last time."""
+    global _published_at
+    if not IS_WORKER:
+        return
+    now = time.monotonic()
+    with _published_lock:
+        if not force and now - _published_at < 0.5:
+            return
+        _published_at = now
+    try:
+        db.runtime_set(STATE_KEY, _snapshot())
+        flush_shared(force)
+    except Exception:  # pragma: no cover - the snapshot is best effort; the next one follows within a second
+        log.debug("sync state not published", exc_info=True)
+
+
+def flush_shared(force: bool = False) -> None:
+    """The worker's writes reach the web process's caches through the shared revision: at once when a run starts or
+    ends or a request was served (``force``), else at most every ``SHARED_FLUSH_EVERY`` seconds, so the pages are
+    not rebuilt for every file a sync reads."""
+    global _flushed_at
+    now = time.monotonic()
+    with _published_lock:
+        if not force and now - _flushed_at < SHARED_FLUSH_EVERY:
+            return
+        _flushed_at = now
+    db.flush_shared()
+
+
+def _fresh(stamp: str | None, within: float) -> bool:
+    if not stamp:
+        return False
+    try:
+        from datetime import datetime
+        then = datetime.fromisoformat(stamp)
+    except ValueError:
+        return False
+    return (datetime.now(then.tzinfo) - then).total_seconds() < within
+
+
+def _remote_snapshot() -> dict[str, Any]:
+    """The worker's last snapshot, read at most every two seconds (the Admin page polls, every request logs it)."""
+    global _snap_cache
+    now = time.monotonic()
+    c = _snap_cache
+    if c is not None and now - c[0] < 2.0:
+        return c[1]
+    snap, _at = db.runtime_get(STATE_KEY)
+    _hb, hb_at = db.runtime_get(HEARTBEAT_KEY)
+    alive = _fresh(hb_at, WORKER_DEAD_AFTER)
+    snap = dict(snap) if isinstance(snap, dict) else {**_idle_state()}
+    if snap.get("running") and not alive:
+        snap.update({"running": False, "phase": "failed", "message": "The worker process stopped; the app restarts it and the sync is picked up where it was"})
+    snap["worker"] = {"alive": alive, "seen_at": hb_at}
+    snap["pending_requests"] = db.pending_requests()
+    _snap_cache = (now, snap)
+    return snap
+
+
+def _idle_state() -> dict[str, Any]:
+    return {"running": False, "phase": "idle", "message": "", "trigger": None, "current_source": None, "current_file": None,
+            "queue": [], "total": 0, "processed": 0, "skipped": 0, "errors": 0, "waiting": 0, "removed": 0, "recent_errors": [],
+            "last_finished_at": None, "last_watch_at": None, "stop_requested": False, "stop_reason": None, "current_source_id": None, "sources": {}}
+
+
+def is_running() -> bool:
+    if worker_mode():
+        return bool(_remote_snapshot().get("running"))
+    return bool(_state["running"])
+
+
+def handle_requests() -> int:
+    """The worker takes the web process's requests: a sync, a stop, a reference search, a re-read, a read of uploaded
+    files. Returns how many were taken."""
+    n = 0
+    for req in db.take_requests():
+        kind, p = req["kind"], req["payload"]
+        n += 1
+        if kind in ("reprocess", "read"):  # long: in a thread, the request finished when it is done
+            threading.Thread(target=_serve_long, args=(req["id"], kind, p), daemon=True, name=f"req-{kind}").start()
+            continue
+        try:
+            if kind == "sync":
+                result = {"ok": True, "started": start(p.get("source_ids"), force=bool(p.get("force")), trigger=p.get("trigger") or "manual")}
+            elif kind == "stop":
+                result = {"ok": True, "stopped": stop()}
+            elif kind == "refs":
+                result = {"ok": True, "started": start_refs(int(p["source_id"]))}
+            else:
+                result = {"ok": False, "error": f"unknown request {kind}", "kind": "ValueError"}
+        except Exception as exc:
+            result = {"ok": False, "error": str(exc)[:400], "kind": type(exc).__name__}
+        db.finish_request(req["id"], result)
+    if n:
+        _publish(force=True)
+    return n
+
+
+def _serve_long(req_id: int, kind: str, p: dict[str, Any]) -> None:
+    try:
+        if kind == "reprocess":
+            doc = reprocess(int(p["doc_id"]), p.get("provider"))
+            result = {"ok": True, "doc": doc}
+        else:
+            result = {"ok": True, "read": read_pending(int(p["source_id"]), [int(i) for i in p.get("doc_ids") or []])}
+    except Exception as exc:
+        result = {"ok": False, "error": str(exc)[:400], "kind": type(exc).__name__}
+    db.finish_request(req_id, result)
+    _publish(force=True)
+
+
+def read_pending(source_id: int, doc_ids: list[int]) -> int:
+    """Read the given pending documents of a source now (uploaded files): the worker's side of ``process_uploaded``."""
+    src = db.get_source(source_id)
+    if src is None:
+        raise KeyError(source_id)
+    source = open_source(src)
+    n = 0
+    for did in doc_ids:
+        row = db.get_document(did)
+        if row is None or row.get("status") != "pending":
+            continue
+        meta = FileMeta(source=row["source"], source_ref=row["source_ref"], source_id=row["source_id"], name=row["name"], mime=row["mime"],
+                        folder=row["folder"], web_link=row["web_link"], size=row["size"], modified_at=row["modified_at"])
+        _process_one(source, meta, force=False)
+        n += 1
+    if n:
+        dedupe.refresh(); jobs.refresh()
+    return n
+
 
 def _src(source_id: int | None) -> dict[str, Any] | None:
     """The live progress entry of a source in the current run: how many files were checked, how many were new or
@@ -66,6 +230,7 @@ def _src_update(source_id: int | None, **kw: Any) -> None:
         entry = _state["sources"].get(source_id)
         if entry is not None:
             entry.update(kw)
+    _publish()
 
 
 def _src_bump(source_id: int | None, key: str) -> None:
@@ -73,6 +238,7 @@ def _src_bump(source_id: int | None, key: str) -> None:
         entry = _state["sources"].get(source_id)
         if entry is not None:
             entry[key] += 1
+    _publish()
 
 
 def _src_reading(source_id: int | None, name: str, start: bool, result: str | None = None) -> None:
@@ -86,6 +252,7 @@ def _src_reading(source_id: int | None, name: str, start: bool, result: str | No
         else:
             entry["reading"] = [n for n in entry["reading"] if n != name]
             entry["recent"] = [*entry["recent"], {"file": name, "result": result}][-RECENT_FILES:]
+    _publish()
 ADMIN_STOP = "stopped by the admin"
 _rerun: dict[int | None, bool] = {}  # source id -> force; None = all enabled sources
 # Why a run started, for the status line: a sync that starts "by itself" is the watcher reacting to a change
@@ -116,12 +283,8 @@ def excluded_folder_word(folder: str) -> str | None:
 
 
 def status() -> dict[str, Any]:
-    """Snapshot for the UI (adds document counts and the last runs)."""
-    with _lock:
-        snap = dict(_state)
-        snap["recent_errors"] = list(_state["recent_errors"])[-10:]
-        snap["queue"] = list(_state["queue"])
-        snap["sources"] = {sid: {**e, "reading": list(e["reading"]), "recent": list(e["recent"])} for sid, e in _state["sources"].items()}
+    """Snapshot for the UI (adds document counts and the last runs). In worker mode: the worker's last published one."""
+    snap = _remote_snapshot() if worker_mode() else _snapshot()
     snap["counts"] = db.status_counts()
     snap["runs"] = db.last_runs(8)
     snap["version"] = db.ledger_version()
@@ -133,11 +296,13 @@ def status() -> dict[str, Any]:
 def _set(**kw: Any) -> None:
     with _lock:
         _state.update(kw)
+    _publish(force="running" in kw or "phase" in kw)
 
 
 def _bump(key: str, n: int = 1) -> None:
     with _lock:
         _state[key] += n
+    _publish()
 
 
 def _note_error(name: str, err: str) -> None:
@@ -145,13 +310,18 @@ def _note_error(name: str, err: str) -> None:
         _state["errors"] += 1
         _state["recent_errors"].append({"file": name, "error": err})
         _state["recent_errors"] = _state["recent_errors"][-50:]
+    _publish()
 
 
 # ------------------------------------------------------------------ starting syncs
 
 
 def start(source_ids: list[int] | None = None, force: bool = False, wait: bool = False, trigger: str = "manual") -> bool:
-    """Sync the given sources (default: all enabled). Returns False (and queues the request) if busy."""
+    """Sync the given sources (default: all enabled). Returns False (and queues the request) if busy.
+    In worker mode the request goes to the worker, which starts or queues it; True means it was handed over."""
+    if worker_mode():
+        db.enqueue_request("sync", {"source_ids": source_ids, "force": force, "trigger": trigger})
+        return True
     sources = db.list_sources(include_secrets=True)
     if source_ids is None:
         sources = [s for s in sources if s["enabled"]]
@@ -171,6 +341,7 @@ def start(source_ids: list[int] | None = None, force: bool = False, wait: bool =
                                   "unchanged": 0, "skipped": 0, "errors": 0, "waiting": 0, "to_read": 0, "reading": [], "recent": [], "started_at": None}
                         for s in sources},
         })
+    _publish(force=True)
     if not sources:
         _set(running=False, phase="done", message="Nothing to sync: no enabled sources", last_finished_at=db.now_iso())
         return True
@@ -186,6 +357,10 @@ def stop() -> bool:
 
     Everything stored so far stays; files not reached are read by the next sync. Requests queued
     behind the run are dropped too (the admin pressed Stop for a reason). Returns False when idle."""
+    if worker_mode():
+        running = is_running()
+        db.enqueue_request("stop")
+        return running
     with _lock:
         if not _state["running"]:
             return False
@@ -194,6 +369,7 @@ def stop() -> bool:
         _state["message"] = "Stopping after the files being read now…"
         _rerun.clear()
     log.info("sync stop requested")
+    _publish(force=True)
     return True
 
 
@@ -297,11 +473,18 @@ def _scan_refs(src: dict[str, Any]) -> int:
     if not todo:
         return 0
     jd = jobs.directory(db.all_done_documents())  # the sites' names, so "Deliver to: Alpha Barracks" names the job too (empty until a workbook is read: the figures are still checked)
-    try:
-        source = open_source(src)
-    except Exception as exc:  # the source is not usable right now: next sync
-        log.warning("%s: job references not searched (%s)", src["name"], exc)
-        return 0
+    source = None  # opened the first time a file's text is not stored (files read before the text was kept)
+
+    def text_of(row: dict[str, Any], meta: FileMeta) -> str:
+        nonlocal source
+        stored = db.get_text(row["id"])
+        if stored is not None:
+            return stored
+        if source is None:
+            source = open_source(src)
+        text = extract.plain_text(meta, textract.fetch_part(source, meta))
+        db.save_text(row["id"], text)  # the next pass reads it from here
+        return text
     _set(phase="references", current_source=src["name"], current_source_id=src["id"],
          message=f"Finding job references in {len(todo)} files of {src['name']} read before…")
     _src_update(src["id"], phase="references")
@@ -316,7 +499,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
                         folder=row["folder"], web_link=row["web_link"], size=row["size"], modified_at=row["modified_at"])
         _set(current_file=row["name"], message=f"Finding job references in files of {src['name']} read before: {i} of {len(todo)}")
         try:
-            text = extract.plain_text(meta, textract.fetch_part(source, meta))
+            text = text_of(row, meta)
             refs = jobs.refs_in_text(text, jobs=jd)
             if not row.get("overridden"):
                 stored_fields = {"doc_type": row.get("doc_type"), "direction": row.get("direction"), "treatment": row.get("treatment"), "counterparty": row.get("counterparty"), "sign": row.get("sign"),
@@ -425,6 +608,9 @@ def start_refs(source_id: int) -> bool:
     src = db.get_source(source_id)
     if src is None:
         raise KeyError(source_id)
+    if worker_mode():
+        db.enqueue_request("refs", {"source_id": source_id})
+        return True
     with _lock:
         if _state["running"]:
             return False
@@ -610,8 +796,10 @@ def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[
             if textract.should_split(sheets):
                 return (result := _process_workbook(source, meta, doc_id, sheets, force))
             db.remove_missing_sheets(meta.source_ref, meta.source_id, set())  # a workbook that no longer splits: drop its old sheet rows
-        fields, model = extract.extract(meta, content)
+        text = extract.plain_text(meta, content)
+        fields, model = extract.extract(meta, content, text=text)
         db.save_extraction(doc_id, fields, model)
+        db.save_text(doc_id, text)  # for the text passes to come: no second fetch of the file
         _bump("processed")
         log.debug("read %s -> %s %s", meta.name, fields.get("doc_type"), fields.get("total"))
         return (result := "done")
@@ -716,8 +904,9 @@ def _process_workbook(source, meta: FileMeta, doc_id: int, sheets: list[tuple[st
                 _bump("processed")
                 continue
             stats["model"] += 1
-            fields, model = extract.extract(child, FileContent(mime="text/plain", text=text))
+            fields, model = extract.extract(child, FileContent(mime="text/plain", text=text), text=text)
             db.save_extraction(cid, fields, model)
+            db.save_text(cid, text)
             _bump("processed")
         except ValueError as exc:
             db.mark_skipped(cid, str(exc), count=isinstance(exc, ollama.TooSlow))
@@ -833,10 +1022,13 @@ def _read_job_sheet(child: FileMeta, cid: int, text: str, force: bool, invoices:
 
 def reprocess(doc_id: int, provider: str | None = None) -> dict[str, Any]:
     """Re-run extraction for a single stored document (synchronously), discarding hand edits.
-    ``provider`` forces a particular reader for this file (e.g. Gemini for a photo Ollama skipped)."""
+    ``provider`` forces a particular reader for this file (e.g. Gemini for a photo Ollama skipped).
+    In worker mode the worker does it and this waits for its answer (``REPROCESS_WAIT`` at most)."""
     row = db.get_document(doc_id)
     if row is None:
         raise KeyError(doc_id)
+    if worker_mode():
+        return _ask_reprocess(doc_id, provider)
     if row["source"] == "demo" or not row.get("source_ref"):
         raise RuntimeError("demo documents have no file behind them")
     src = db.get_source(row["source_ref"])
@@ -890,9 +1082,11 @@ def reprocess(doc_id: int, provider: str | None = None) -> dict[str, Any]:
                 _process_workbook(source, meta, doc_id, sheets, force=False)
                 dedupe.refresh(); jobs.refresh()
                 return db.get_document(doc_id) or {}
-        fields, model = extract.extract_with(provider, meta, content) if provider else extract.extract(meta, content)
-        fields = extract.keep_good_figures(row, fields, extract.plain_text(meta, content)) if was_done else fields
+        text = extract.plain_text(meta, content)
+        fields, model = extract.extract_with(provider, meta, content) if provider else extract.extract(meta, content, text=text)
+        fields = extract.keep_good_figures(row, fields, text) if was_done else fields
         db.save_extraction(doc_id, fields, model)
+        db.save_text(doc_id, text)
     except ValueError as exc:
         if was_done:
             db.set_status(doc_id, "done")  # the old read stands; the reader's trouble is reported, not stored as the document's state
@@ -908,18 +1102,45 @@ def reprocess(doc_id: int, provider: str | None = None) -> dict[str, Any]:
     return db.get_document(doc_id) or {}
 
 
+def _ask_reprocess(doc_id: int, provider: str | None) -> dict[str, Any]:
+    rid = db.enqueue_request("reprocess", {"doc_id": doc_id, "provider": provider})
+    deadline = time.monotonic() + REPROCESS_WAIT
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        req = db.get_request(rid)
+        if req is None:
+            break
+        if req["done_at"]:
+            result = req["result"] or {}
+            if result.get("ok"):
+                return result.get("doc") or db.get_document(doc_id) or {}
+            kind, err = result.get("kind"), result.get("error") or "the re-read failed"
+            if kind == "KeyError":
+                raise KeyError(doc_id)
+            if kind == "ValueError":
+                raise ValueError(err)
+            raise RuntimeError(err)
+    raise RuntimeError("the worker has not finished reading the file yet; its row updates when it has")
+
+
 # ------------------------------------------------------------------ uploads
 
 
 def process_uploaded(src: dict[str, Any], files: list[tuple[str, bytes, str]]) -> list[dict[str, Any]]:
     """Store uploaded files in the source (Drive or folder) and read them right away.
-    ``files`` = [(filename, bytes, mime)]. Returns one result dict per file."""
+    ``files`` = [(filename, bytes, mime)]. Returns one result dict per file. In worker mode the files are stored
+    here and the worker reads them right after: their rows say pending until it has."""
     source = open_source(src)
     results = []
+    queued: list[int] = []
     for filename, data, mime in files:
         try:
             meta = source.upload(filename, data, mime)
-            status = _process_one(source, meta, force=False) if settings.llm_ready() else "pending"
+            if worker_mode():
+                queued.append(db.upsert_file_metadata(meta.as_dict()))
+                status = "pending"
+            else:
+                status = _process_one(source, meta, force=False) if settings.llm_ready() else "pending"
             doc = db.get_document(db.upsert_file_metadata(meta.as_dict())) or {}
             results.append({"name": filename, "ok": True, "doc_id": doc.get("id"), "status": doc.get("status", status),
                             "doc_type": doc.get("doc_type"), "total": doc.get("total"), "counterparty": doc.get("counterparty"),
@@ -927,6 +1148,8 @@ def process_uploaded(src: dict[str, Any], files: list[tuple[str, bytes, str]]) -
         except Exception as exc:
             log.exception("upload of %s failed", filename)
             results.append({"name": filename, "ok": False, "error": f"{type(exc).__name__}: {str(exc)[:300]}"})
+    if queued and settings.llm_ready():
+        db.enqueue_request("read", {"source_id": src["id"], "doc_ids": queued})
     return results
 
 
@@ -983,6 +1206,10 @@ def start_scheduler() -> None:
                 if time.monotonic() - last_llm >= LLM_STATUS_EVERY:
                     last_llm = time.monotonic()
                     llm.refresh_status()  # keeps the "Ollama connected / unreachable" badge current
+                if not IS_WORKER:
+                    cache.warm_if_changed()  # the pages' groundwork after a change, before a page asks for it
+                if worker_mode():
+                    continue  # the worker runs the watcher, the retries and the scheduled syncs
                 if config.AUTO_REFS:
                     auto_refs()  # no reader needed: files read before the text search existed get searched by themselves
                 if not settings.llm_ready() or not llm.status().get("ok", True):

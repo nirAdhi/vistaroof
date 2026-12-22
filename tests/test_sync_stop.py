@@ -16,7 +16,7 @@ def test_api_failure_stops_the_run_instead_of_failing_every_file(admin, fresh_db
         (folder / f"INV-{i}.pdf").write_bytes(b"%PDF-1.4 invoice " + str(i).encode())
     real = sync.extract.extract
 
-    def broke(meta, content):
+    def broke(meta, content, text=None):
         raise extract.ApiUnavailable("Claude API: the Anthropic account has no credit left. Add credit under Plans & Billing.")
 
     monkeypatch.setattr(sync.extract, "extract", broke)
@@ -46,7 +46,7 @@ def test_stop_running_sync(admin, fresh_db, fake_claude, tmp_path, monkeypatch):
         (folder / f"INV-{i}.pdf").write_bytes(b"%PDF-1.4 invoice " + str(i).encode())
     real = sync.extract.extract
 
-    def slow(meta, content):
+    def slow(meta, content, text=None):
         time.sleep(0.3)
         return real(meta, content)
 

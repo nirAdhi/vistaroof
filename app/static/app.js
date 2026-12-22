@@ -1491,7 +1491,7 @@
     const st = await api("/api/sync/status");
     state.lastSync = st;
     renderSync(st);
-    if (st.running) { state.wasSyncing = true; renderSetup(); state.syncTimer = setTimeout(pollSync, 2000); }
+    if (st.running) { state.wasSyncing = true; renderSetup(); state.syncTimer = setTimeout(pollSync, 10000); }  // every 10 s: the progress line, not a live feed
     else if (state.wasSyncing) { state.wasSyncing = false; await refresh(); renderSync(await api("/api/sync/status")); }
   }
   $("#syncBtn").addEventListener("click", () => startSync(false));
@@ -1662,16 +1662,15 @@
   try { const t = localStorage.getItem("theme"); if (t) applyTheme(t); } catch (_) { /* ignore */ }
 
   // ------------------------------------------------------------ boot
-  async function refresh() {
-    state.config = await api("/api/config");
-    applyMode();
+  async function refresh({ config = true } = {}) {
+    if (config) { state.config = await api("/api/config"); applyMode(); }  // boot already has it
     const p = vatQuery(new URLSearchParams());
     if (state.range.from) p.set("from", state.range.from);
     if (state.range.to) p.set("to", state.range.to);
-    state.summary = await api(`/api/summary?${p}`);
-    state.clients = await api(`/api/clients?${p}`);
-    state.folders = await api("/api/folders");
-    if (!state.years) { state.years = (await api("/api/years")).years; renderYearButtons(state.years); }
+    // the four are independent of each other: asked for together, not one after the other
+    const [summary, clients, folders, years] = await Promise.all([api(`/api/summary?${p}`), api(`/api/clients?${p}`), api("/api/folders"), state.years ? null : api("/api/years")]);
+    state.summary = summary; state.clients = clients; state.folders = folders;
+    if (years) { state.years = years.years; renderYearButtons(state.years); }
     renderAll();
     renderClients();
     renderSetup();
@@ -1708,7 +1707,7 @@
     fillSources();
     if (!state.range.from && !state.range.to && state.range.preset) applyPreset(state.range.preset);
     const linked = applyDocLink();
-    await refresh();
+    await refresh({ config: false });  // the config was just fetched above
     renderSetup();
     const total = Object.values(state.config.counts || {}).reduce((a, b) => a + b, 0);
     const wanted = linked ? "documents" : hashView();

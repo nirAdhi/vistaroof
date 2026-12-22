@@ -686,6 +686,33 @@ with the site and job number as the job, the contract value as the total and a o
 file still too long to read is skipped with that reason: enter the figures by hand, or save the
 relevant sheet as its own file.
 
+## Speed: the worker process, the page cache, the stored text (2026-12-22)
+
+In the Docker image (`SYNC_WORKER=1`) the sync, the file reading and the readers run in a separate
+low-priority process, `app/worker.py`, which the web process starts and restarts if it dies. The web
+process never reads a file: every Sync, Stop, "Find job references" and "Re-read" button writes a
+request row (table `worker_requests`) that the worker takes within a second, and the worker writes
+its progress and a heartbeat (table `runtime`) that the Sync tab and the source cards read. A page is
+answered while files are read, because no page waits on the reader. Without the variable (a PC
+evaluation, the tests) everything runs in the one process as before.
+
+The read-only pages (Home, a job's page, the inbox, Clients, the summary, folders, years, a job's
+ledger page) come from a server-side cache keyed by the ledger's version, the settings that shape the
+figures and the signed-in role. A hand edit, a read file or a new budget moves the version and drops
+the whole cache, so no stale figure is served; while a sync runs, the worker moves the shared
+version at most every five seconds, and the web process does the pages' groundwork (the document
+list, its categories, the job directory, the inbox) in the background right after each change, so
+the next page is a cache hit or close to one. The ledger loads its four requests together and polls
+the sync every 10 s. On a synthetic ledger of 9,800 documents and 300 jobs, Home went from 2.2 s to
+under 20 ms from the cache and under 1 s built anew; every figure is the same to the cent
+(`/api/admin/figures` lists every job's figures and the Home cards, to save before a deploy and
+compare after it).
+
+Each read file's own text is kept (table `document_text`), so a pass over the stored rows (a scan
+version bump) reads the text from the database instead of fetching and parsing every file from
+SharePoint again: the "hours-long sync after a deploy" was that fetch. Files read before this
+exists are fetched once more, on their next pass, and kept from then on.
+
 ## When the reader is off (and email alerts)
 
 Every figure lives in the app's own database, so the dashboard, documents, companies, previews and

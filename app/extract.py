@@ -1137,9 +1137,10 @@ def plain_text(meta: FileMeta, content: FileContent) -> str:
         return ""
 
 
-def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
+def extract(meta: FileMeta, content: FileContent, text: str | None = None) -> tuple[dict[str, Any], str]:
     """Read one document with the configured reader(s), then note the job references its own text carries
-    (``jobs.refs_in_text``) so it can be linked to its job even when the reader's project field is empty."""
+    (``jobs.refs_in_text``) so it can be linked to its job even when the reader's project field is empty.
+    ``text``: the file's own text when the caller has it already (the sync keeps it), else it is taken here."""
     from . import jobs  # here, not at the top: jobs imports db
 
     fields, model = _extract(meta, content)
@@ -1147,7 +1148,7 @@ def extract(meta: FileMeta, content: FileContent) -> tuple[dict[str, Any], str]:
         fixed = reconcile_type(fields)  # the big readers too: the type follows the money (the treatment is unchanged by it)
         if fixed.get("doc_type") != fields.get("doc_type"):
             fields = fixed
-    text = plain_text(meta, content)
+    text = plain_text(meta, content) if text is None else text
     fields = tidy_number(fields)
     fields = statement_guard(meta.name, fields, text)  # first: a statement is a statement whatever else its text says
     fields = quote_guard(fields, text)  # before the figures: a quote's figures count nothing, an invoice's do

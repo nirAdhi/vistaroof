@@ -28,9 +28,11 @@ Debugging tips
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
@@ -108,6 +110,28 @@ CREATE INDEX IF NOT EXISTS idx_documents_treatment ON documents(treatment);
 CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status);
 CREATE INDEX IF NOT EXISTS idx_documents_source_ref ON documents(source_ref);
 CREATE INDEX IF NOT EXISTS idx_documents_counterparty ON documents(counterparty);
+CREATE INDEX IF NOT EXISTS idx_documents_number ON documents(document_number COLLATE NOCASE);  -- job_of_invoice, run once per file read
+CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project);                         -- a job's document list
+CREATE INDEX IF NOT EXISTS idx_documents_source_status ON documents(source_ref, status);       -- the source cards' counts, the text pass's to-do
+CREATE TABLE IF NOT EXISTS document_text (          -- the text of a read file, kept so the text pass never fetches a file twice
+    doc_id INTEGER PRIMARY KEY,
+    text TEXT,
+    saved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS runtime (                -- what one process tells another: the sync's progress, the worker's heartbeat
+    key TEXT PRIMARY KEY,
+    value TEXT,
+    updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS worker_requests (        -- the web process's asks of the worker: sync, stop, references, re-read
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    payload TEXT,
+    created_at TEXT NOT NULL,
+    taken_at TEXT,
+    done_at TEXT,
+    result TEXT
+);
 
 CREATE TABLE IF NOT EXISTS sync_runs (
     id INTEGER PRIMARY KEY,
@@ -178,10 +202,49 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# Per-request statistics (set by the web layer's timing middleware, read by it afterwards): how many statements the
+# request ran, how long the database took in all, and the slowest statement. Empty outside a request.
+request_stats: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("db_request_stats", default=None)
+_lock_waits: dict[str, float] = {"count": 0, "seconds": 0.0}  # statements that waited on another writer (busy), process-wide
+
+
+class _TimedConnection(sqlite3.Connection):
+    """sqlite3.Connection that counts and times every statement into ``request_stats`` when a request is being
+    measured. A statement over 50 ms on a write (an UPDATE waiting for the sync's transaction) counts as a lock wait."""
+
+    def _timed(self, method, sql, *args):
+        stats = request_stats.get()
+        t0 = time.perf_counter()
+        try:
+            return method(sql, *args)
+        finally:
+            dt = time.perf_counter() - t0
+            if stats is not None:
+                stats["queries"] = stats.get("queries", 0) + 1
+                stats["db_seconds"] = stats.get("db_seconds", 0.0) + dt
+                if dt > stats.get("slowest_seconds", 0.0):
+                    stats["slowest_seconds"], stats["slowest_sql"] = dt, " ".join(str(sql).split())[:160]
+            if dt > 0.05 and str(sql).lstrip()[:6].upper() in ("UPDATE", "INSERT", "DELETE", "COMMIT"):
+                _lock_waits["count"] += 1; _lock_waits["seconds"] += dt
+                if stats is not None:
+                    stats["lock_waits"] = stats.get("lock_waits", 0) + 1
+
+    def execute(self, sql, *args):  # type: ignore[override]
+        return self._timed(super().execute, sql, *args)
+
+    def executemany(self, sql, *args):  # type: ignore[override]
+        return self._timed(super().executemany, sql, *args)
+
+
+def lock_waits() -> dict[str, float]:
+    """How many write statements waited on another writer since start-up, and for how long in all."""
+    return dict(_lock_waits)
+
+
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     """Short-lived connection with WAL + busy timeout; commits on success, rolls back on error."""
-    conn = sqlite3.connect(config.DB_PATH, timeout=30, check_same_thread=False)
+    conn = sqlite3.connect(config.DB_PATH, timeout=30, check_same_thread=False, factory=_TimedConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=30000")
@@ -1114,6 +1177,7 @@ def set_projects(changes: dict[int, str | None], read_text: dict[int, str | None
     with connect() as conn:
         conn.executemany("UPDATE documents SET project=?, project_read=COALESCE(project_read, ?) WHERE id=? AND overridden=0",
                          [(name, read_text.get(did), did) for did, name in changes.items()])
+    _touch()  # a link moved: the pages' caches follow the version
 
 
 def sales_invoices_for_dedupe() -> list[dict[str, Any]]:
@@ -1157,12 +1221,27 @@ def model_counts() -> dict[str, int]:
     return {r["model"]: r["n"] for r in rows}
 
 
-_rev = 0  # bumped on every write that changes what the dashboard shows (single-process app)
+_rev = 0  # bumped on every write that changes what the dashboard shows, in this process
+_shared_dirty = False  # a write of this process's that another process (web or worker) should see: flushed by flush_shared()
 
 
 def _touch() -> None:
-    global _rev
+    global _rev, _shared_dirty
     _rev += 1
+    _shared_dirty = True
+
+
+def flush_shared() -> bool:
+    """Bump the shared revision (settings key ``ledger_rev``) when this process wrote something that changes the
+    pages: the other process's caches follow ``ledger_version()``, which reads it. Its own short transaction, so
+    it is called between transactions, never inside one. Returns whether it wrote."""
+    global _shared_dirty
+    if not _shared_dirty:
+        return False
+    _shared_dirty = False
+    with connect() as conn:
+        conn.execute("INSERT INTO settings (key, value) VALUES ('ledger_rev', '1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1")
+    return True
 
 
 def ledger_version() -> str:
@@ -1170,9 +1249,117 @@ def ledger_version() -> str:
     revision (hand edits, removals) with database facts (survives restarts)."""
     with connect() as conn:
         row = conn.execute(
-            "SELECT COUNT(*) AS n, SUM(status='done') AS d, SUM(status='removed') AS r, MAX(processed_at) AS p, MAX(id) AS m FROM documents"
+            "SELECT COUNT(*) AS n, SUM(status='done') AS d, SUM(status='removed') AS r, MAX(processed_at) AS p, MAX(id) AS m, "
+            "(SELECT value FROM settings WHERE key='ledger_rev') AS s FROM documents"
         ).fetchone()
-    return f"{_rev}:{row['n']}:{row['d'] or 0}:{row['r'] or 0}:{row['p']}:{row['m']}"
+    return f"{_rev}:{row['s'] or 0}:{row['n']}:{row['d'] or 0}:{row['r'] or 0}:{row['p']}:{row['m']}"
+
+
+_done_cache: tuple[str, list[dict[str, Any]]] | None = None
+
+
+def cached_done_documents() -> list[dict[str, Any]]:
+    """``all_done_documents()`` kept until the ledger changes (``ledger_version``): every request in between gets the
+    same list object, so the analytics' memoised preparation (categories, outlier marks, the job directory, the
+    documents by job) is reused instead of rebuilt. The rows are shared: callers never change them in place."""
+    global _done_cache
+    v = ledger_version()
+    c = _done_cache
+    if c is None or c[0] != v:
+        c = (v, all_done_documents())
+        _done_cache = c
+    return c[1]
+
+
+# ---------------------------------------------------------------- the text of a read file (for the text pass)
+
+
+def save_text(doc_id: int, text: str | None) -> None:
+    """Keep the file's own text (the PDF's text layer, the sheet as text) so a later pass over the stored rows
+    reads it from here instead of fetching and parsing the file again."""
+    if text is None:
+        return
+    with connect() as conn:
+        conn.execute("INSERT INTO document_text (doc_id, text, saved_at) VALUES (?, ?, ?) ON CONFLICT(doc_id) DO UPDATE SET text=excluded.text, saved_at=excluded.saved_at",
+                     (doc_id, text, now_iso()))
+
+
+def get_text(doc_id: int) -> str | None:
+    with connect() as conn:
+        row = conn.execute("SELECT text FROM document_text WHERE doc_id=?", (doc_id,)).fetchone()
+    return row["text"] if row else None
+
+
+def text_count() -> int:
+    with connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM document_text").fetchone()[0]
+
+
+# ---------------------------------------------------------------- between the web process and the worker
+
+
+def runtime_set(key: str, value: Any) -> None:
+    with connect() as conn:
+        conn.execute("INSERT INTO runtime (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                     (key, json.dumps(value, default=str), now_iso()))
+
+
+def runtime_get(key: str) -> tuple[Any, str | None]:
+    """(value, updated_at) or (None, None)."""
+    with connect() as conn:
+        row = conn.execute("SELECT value, updated_at FROM runtime WHERE key=?", (key,)).fetchone()
+    if row is None:
+        return None, None
+    try:
+        return json.loads(row["value"]), row["updated_at"]
+    except ValueError:
+        return None, row["updated_at"]
+
+
+def enqueue_request(kind: str, payload: dict[str, Any] | None = None) -> int:
+    with connect() as conn:
+        cur = conn.execute("INSERT INTO worker_requests (kind, payload, created_at) VALUES (?, ?, ?)", (kind, json.dumps(payload or {}), now_iso()))
+        return int(cur.lastrowid)
+
+
+def take_requests() -> list[dict[str, Any]]:
+    """The requests nobody has taken, oldest first, marked taken."""
+    with connect() as conn:
+        rows = conn.execute("SELECT id, kind, payload, created_at FROM worker_requests WHERE taken_at IS NULL ORDER BY id").fetchall()
+        out = []
+        for r in rows:
+            conn.execute("UPDATE worker_requests SET taken_at=? WHERE id=?", (now_iso(), r["id"]))
+            try:
+                payload = json.loads(r["payload"] or "{}")
+            except ValueError:
+                payload = {}
+            out.append({"id": r["id"], "kind": r["kind"], "payload": payload, "created_at": r["created_at"]})
+        return out
+
+
+def finish_request(req_id: int, result: Any) -> None:
+    with connect() as conn:
+        conn.execute("UPDATE worker_requests SET done_at=?, result=? WHERE id=?", (now_iso(), json.dumps(result, default=str), req_id))
+        conn.execute("DELETE FROM worker_requests WHERE done_at IS NOT NULL AND id < ?", (req_id - 200,))  # a short history is enough
+
+
+def get_request(req_id: int) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT id, kind, taken_at, done_at, result FROM worker_requests WHERE id=?", (req_id,)).fetchone()
+    if row is None:
+        return None
+    try:
+        result = json.loads(row["result"]) if row["result"] else None
+    except ValueError:
+        result = None
+    return {"id": row["id"], "kind": row["kind"], "taken_at": row["taken_at"], "done_at": row["done_at"], "result": result}
+
+
+def pending_requests(kind: str | None = None) -> int:
+    with connect() as conn:
+        if kind:
+            return conn.execute("SELECT COUNT(*) FROM worker_requests WHERE done_at IS NULL AND kind=?", (kind,)).fetchone()[0]
+        return conn.execute("SELECT COUNT(*) FROM worker_requests WHERE done_at IS NULL").fetchone()[0]
 
 
 def clear_all_documents() -> None:

@@ -17,7 +17,7 @@ COPY templates ./templates
 RUN mkdir -p /data && chown -R ledger:ledger /app /data
 
 USER ledger
-ENV DATA_DIR=/data HOST=0.0.0.0 PORT=8000 PYTHONUNBUFFERED=1
+ENV DATA_DIR=/data HOST=0.0.0.0 PORT=8000 PYTHONUNBUFFERED=1 SYNC_WORKER=1
 EXPOSE 8000
 VOLUME ["/data"]
 

@@ -37,6 +37,8 @@ import logging
 import os
 import re
 import secrets
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -54,11 +56,12 @@ from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import analytics, ask, backup, config, db, dedupe, demo, extract, gemini, home, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, overheads, pdfreport, previews, repair, settings, sources, sync, templates, textract
+from . import analytics, ask, backup, cache, config, db, dedupe, demo, extract, gemini, home, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, overheads, pdfreport, previews, repair, settings, sources, sync, templates, textract
 from .sources import FileMeta, open_source
 from .errors import ApiUnavailable
 
 log = logging.getLogger(__name__)
+timing_log = logging.getLogger("app.timing")
 STATIC = Path(__file__).parent / "static"
 SESSION_COOKIE = "rl_session"
 MAX_UPLOAD_FILES = 20
@@ -75,6 +78,40 @@ def _relink_at_start() -> None:
         log.exception("relink at start-up failed")
 
 
+_worker: dict[str, Any] = {"proc": None, "stop": False}
+
+
+def _spawn_worker() -> None:
+    env = {**os.environ, "WORKER_PARENT_PID": str(os.getpid())}
+    _worker["proc"] = subprocess.Popen([sys.executable, "-m", "app.worker"], env=env, cwd=str(Path(__file__).resolve().parent.parent))
+    log.info("worker process started (pid %s)", _worker["proc"].pid)
+
+
+def _watch_worker() -> None:
+    """Restart the worker when it dies; it picks a sync up where it was (rows left 'processing' go back to pending)."""
+    while not _worker["stop"]:
+        time.sleep(5)
+        proc = _worker["proc"]
+        if proc is not None and proc.poll() is not None and not _worker["stop"]:
+            log.error("worker process exited with %s: restarting it", proc.returncode)
+            try:
+                _spawn_worker()
+            except Exception:  # pragma: no cover - defensive
+                log.exception("worker could not be restarted")
+
+
+def _stop_worker() -> None:
+    _worker["stop"] = True
+    proc = _worker["proc"]
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:  # pragma: no cover
+        proc.kill()
+
+
 async def _lifespan(_app: FastAPI):
     logsetup.setup()
     db.init_db()
@@ -88,18 +125,23 @@ async def _lifespan(_app: FastAPI):
             log.warning("APP_SECRET_KEY is not set: secrets are stored unencrypted. Set it before going live.")
     else:
         log.info("PUBLIC_BASE_URL not set: running in local mode (cookies not marked Secure).")
-    stuck = db.reset_stuck_processing()  # a restart mid-sync leaves rows 'processing'; they are simply read again
-    if stuck:
-        log.info("%d document(s) were left 'processing' by the last shutdown; back to pending", stuck)
-    requeued = db.requeue_temporary_errors()  # files once failed on a busy reader (5xx, rate limit) are due another try
-    if requeued:
-        log.info("%d document(s) in error from a busy reader are back to pending and due a retry", requeued)
-    sync.start_scheduler()
+    if sync.worker_mode():  # the sync, the reading and the start-up repairs run in the worker process
+        _spawn_worker()
+        threading.Thread(target=_watch_worker, daemon=True, name="worker-watch").start()
+    else:
+        stuck = db.reset_stuck_processing()  # a restart mid-sync leaves rows 'processing'; they are simply read again
+        if stuck:
+            log.info("%d document(s) were left 'processing' by the last shutdown; back to pending", stuck)
+        requeued = db.requeue_temporary_errors()  # files once failed on a busy reader (5xx, rate limit) are due another try
+        if requeued:
+            log.info("%d document(s) in error from a busy reader are back to pending and due a retry", requeued)
+        repair.run_in_background()  # dates a stricter parser once rejected are recovered from the stored answers
+        threading.Thread(target=_relink_at_start, daemon=True, name="relink").start()  # links re-judged by the current rules at start-up
+    sync.start_scheduler()  # in worker mode: only the reader badge
     llm.refresh_in_background()  # populate the "document reader" status without delaying start-up
-    repair.run_in_background()  # dates a stricter parser once rejected are recovered from the stored answers
-    threading.Thread(target=_relink_at_start, daemon=True, name="relink").start()  # links re-judged by the current rules at start-up
     backup.start_scheduler()
     yield
+    _stop_worker()
 
 
 app = FastAPI(title="Roofing Ledger", version="3.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
@@ -111,6 +153,36 @@ db.init_db()
 
 def _request_is_https(request: Request) -> bool:
     return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
+
+
+class TimingMiddleware(BaseHTTPMiddleware):
+    """Logs every API request's total time, database time, statement count, slowest statement and CPU time
+    (``app.timing`` logger: INFO over 300 ms, DEBUG below), and sets ``Server-Timing`` so a browser shows it."""
+
+    async def dispatch(self, request: Request, call_next):
+        if not request.url.path.startswith("/api/"):
+            return await call_next(request)
+        stats: dict[str, Any] = {"queries": 0, "db_seconds": 0.0}
+        token = db.request_stats.set(stats)
+        t0, c0 = time.perf_counter(), time.process_time()
+        try:
+            response = await call_next(request)
+        finally:
+            db.request_stats.reset(token)
+        total, cpu = time.perf_counter() - t0, time.process_time() - c0
+        line = (f"{request.method} {request.url.path}{'?' + request.url.query if request.url.query else ''} {response.status_code} "
+                f"total={total * 1000:.0f}ms db={stats['db_seconds'] * 1000:.0f}ms queries={stats['queries']} cpu={cpu * 1000:.0f}ms"
+                + (f" lock_waits={stats['lock_waits']}" if stats.get("lock_waits") else "")
+                + (f" slowest={stats['slowest_seconds'] * 1000:.0f}ms [{stats['slowest_sql']}]" if stats.get("slowest_sql") else "")
+                + (" sync_running" if sync.is_running() else ""))
+        timing_log.log(logging.INFO if total >= 0.3 else logging.DEBUG, line)
+        if request.method != "GET":
+            try:
+                db.flush_shared()  # a hand edit here reaches the worker's caches (its own revision follows the shared one)
+            except Exception:  # pragma: no cover
+                log.debug("shared revision not flushed", exc_info=True)
+        response.headers["Server-Timing"] = f"total;dur={total * 1000:.0f}, db;dur={stats['db_seconds'] * 1000:.0f}, cpu;dur={cpu * 1000:.0f}, queries;dur={stats['queries']}"
+        return response
 
 
 class SecurityMiddleware(BaseHTTPMiddleware):
@@ -149,6 +221,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
 
 
 app.add_middleware(SecurityMiddleware)
+app.add_middleware(TimingMiddleware)
 
 
 @app.exception_handler(Exception)
@@ -410,25 +483,36 @@ def get_config(request: Request) -> dict[str, Any]:
     }
 
 
-@app.get("/api/home", dependencies=[Depends(require_login)])
-def home_data(request: Request, date_from: str | None = Query(None, alias="from"), date_to: str | None = Query(None, alias="to")) -> dict[str, Any]:
+def _cached(name: str, key: tuple, build: Any, role: str) -> Any:
+    """A page's result from the server-side cache (app/cache.py): built once per ledger version and role."""
+    return cache.get(name, key, build, role=role)
+
+
+@app.get("/api/home")
+def home_data(request: Request, date_from: str | None = Query(None, alias="from"), date_to: str | None = Query(None, alias="to"),
+              role: str = Depends(require_login)) -> dict[str, Any]:
     """The client view's Home: the four tiles, the live jobs with their status, the inbox preview and the period's overheads."""
-    return home.home(db.all_done_documents(), db.unread_documents(), date_from or None, date_to or None, user_name=settings.get("owner_first_name") or None)
+    return _cached("home", (date_from, date_to), lambda: home.home(db.cached_done_documents(), db.unread_documents(), date_from or None, date_to or None,
+                                                                   user_name=settings.get("owner_first_name") or None), role)
 
 
-@app.get("/api/home/job", dependencies=[Depends(require_login)])
-def home_job(ref: str = Query(..., min_length=1, max_length=300)) -> dict[str, Any]:
+def _home_job(ref: str, role: str) -> dict[str, Any] | None:
+    return _cached("home_job", (ref,), lambda: home.job_page(db.cached_done_documents(), ref, unread=db.unread_documents()), role)
+
+
+@app.get("/api/home/job")
+def home_job(ref: str = Query(..., min_length=1, max_length=300), role: str = Depends(require_login)) -> dict[str, Any]:
     """One job for the client view, by C-number ("C270") or name: the figures, the bars, the sentence, where the money went, the invoices."""
-    out = home.job_page(db.all_done_documents(), ref, unread=db.unread_documents())
+    out = _home_job(ref, role)
     if out is None:
         raise HTTPException(404, "no such job")
     return out
 
 
-@app.get("/api/home/job/report", dependencies=[Depends(require_login)])
-def home_job_report(ref: str = Query(..., min_length=1, max_length=300)) -> Response:
+@app.get("/api/home/job/report")
+def home_job_report(ref: str = Query(..., min_length=1, max_length=300), role: str = Depends(require_login)) -> Response:
     """The one-page PDF job report."""
-    out = home.job_page(db.all_done_documents(), ref, unread=db.unread_documents())
+    out = _home_job(ref, role)
     if out is None:
         raise HTTPException(404, "no such job")
     data = pdfreport.job_report(out, company=settings.get("company_name") or None)
@@ -436,13 +520,15 @@ def home_job_report(ref: str = Query(..., min_length=1, max_length=300)) -> Resp
     return Response(content=data, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{safe}.pdf"'})
 
 
-@app.get("/api/home/inbox", dependencies=[Depends(require_login)])
-def home_inbox() -> dict[str, Any]:
+@app.get("/api/home/inbox")
+def home_inbox(role: str = Depends(require_login)) -> dict[str, Any]:
     """The "needs your decision" inbox: every invoice waiting for a job, with the jobs it may belong to."""
-    docs = db.all_done_documents()
-    items = home.inbox(docs)
-    live, finished = home._cards(docs, None, date.today(), home.thresholds())
-    return {"items": items, "count": len(items), "jobs": home.picker_jobs(live, finished, date.today())}
+    def build() -> dict[str, Any]:
+        docs = db.cached_done_documents()
+        items = home.inbox(docs)
+        live, finished = home._cards(docs, None, date.today(), home.thresholds())
+        return {"items": items, "count": len(items), "jobs": home.picker_jobs(live, finished, date.today())}
+    return _cached("home_inbox", (date.today().isoformat(),), build, role)
 
 
 @app.get("/api/home/search", dependencies=[Depends(require_login)])
@@ -483,61 +569,65 @@ def meta() -> dict[str, Any]:
     }
 
 
-@app.get("/api/summary", dependencies=[Depends(require_login)])
+@app.get("/api/summary")
 def summary(date_from: str | None = Query(None, alias="from"), date_to: str | None = Query(None, alias="to"),
-            vat: str = Query("excl", pattern="^(excl|incl)$")) -> dict[str, Any]:
-    return analytics.compute(db.all_done_documents(), date_from or None, date_to or None, vat=vat)
+            vat: str = Query("excl", pattern="^(excl|incl)$"), role: str = Depends(require_login)) -> dict[str, Any]:
+    return _cached("summary", (date_from, date_to, vat), lambda: analytics.compute(db.cached_done_documents(), date_from or None, date_to or None, vat=vat), role)
 
 
-@app.get("/api/years", dependencies=[Depends(require_login)])
-def years_on_offer() -> dict[str, Any]:
-    return {"years": analytics.years(db.all_done_documents())}
+@app.get("/api/years")
+def years_on_offer(role: str = Depends(require_login)) -> dict[str, Any]:
+    return _cached("years", (), lambda: {"years": analytics.years(db.cached_done_documents())}, role)
 
 
-@app.get("/api/year", dependencies=[Depends(require_login)])
-def year_page(year: int = Query(..., ge=2000, le=2100), vat: str = Query("excl", pattern="^(excl|incl)$")) -> dict[str, Any]:
+@app.get("/api/year")
+def year_page(year: int = Query(..., ge=2000, le=2100), vat: str = Query("excl", pattern="^(excl|incl)$"), role: str = Depends(require_login)) -> dict[str, Any]:
     """One year's "Turnover and WIH" sheet as a table, every column of it (see analytics.year_table)."""
-    return analytics.year_table(db.all_done_documents(), year, vat=vat)
+    return _cached("year", (year, vat), lambda: analytics.year_table(db.cached_done_documents(), year, vat=vat), role)
 
 
-@app.get("/api/clients", dependencies=[Depends(require_login)])
+@app.get("/api/clients")
 def client_pages(name: str | None = Query(None, min_length=1, max_length=300), date_from: str | None = Query(None, alias="from"),
-                 date_to: str | None = Query(None, alias="to"), vat: str = Query("excl", pattern="^(excl|incl)$")) -> Any:
+                 date_to: str | None = Query(None, alias="to"), vat: str = Query("excl", pattern="^(excl|incl)$"), role: str = Depends(require_login)) -> Any:
     """The client tree: every client with their projects (no name), or one client's page with its documents (name=)."""
-    docs = db.all_done_documents()
-    if name is None:
-        return analytics.clients(docs, date_from or None, date_to or None, vat=vat, unread=db.unread_documents())
-    out = analytics.client_detail(docs, name, date_from or None, date_to or None, vat=vat, unread=db.unread_documents())
+    def build() -> Any:
+        docs = db.cached_done_documents()
+        if name is None:
+            return analytics.clients(docs, date_from or None, date_to or None, vat=vat, unread=db.unread_documents())
+        return analytics.client_detail(docs, name, date_from or None, date_to or None, vat=vat, unread=db.unread_documents())
+    out = _cached("clients", (name, date_from, date_to, vat), build, role)
     if out is None:
         raise HTTPException(404, "no such client")
     return out
 
 
-@app.get("/api/folders", dependencies=[Depends(require_login)])
-def folder_pages(name: str | None = Query(None, min_length=1, max_length=600), vat: str = Query("excl", pattern="^(excl|incl)$")) -> Any:
+@app.get("/api/folders")
+def folder_pages(name: str | None = Query(None, min_length=1, max_length=600), vat: str = Query("excl", pattern="^(excl|incl)$"), role: str = Depends(require_login)) -> Any:
     """Every source folder with how many of its files are read and on a project (no name), or one folder's files (name=)."""
-    docs, unread = db.all_done_documents(), db.unread_documents()
-    if name is None:
-        return analytics.folders(docs, unread)
-    out = analytics.folder_documents(docs, unread, name, vat=vat)
+    def build() -> Any:
+        docs, unread = db.cached_done_documents(), db.unread_documents()
+        if name is None:
+            return analytics.folders(docs, unread)
+        return analytics.folder_documents(docs, unread, name, vat=vat)
+    out = _cached("folders", (name, vat), build, role)
     if out is None:
         raise HTTPException(404, "no such folder")
     return out
 
 
-@app.get("/api/jobs", dependencies=[Depends(require_login)])
+@app.get("/api/jobs")
 def job_page(name: str = Query(..., min_length=1, max_length=300), date_from: str | None = Query(None, alias="from"),
-             date_to: str | None = Query(None, alias="to"), vat: str = Query("excl", pattern="^(excl|incl)$")) -> dict[str, Any]:
+             date_to: str | None = Query(None, alias="to"), vat: str = Query("excl", pattern="^(excl|incl)$"), role: str = Depends(require_login)) -> dict[str, Any]:
     """One job: the workbook's figures for it and, for the period, its revenue, costs and every document behind them."""
-    out = analytics.job_detail(db.all_done_documents(), name, date_from or None, date_to or None, vat=vat, unread=db.unread_documents())
+    out = _cached("jobs", (name, date_from, date_to, vat), lambda: analytics.job_detail(db.cached_done_documents(), name, date_from or None, date_to or None, vat=vat, unread=db.unread_documents()), role)
     if out is None:
         raise HTTPException(404, "no such job")
     return out
 
 
-@app.get("/api/companies", dependencies=[Depends(require_login)])
-def companies(vat: str = Query("excl", pattern="^(excl|incl)$")) -> list[dict[str, Any]]:
-    return analytics.companies(db.all_done_documents(), vat=vat)
+@app.get("/api/companies")
+def companies(vat: str = Query("excl", pattern="^(excl|incl)$"), role: str = Depends(require_login)) -> list[dict[str, Any]]:
+    return _cached("companies", (vat,), lambda: analytics.companies(db.cached_done_documents(), vat=vat), role)
 
 
 @app.get("/api/documents", dependencies=[Depends(require_login)])
@@ -1456,6 +1546,31 @@ def admin_delete_source(source_id: int) -> dict[str, Any]:
     if sync.status()["running"]:
         raise HTTPException(409, "a sync is running: press Stop (or wait for it to finish) before removing a source")
     return {"ok": True, "documents_removed": db.delete_source(source_id)}
+
+
+@app.get("/api/admin/figures", dependencies=[Depends(require_admin)])
+def admin_figures() -> dict[str, Any]:
+    """Every job's cost, budget and margin figures in one list, all time and this year, plus the Home cards: saved before
+    a deploy and compared after it, the two must be the same to the cent (a speed change must not move a figure)."""
+    docs = db.all_done_documents()
+    unread = db.unread_documents()
+    keys = ("contract", "contract_full", "quoted_margin", "paid_out_to_date", "budget_cost", "budget_left", "budget_used_pct", "margin_so_far",
+            "margin_so_far_pct", "pct_complete", "forecast_cost", "forecast_margin_pct", "over_budget", "billed_to_client", "costs_look_incomplete",
+            "revenue", "expenses", "docs", "suppliers")
+    out: dict[str, Any] = {"version": db.ledger_version(), "jobs": [], "home": []}
+    year = date.today().year
+    for c in analytics.clients(docs, None, None, vat="excl", unread=unread):
+        this_year = {pj["name"]: pj for pj in next((x for x in analytics.clients(docs, f"{year}-01-01", f"{year}-12-31", vat="excl", unread=unread) if x["name"] == c["name"]), {"jobs": []})["jobs"]}
+        for pj in c["jobs"]:
+            row = {"client": c["name"], "job": pj["name"], **{k: pj.get(k) for k in keys if k in pj}}
+            ty = this_year.get(pj["name"]) or {}
+            row["this_year"] = {k: ty.get(k) for k in ("revenue", "expenses", "docs") if k in ty}
+            out["jobs"].append(row)
+    out["jobs"].sort(key=lambda r: (r["client"] or "", r["job"] or ""))
+    h = home.home(docs, unread, None, None)
+    out["home"] = {"tiles": h.get("tiles"), "cards": [{k: j.get(k) for k in ("full_name", "code", "client", "status", "cost", "budget", "billed", "wih", "spent_pct",
+                                                                               "done_pct", "margin", "overrun", "quoted_margin", "contract")} for j in h.get("jobs", []) + h.get("finished", [])]}
+    return out
 
 
 @app.post("/api/admin/sources/{source_id}/refs", dependencies=[Depends(require_admin)])

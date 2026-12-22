@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections import defaultdict
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from . import categorise, db, extract, jobs, overheads, settings
 
@@ -31,7 +32,7 @@ def with_vat(docs: list[dict[str, Any]], vat: str) -> list[dict[str, Any]]:
     total where the document has one — when the header switch says so. ``net_excl`` keeps the before-VAT figure."""
     if vat not in VAT_MODES:
         raise ValueError("vat must be excl or incl")
-    docs = _flag_figure_outliers(_flag_vat_outliers(categorise.fill(start_year_floor(docs))))  # documents before the start year count nowhere; an uncategorised supplier invoice takes its supplier's category, else the words in it
+    docs = _memo("prepared", docs, settings.get("read_from_year", ""), lambda: _flag_figure_outliers(_flag_vat_outliers(categorise.fill(start_year_floor(docs)))))  # documents before the start year count nowhere; an uncategorised supplier invoice takes its supplier's category, else the words in it
     if vat == "excl":
         return docs
     return [{**d, "net_excl": d.get("net_amount"), "net_amount": d["total"] if d.get("total") is not None else d.get("net_amount")} for d in docs]
@@ -137,7 +138,7 @@ def companies(docs: list[dict[str, Any]], vat: str = "excl") -> list[dict[str, A
 MONEY_TREATMENTS = ("revenue", "expense", "pipeline", "commitment")
 
 
-def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | None) -> tuple[dict[str, float], list[dict[str, Any]], list[dict[str, Any]]]:
+def _money_build(mine: list[dict[str, Any]], date_from: str | None, date_to: str | None) -> tuple[dict[str, float], list[dict[str, Any]], list[dict[str, Any]]]:
     """(totals, months, document rows) for the money documents of one job within the period: revenue, costs split
     materials / labour / other, quotes; revenue and costs by month; one row per document, newest first."""
     rows, months = [], {}
@@ -313,8 +314,53 @@ def _with_margin(p: dict[str, Any]) -> dict[str, Any]:
     return p
 
 
+_memos: dict[str, list[tuple[Any, Any, Any]]] = {}
+_memo_lock = threading.Lock()
+MEMO_ENTRIES = 6  # per name: the cached list, the summary's filtered list, a test's lists... each keeps its own
+
+
+def _memo(name: str, obj: Any, extra: Any, build: Callable[[], Any]) -> Any:
+    """``build()`` once per (the very list object ``obj``, ``extra``): the prepared documents, the documents by job,
+    the inbox are pure functions of the document list and a setting or two, and a request (Home asks for the clients
+    three times over) or a run of requests on the same ``db.cached_done_documents()`` list rebuilds none of them.
+    The last ``MEMO_ENTRIES`` lists per name are kept, so two pages working on two lists do not evict each other."""
+    with _memo_lock:
+        for hit in _memos.get(name, ()):
+            if hit[0] is obj and hit[1] == extra:
+                return hit[2]
+    value = build()
+    with _memo_lock:
+        entries = [h for h in _memos.get(name, []) if not (h[0] is obj and h[1] == extra)]
+        entries.append((obj, extra, value))
+        _memos[name] = entries[-MEMO_ENTRIES:]
+    return value
+
+
+_money_memo: dict[tuple[int, str | None, str | None], tuple[Any, Any]] = {}
+MONEY_ENTRIES = 6000
+
+
+def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | None) -> tuple[dict[str, float], list[dict[str, Any]], list[dict[str, Any]]]:
+    """``_money_build`` once per (the very list ``mine``, the period): a job's documents are one list object per
+    document list (``_docs_by_job``), and its all-time and billed-to-date figures are asked for by every page."""
+    key = (id(mine), date_from, date_to)
+    hit = _money_memo.get(key)
+    if hit is not None and hit[0] is mine:
+        return hit[1]
+    value = _money_build(mine, date_from, date_to)
+    if len(_money_memo) >= MONEY_ENTRIES:
+        _money_memo.clear()
+    _money_memo[key] = (mine, value)
+    return value
+
+
 def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
-    """(job directory, {job name: its documents}) with every cost put on its job and duplicates dropped."""
+    """(job directory, {job name: its documents}) with every cost put on its job and duplicates dropped. Memoised per
+    document list (see ``_memo``); callers read the result, never change it."""
+    return _memo("by_job", docs, (settings.get(jobs.PLACE_KEY, ""), settings.get("unit_jobs", "")), lambda: _docs_by_job_build(docs))
+
+
+def _docs_by_job_build(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     job_dir = jobs.directory(docs)
     linked = jobs.link(docs, job_dir)
     old = jobs.superseded(docs)
@@ -785,7 +831,7 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     billed, _, _ = _money(mine, None, _billed_until())  # before this month: this month's and later cells on the sheet are projections, the carry-over is still to bill
     out["all_time"] = {"revenue": all_time["revenue"], "expenses": all_time["expenses"]}
     out["wih"] = _r(max(out["contract"] - all_time["revenue"], 0.0)) if out["contract"] else None
-    out["contract_full"] = j.get("contract_full") or out["contract"]
+    out["contract_full"] = (j or {}).get("contract_full") or out["contract"]
     out.update(_budget_cost(out["contract_full"], out.get("quoted_margin"), all_time["expenses"], billed["revenue"]))  # the whole job's contract against everything paid out on it
     totals, months, rows = _money(mine, date_from, date_to)
     out.update(totals)
@@ -817,13 +863,20 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     return out
 
 
-def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, today: date | None = None, vat: str = "excl") -> dict[str, Any]:
+def _summary_docs(docs: list[dict[str, Any]], vat: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """The summary's documents (older workbook copies out, a job sheet's doubled invoice columns made to count nothing,
+    a multi-site invoice split into its parts) and the job directory, once per document list."""
     old = jobs.superseded(docs)
     docs = with_vat([d for d in docs if d["id"] not in old], vat)  # an older copy of a workbook counts nowhere
     only = invoice_only_ids(_docs_by_job(docs)[1])  # a job sheet's invoice columns on a job the turnover workbook already covers
     docs = [{**d, "treatment": "none"} if d["id"] in only else d for d in docs]
     job_dir = jobs.directory(docs)
     docs = [{**p, "project": p.get("_job") or d.get("project")} for d in docs for p in (_site_parts(d, job_dir) or [d])]  # one invoice over several sites: each job its part
+    return docs, job_dir
+
+
+def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, today: date | None = None, vat: str = "excl") -> dict[str, Any]:
+    docs, job_dir = _memo("summary_docs", docs, (vat, settings.get(jobs.PLACE_KEY, ""), settings.get("unit_jobs", ""), settings.get("read_from_year", "")), lambda: _summary_docs(docs, vat))
     today = today or date.today()
     today_s = today.isoformat()
 
@@ -906,7 +959,6 @@ def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
 
     # Projects: revenue, costs (materials / labour / other) and the real margin per job, next to the quoted one.
     # A cost document that names a known job number is on that job (app/jobs.py), whatever the reader called the site.
-    job_dir = jobs.directory(docs)
     linked = jobs.link(dated, job_dir)
     projects: dict[str, dict[str, Any]] = {}
     for d in rev_docs + exp_docs + pipe_docs:
