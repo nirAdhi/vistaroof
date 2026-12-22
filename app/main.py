@@ -53,7 +53,7 @@ from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import analytics, ask, backup, config, db, dedupe, demo, extract, gemini, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, overheads, previews, repair, settings, sources, sync, templates, textract
+from . import analytics, ask, backup, config, db, dedupe, demo, extract, gemini, home, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, overheads, pdfreport, previews, repair, settings, sources, sync, templates, textract
 from .sources import FileMeta, open_source
 from .errors import ApiUnavailable
 
@@ -241,7 +241,7 @@ def _asset_version() -> str:
     """Short hash of the static JS/CSS; substituted into the pages' asset links as ``?v=…`` so browsers
     fetch fresh copies after every upgrade (and keep caching when nothing changed)."""
     digest = hashlib.sha256()
-    for name in ("styles.css", "app.js", "admin.js"):
+    for name in ("styles.css", "app.js", "admin.js", "home.css", "home.js"):
         digest.update((STATIC / name).read_bytes())
     return digest.hexdigest()[:12]
 
@@ -256,6 +256,23 @@ def _page(name: str) -> HTMLResponse:
 
 @app.get("/")
 def index():
+    """The client view (Home): the business owner's page. The full ledger (the dashboard with every tab) is at /ledger."""
+    return _page("home.html")
+
+
+@app.get("/jobs")
+@app.get("/job/{ref}")
+@app.get("/overheads")
+@app.get("/inbox")
+@app.get("/invoices")
+@app.get("/search")
+def home_views(ref: str | None = None):
+    """The client view's pages, one script: the path says which (home.js)."""
+    return _page("home.html")
+
+
+@app.get("/ledger")
+def ledger_page():
     return _page("index.html")
 
 
@@ -387,8 +404,65 @@ def get_config(request: Request) -> dict[str, Any]:
         "auto_sync_minutes": settings.get_int("auto_sync_minutes", 0), "role": current_role(request), "version": db.ledger_version(),
         "full_dashboard": settings.get("full_dashboard") == "1", "code_updated": CODE_UPDATED, "read_from_year": settings.get_int("read_from_year", 0),
         "llm_fallback": settings.llm_fallback_provider(), "gemini_key_count": len(settings.gemini_keys()),
+        "status_thresholds": home.thresholds(),
         "user": current_identity(request).public(),  # type: ignore[union-attr]  (require_login guarantees a session)
     }
+
+
+@app.get("/api/home", dependencies=[Depends(require_login)])
+def home_data(request: Request, date_from: str | None = Query(None, alias="from"), date_to: str | None = Query(None, alias="to")) -> dict[str, Any]:
+    """The client view's Home: the four tiles, the live jobs with their status, the inbox preview and the period's overheads."""
+    ident = current_identity(request)
+    return home.home(db.all_done_documents(), db.unread_documents(), date_from or None, date_to or None, user_name=ident.name if ident else None)
+
+
+@app.get("/api/home/job", dependencies=[Depends(require_login)])
+def home_job(ref: str = Query(..., min_length=1, max_length=300)) -> dict[str, Any]:
+    """One job for the client view, by C-number ("C270") or name: the figures, the bars, the sentence, where the money went, the invoices."""
+    out = home.job_page(db.all_done_documents(), ref, unread=db.unread_documents())
+    if out is None:
+        raise HTTPException(404, "no such job")
+    return out
+
+
+@app.get("/api/home/job/report", dependencies=[Depends(require_login)])
+def home_job_report(ref: str = Query(..., min_length=1, max_length=300)) -> Response:
+    """The one-page PDF job report."""
+    out = home.job_page(db.all_done_documents(), ref, unread=db.unread_documents())
+    if out is None:
+        raise HTTPException(404, "no such job")
+    data = pdfreport.job_report(out, company=settings.get("company_name") or None)
+    safe = "".join(ch if ch.isalnum() or ch in "._- " else "_" for ch in f"{out.get('code') or ''} {out['name']} report".strip())[:100]
+    return Response(content=data, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{safe}.pdf"'})
+
+
+@app.get("/api/home/inbox", dependencies=[Depends(require_login)])
+def home_inbox() -> dict[str, Any]:
+    """The "needs your decision" inbox: every invoice waiting for a job, with the jobs it may belong to."""
+    items = home.inbox(db.all_done_documents())
+    return {"items": items, "count": len(items)}
+
+
+@app.get("/api/home/search", dependencies=[Depends(require_login)])
+def home_search(q: str = Query("", max_length=120)) -> dict[str, Any]:
+    return home.search(db.all_done_documents(), q)
+
+
+class UnitMapAdd(BaseModel):
+    code: str = Field(..., min_length=1, max_length=60)
+    job: str = Field(..., min_length=1, max_length=200)  # the job's full name or C-number
+
+
+@app.post("/api/home/unit-map", dependencies=[Depends(require_admin)])
+def home_unit_map_add(body: UnitMapAdd) -> dict[str, Any]:
+    """"Use this for all invoices with 'ORDER 14'": one code added to the unit → job map, the rest of the map kept."""
+    current = templates.unit_map()
+    units = dict(current.get("units") or {})
+    key = jobs.ref_from(body.job)
+    units[body.code.strip().upper()] = f"C{key}" if key else body.job.strip()
+    templates.save_unit_map(current.get("client") or "", units)
+    using = [t["id"] for t in templates.load()[0] if t.get("unit_map")]
+    return {"units": units, "rescan": db.mark_scan_stale(current.get("client") or None, using)}
 
 
 @app.get("/api/version", dependencies=[Depends(require_login)])
@@ -994,6 +1068,10 @@ class SettingsPatch(BaseModel):
     alert_to: str | None = Field(None, max_length=500)  # comma-separated
     alerts_enabled: bool | None = None
     backup_dir: str | None = Field(None, max_length=500)  # folder for backups ("" = <DATA_DIR>/backups)
+    status_gap_amber: int | None = Field(None, ge=0, le=100)  # the client view's traffic light: budget spent % minus work done %, in points
+    status_gap_red: int | None = Field(None, ge=0, le=100)
+    status_margin_amber: int | None = Field(None, ge=-100, le=100)  # forecast margin below this: amber
+    status_margin_red: int | None = Field(None, ge=-100, le=100)  # below this: red
     backup_every_hours: int | None = Field(None, ge=0, le=720)
     backup_keep: int | None = Field(None, ge=1, le=100)
     llm_provider: str | None = Field(None, max_length=10)  # ollama | claude | gemini (default from .env)
@@ -1082,6 +1160,9 @@ def admin_update_settings(body: SettingsPatch) -> dict[str, Any]:
             except ValueError as exc:
                 raise HTTPException(400, str(exc))
         changes["backup_dir"] = folder
+    for k in home.THRESHOLDS:
+        if k in changes:
+            changes[k] = str(int(changes[k] if changes[k] is not None else home.THRESHOLDS[k]))
     if "gemini_api_keys_extra" in changes:
         changes["gemini_api_keys_extra"] = "\n".join(k.strip() for k in re.split(r"[\s,;]+", changes["gemini_api_keys_extra"] or "") if k.strip())
     if "gemini_api_key" in changes:

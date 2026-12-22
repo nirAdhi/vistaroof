@@ -17,7 +17,8 @@
     <div class="brand-text"><h1>Ledger Admin</h1><div class="sub" id="adminSub">Settings, sources and syncing</div></div>
   </div>
   <div class="spacer"></div>
-  <a class="btn" href="/">← Owner dashboard</a>
+  <a class="btn" href="/">← Home</a>
+  <a class="btn" href="/ledger">Full ledger</a>
   <button class="btn" id="logoutBtn" style="display:none">Log out</button>
   <button class="icon-btn" id="themeBtn" title="Toggle light / dark">◐</button>
 </header>
@@ -226,6 +227,17 @@
         <h3>Dashboard</h3>
         <label class="check"><input type="checkbox" id="fullDashboard"> Show the full dashboard</label>
         <p style="margin:10px 0 4px"><label>Read documents from <input type="number" id="readFromYear" min="0" max="2100" step="1" style="width:90px" placeholder="2024"> onwards</label></p>
+        <h4 style="margin:14px 0 4px">Job status on the Home page</h4>
+        <p class="muted small">The traffic light on each job card. The gap is the share of the cost budget spent minus the share of the work done (billed to the client against the contract), in points. Green: gap no more than the first figure and forecast margin at least the third. Amber: gap up to the second figure, or margin between the fourth and the third. Red: gap above the second, margin below the fourth, or cost to date above the cost budget.</p>
+        <form id="statusForm" class="form">
+          <div class="grid two">
+            <label>Gap for "Watch" (points) <input name="status_gap_amber" type="number" min="0" max="100" step="1"></label>
+            <label>Gap for "Over budget" (points) <input name="status_gap_red" type="number" min="0" max="100" step="1"></label>
+            <label>Forecast margin below which "Watch" (%) <input name="status_margin_amber" type="number" min="-100" max="100" step="1"></label>
+            <label>Forecast margin below which "Over budget" (%) <input name="status_margin_red" type="number" min="-100" max="100" step="1"></label>
+          </div>
+          <div class="actions"><button class="btn primary" type="submit">Save</button><span class="muted small" id="statusSaved"></span></div>
+        </form>
         <p class="muted small">Files whose folder or date puts them in an earlier year are left unread (no download, no reader time) and are not counted as missing, and every figure leaves out the documents dated before that year — an invoice read earlier but dated 2024 counts nowhere once 2025 is set, so the owner sees the latest jobs and their costs only. 0 or blank = read everything and count everything. Lower the year later and the next sync reads the older files.</p>
         <p class="muted small">Off (recommended): the project tracker only — the Jobs list and each job's page, with the period and the before / with VAT switch. On: also Overview, Costs, Documents, Money in, Companies, Ask, Sync &amp; setup, Upload, the unpaid / overdue / VAT position / pipeline figures and the VAT-period presets. Nothing is deleted either way.</p>
 

@@ -1,0 +1,148 @@
+"""The client view: Home, a job's page, the inbox, search and the PDF report, from stored documents only."""
+from __future__ import annotations
+
+from datetime import date
+
+from app import db, home, jobs
+from app.sources import FileMeta
+
+
+def _file(name: str, folder: str = "Docs", modified: str = "2026-05-01T00:00:00+00:00") -> int:
+    meta = FileMeta("local", 1, f"x:{name}", name, "application/pdf", folder, "", 10, modified)
+    return db.upsert_file_metadata(meta.as_dict())
+
+
+def _record(job_no: str, project: str, client: str, year: int, contract: float, margin: float) -> None:
+    """A turnover sheet's row as the job's record (model jobtable)."""
+    doc_id = _file(f"Turnover.xlsx#sheet:{year}#row:{job_no}")
+    raw = {"from": "turnover table", "sheet": f"Turnover {year}", "year": year, "job_no": job_no, "project": project.split(" (job ")[0], "client": client,
+           "contract_value": contract, "contract_total": contract, "budget_margin": margin}
+    db.save_extraction(doc_id, {"doc_type": "other", "direction": "none", "treatment": "none", "sign": 0, "counterparty": client, "counterparty_role": "customer",
+                                "document_number": f"Job {job_no}", "project": project, "total": contract, "summary": "job row", "flags": ["job_table"], "raw": raw}, "jobtable")
+
+
+def _billed(project: str, month: str, amount: float) -> None:
+    doc_id = _file(f"Turnover.xlsx#sheet:row#{project}#{month}")
+    db.save_extraction(doc_id, {"doc_type": "other", "direction": "money_in", "treatment": "revenue", "sign": 1, "counterparty": None, "issue_date": f"{month}-01",
+                                "project": project, "subtotal": amount, "total": amount, "net_amount": amount, "summary": "turnover", "flags": ["job_table"], "raw": {"from": "turnover table"}}, "jobtable")
+
+
+def _invoice(name: str, supplier: str, net: float, when: str, project: str | None = None, category: str = "materials_roofing", **extra) -> int:
+    doc_id = _file(name)
+    f = {"doc_type": "supplier_invoice", "direction": "money_out", "treatment": "expense", "sign": 1, "counterparty": supplier, "issue_date": when,
+         "document_number": name.split(".")[0], "subtotal": net, "total": round(net * 1.23, 2), "net_amount": net, "category": category, "project": project,
+         "summary": f"Invoice from {supplier} for roofing goods delivered to site", "flags": extra.pop("flags", []), **extra}
+    db.save_extraction(doc_id, f, "ollama/x")
+    return doc_id
+
+
+def test_the_status_rule_from_the_gap_and_the_forecast_margin():
+    th = dict(home.THRESHOLDS)
+    green = home.status_of({"budget_cost": 100000, "paid_out_to_date": 40000, "pct_complete": 42, "forecast_margin_pct": 25}, th)
+    assert (green["status"], green["label"], green["spent_pct"], green["gap"]) == ("green", "On track", 40.0, -2.0) and green["sentence"] == "Spending is in line with progress."
+    amber = home.status_of({"budget_cost": 100000, "paid_out_to_date": 52000, "pct_complete": 42, "forecast_margin_pct": 25}, th)
+    assert amber["status"] == "amber" and amber["sentence"].startswith("Spending is 10 points ahead of the work done.") and amber["overrun"] == round(52000 / 42 * 100 - 100000, 2)
+    assert home.status_of({"budget_cost": 100000, "paid_out_to_date": 40000, "pct_complete": 42, "forecast_margin_pct": 6}, th)["status"] == "amber"  # margin 0–10
+    red = home.status_of({"budget_cost": 100000, "paid_out_to_date": 60000, "pct_complete": 42, "forecast_margin_pct": 25}, th)
+    assert red["status"] == "red" and red["label"] == "Over budget" and "about €42,857 over its cost budget" in red["sentence"]
+    assert home.status_of({"budget_cost": 100000, "paid_out_to_date": 40000, "pct_complete": 42, "forecast_margin_pct": -3}, th)["status"] == "red"
+    over = home.status_of({"budget_cost": 100000, "paid_out_to_date": 101000, "pct_complete": 100, "forecast_margin_pct": 20}, th)
+    assert over["status"] == "red" and over["sentence"].startswith("Costs have passed the cost budget by €1,000")
+    none = home.status_of({"budget_cost": None, "paid_out_to_date": 40000, "pct_complete": 42, "forecast_margin_pct": None}, th)
+    assert none["status"] == "none" and none["label"] == "No budget set" and none["spent_pct"] is None
+    nothing_billed = home.status_of({"budget_cost": 100000, "paid_out_to_date": 40000, "pct_complete": None, "forecast_margin_pct": None}, th)
+    assert nothing_billed["status"] == "green" and "cannot be measured" in nothing_billed["sentence"]
+    # the thresholds are the settings': a wider amber gap makes the amber job green
+    assert home.status_of({"budget_cost": 100000, "paid_out_to_date": 52000, "pct_complete": 42, "forecast_margin_pct": 25}, {**th, "status_gap_amber": 12})["status"] == "green"
+    assert home.code_of({"job_no": "C270", "name": "X (job 270)"}) == "C270" and home.code_of({"job_no": "270", "name": "X (job 270)"}) == "C270" and home.code_of({"name": "Y (job 118.2)"}) == "C118.2"
+
+
+def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
+    year = date.today().year
+    this_month = date.today().strftime("%Y-%m")
+    last_month = (date.today().replace(day=1) - __import__("datetime").timedelta(days=1)).strftime("%Y-%m")
+    _record("C270", "Oak Drive 1.01 (job 270)", "Harbour Homes", year, 200000, 30)  # budget cost 140,000
+    _record("C238", "Elm Court (job 238)", "Harbour Homes", year, 100000, 25)  # no costs yet
+    _record("C150", "Old Yard (job 150)", "Riverside Developments", year - 2, 50000, 20)  # finished long ago
+    _billed("Oak Drive 1.01 (job 270)", f"{year - 1}-11", 60000)
+    _billed("Oak Drive 1.01 (job 270)", f"{year - 1}-12", 60000)  # billed 120,000 of 200,000 → 60 % done
+    _billed("Old Yard (job 150)", f"{year - 2}-03", 50000)  # fully billed
+    _invoice("C270 inv1.pdf", "Membrane Supplies", 70000, f"{year - 1}-12-10")  # the job number in the file name links it
+    _invoice("C270 inv2.pdf", "Roofers Co", 40000, f"{this_month}-02", None, "subcontractor")
+    _invoice("C270 inv3.pdf", "Scaffold Hire", 2000, f"{this_month}-03", None, "equipment_hire")  # 112,000 spent = 80 % of 140,000; done 60 % → gap 20 → red
+    scaffold = _invoice("inv4.pdf", "Scaffold Hire", 1500, f"{this_month}-03", None, "equipment_hire", summary="Scaffolding to Oak Drive and Elm Court sites", flags=["job_ambiguous"])  # two sites
+    _invoice("fuel.pdf", "Nowhere Fuels", 500, f"{this_month}-04", None, "overhead", overhead_group="Vehicles & fuel")
+    _invoice("fuel2.pdf", "Nowhere Fuels", 300, f"{last_month}-04", None, "overhead", overhead_group="Vehicles & fuel")
+    bucket = _invoice("delivery.pdf", "Membrane Supplies", 9000, f"{this_month}-05", None, "materials_roofing", summary="Delivery for ORDER 14 Harbour Homes")
+    assert admin.patch(f"/api/documents/{bucket}", json={"client": "Harbour Homes"}).json()["overridden"] == 1  # the client known by hand, the job not
+    jobs.refresh()
+
+    h = admin.get("/api/home").json()
+    t = h["tiles"]
+    assert t["live_jobs"] == 2 and t["work_in_hand"] == 80000 + 100000  # Oak Drive 80,000 still to bill, Elm Court 100,000; Old Yard is finished
+    assert t["spent_month"] == 42000 + 1500 + 500 + 9000 and t["spent_month_overheads"] == 500 and t["spent_month_jobs"] == 42000 + 1500 + 9000
+    assert t["at_risk"] == 1 and t["decisions"] == 2 and h["inbox_count"] == 2
+    cards = {j["code"]: j for j in h["jobs"]}
+    oak = cards["C270"]
+    assert oak["status"] == "red" and oak["cost"] == 112000 and oak["budget"] == 140000 and oak["done_pct"] == 60.0 and oak["spent_pct"] == 80.0 and oak["client"] == "Harbour Homes"
+    assert cards["C238"]["status"] == "green" and cards["C238"]["spent_pct"] == 0 and h["jobs"][0]["code"] == "C270"  # red first
+    assert [j["code"] for j in h["finished"]] == ["C150"]
+    assert h["overheads"]["total"] == 800 and h["overheads"]["groups"] == [{"group": "Vehicles & fuel", "docs": 2, "expenses": 800.0}]
+    assert admin.get(f"/api/home?from={this_month}-01").json()["overheads"]["total"] == 500  # the period applies to the overheads
+    # no technical words reach the client view
+    import json as _json
+    text = _json.dumps(h)
+    assert "scan_version" not in text and "flags" not in text and "treatment" not in text and ".pdf" not in text
+
+    # the job page: the same figures as the card, where the money went, the invoices
+    j = admin.get("/api/home/job?ref=C270").json()
+    assert (j["cost"], j["budget"], j["billed"], j["spent_pct"], j["done_pct"], j["status"]) == (112000, 140000, 120000, 80.0, 60.0, "red")
+    assert j["sentence"].startswith("Spending is 20 points ahead of the work done. At this rate the job finishes about €46,667 over its cost budget.")
+    assert {w["label"]: w["amount"] for w in j["where"]} == {"Materials": 70000.0, "Subcontract labour": 40000.0, "Plant & hire": 2000.0, "Other": 0.0}
+    assert [i["supplier"] for i in j["invoices"]] == ["Scaffold Hire", "Roofers Co", "Membrane Supplies"] and j["invoice_count"] == 3 and "roofing goods" in j["invoices"][0]["what"]
+    assert admin.get("/api/home/job?ref=oak%20drive%201.01").json()["code"] == "C270" and admin.get("/api/home/job?ref=C999").status_code == 404
+    pdf = admin.get("/api/home/job/report?ref=C270")
+    assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf" and pdf.content.startswith(b"%PDF-1.4") and b"Oak Drive 1.01" in pdf.content and pdf.content.rstrip().endswith(b"%%EOF")
+
+    # the inbox: the bucket invoice first with the client's jobs, the ambiguous one with the jobs its words fit
+    inbox = admin.get("/api/home/inbox").json()
+    assert inbox["count"] == 2
+    first, second = inbox["items"]
+    assert first["id"] == bucket and first["kind"] == "bucket" and first["question"].startswith("Which of Harbour Homes's jobs is this for?")
+    assert [o["code"] for o in first["options"]] == ["C270", "C238"] and first["reusable_code"] == "ORDER 14" and first["previous"] == {"project": None, "client": "Harbour Homes", "category": "materials_roofing"}
+    assert second["kind"] == "ambiguous" and second["id"] == scaffold and {o["code"] for o in second["options"]} == {"C270", "C238"}
+    # answering links the invoice by hand, the count drops, a re-link leaves it; undo puts it back
+    r = admin.patch(f"/api/documents/{bucket}", json={"project": "Oak Drive 1.01 (job 270)"})
+    assert r.status_code == 200 and r.json()["project"] == "Oak Drive 1.01 (job 270)" and r.json()["overridden"] == 1
+    jobs.refresh()
+    assert admin.get("/api/home/inbox").json()["count"] == 1 and db.get_document(bucket)["project"] == "Oak Drive 1.01 (job 270)"
+    assert admin.get("/api/home/job?ref=C270").json()["cost"] == 121000
+    admin.patch(f"/api/documents/{bucket}", json={"project": None, "client": "Harbour Homes", "category": "materials_roofing"})
+    jobs.refresh()
+    assert admin.get("/api/home/inbox").json()["count"] == 2
+    # "use this for all invoices with ORDER 14": the unit → job map learns the code
+    r = admin.post("/api/home/unit-map", json={"code": "ORDER 14", "job": "Oak Drive 1.01 (job 270)"})
+    assert r.status_code == 200 and r.json()["units"]["ORDER 14"] == "C270"
+    # "it's an overhead"
+    r = admin.patch(f"/api/documents/{bucket}", json={"category": "overhead", "project": None, "client": None})
+    assert r.json()["category"] == "overhead" and admin.get("/api/home/inbox").json()["count"] == 1
+
+    # search: jobs by name, number or client; suppliers; invoices
+    s = admin.get("/api/home/search?q=oak").json()
+    assert [j["code"] for j in s["jobs"]] == ["C270"] and s["suppliers"] == [] and len(s["invoices"]) == 4  # the three on the job and the one whose words name the site
+    assert [j["code"] for j in admin.get("/api/home/search?q=harbour").json()["jobs"]] == ["C238", "C270"]
+    s = admin.get("/api/home/search?q=membrane").json()
+    assert s["suppliers"][0]["name"] == "Membrane Supplies" and {i["number"] for i in s["invoices"]} >= {"C270 inv1"}
+    assert admin.get("/api/home/search?q=").json() == {"jobs": [], "suppliers": [], "invoices": []}
+
+    # the thresholds are settings
+    r = admin.put("/api/admin/settings", json={"status_gap_amber": 25, "status_gap_red": 40})
+    assert r.status_code == 200 and admin.get("/api/config").json()["status_thresholds"]["status_gap_amber"] == 25
+    assert {j["code"]: j["status"] for j in admin.get("/api/home").json()["jobs"]}["C270"] == "amber"  # the gap no longer red; the forecast margin of 6.7 % still amber
+    admin.put("/api/admin/settings", json={"status_gap_amber": 5, "status_gap_red": 15})
+
+    # the pages: the client view at /, its paths, the full ledger at /ledger, Admin untouched
+    for path in ("/", "/jobs", "/job/C270", "/overheads", "/inbox", "/invoices", "/search"):
+        r = admin.get(path)
+        assert r.status_code == 200 and "home.js" in r.text, path
+    assert "app.js" in admin.get("/ledger").text and admin.get("/admin").status_code == 200 and "admin.js" in admin.get("/admin").text

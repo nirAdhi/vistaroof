@@ -1080,7 +1080,7 @@ def all_done_documents() -> list[dict[str, Any]]:
             """SELECT id, source_ref, source_id, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
                       counterparty_role, document_number, issue_date, due_date, currency, subtotal, vat_amount, total,
                       net_amount, amount_paid, payment_status, category, project, summary, confidence, flags, modified_at,
-                      model, duplicate_of, overridden, text_refs, site_split, project_read, client, size, overhead_group,
+                      model, duplicate_of, overridden, text_refs, site_split, project_read, client, size, overhead_group, split_note,
                       CASE WHEN model IN ('jobtable', 'jobsheet') THEN raw END AS raw
                FROM documents WHERE status='done'"""
         ).fetchall()  # raw only for the workbook rows (small: the parsed row), where the job's contract and margin live

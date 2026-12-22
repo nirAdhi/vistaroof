@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roofing Ledger</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/home.css?v={{v}}">
+<link rel="icon" href="/static/vista-icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#16202C">
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap top-row">
+    <a class="brand" href="/" data-link>
+      <span class="mark" id="brandMark">RL</span>
+      <span class="brand-name" id="brandName">Roofing Ledger</span>
+    </a>
+    <nav class="nav" id="nav">
+      <a href="/" data-link data-nav="home">Home</a>
+      <a href="/jobs" data-link data-nav="jobs">Jobs</a>
+      <a href="/overheads" data-link data-nav="overheads">Overheads</a>
+      <a href="/inbox" data-link data-nav="inbox">Not on a job yet <span class="count" id="navCount" hidden></span></a>
+    </nav>
+    <form class="search" id="searchForm" role="search">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6B7280" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg>
+      <input type="search" id="searchBox" placeholder="Search a job, supplier or C-number" aria-label="Search">
+    </form>
+    <div class="top-links">
+      <a href="/ledger" class="small-link" id="ledgerLink" hidden title="Every tab of the ledger">Full ledger</a>
+      <a href="/admin" class="small-link" id="adminLink" hidden>Admin</a>
+      <button type="button" class="small-link as-btn" id="signOut" hidden>Sign out</button>
+    </div>
+  </div>
+</header>
+
+<!-- sign in -->
+<div class="auth" id="auth" hidden>
+  <form class="card auth-card" id="authForm">
+    <h1>Sign in</h1>
+    <p class="soft">Use the email and password you were given.</p>
+    <label>Email <input type="email" id="authEmail" autocomplete="username" inputmode="email"></label>
+    <label>Password <input type="password" id="authPassword" autocomplete="current-password" required></label>
+    <button class="btn primary" type="submit">Sign in</button>
+    <div class="err" id="authError"></div>
+  </form>
+</div>
+
+<main class="wrap" id="app" hidden></main>
+
+<!-- an invoice's own file -->
+<div class="overlay" id="overlay" hidden>
+  <div class="overlay-head">
+    <div class="overlay-title" id="overlayTitle"></div>
+    <a class="btn" id="overlayOpen" target="_blank" rel="noopener" hidden>Open original</a>
+    <button type="button" class="btn" id="overlayClose">Close</button>
+  </div>
+  <iframe id="overlayFrame" title="Document"></iframe>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="/static/home.js?v={{v}}"></script>
+</body>
+</html>

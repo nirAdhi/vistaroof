@@ -1,0 +1,336 @@
+/* Roofing Ledger — the client view: Home, Jobs, a job's page, Overheads, the "needs your decision" inbox, invoice lists
+ * and search. Plain words only; every figure links to the invoices behind it. Data: /api/home, /api/home/job,
+ * /api/home/inbox, /api/home/search, /api/documents (lists), PATCH /api/documents/{id} (an answer in the inbox).
+ * Routing is by path (/, /jobs, /job/<C-number>, /overheads, /inbox, /invoices, /search); the server serves this
+ * page for each. The full ledger (every tab) lives at /ledger; old deep links to /#job=… are sent there. */
+(() => {
+  "use strict";
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const state = { config: null, home: null, period: null, me: null };
+  const GROUP_LABEL = { materials: "Materials", labour: "Subcontract labour", other_costs: "Other" };
+
+  // ------------------------------------------------------------ helpers
+  const fmt0 = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR", maximumFractionDigits: 0 });
+  const fmt2 = new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR", maximumFractionDigits: 2 });
+  const eur = (v, dec = false) => (v == null || isNaN(v)) ? "—" : (dec ? fmt2 : fmt0).format(v);
+  const compact = (v) => { if (v == null) return "—"; const a = Math.abs(v), s = v < 0 ? "-" : ""; if (a >= 1e6) return `${s}€${(a / 1e6).toFixed(a >= 1e7 ? 1 : 2)}M`; if (a >= 1e4) return `${s}€${Math.round(a / 1e3)}k`; return eur(v); };
+  const pct = (v) => v == null ? "—" : `${Math.round(v)}%`;
+  const day = (d) => d ? new Date(d.slice(0, 10) + "T00:00:00").toLocaleDateString("en-IE", { day: "numeric", month: "short", year: "numeric" }) : "—";
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const greeting = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"; };
+  const today = () => new Date().toLocaleDateString("en-IE", { day: "numeric", month: "long", year: "numeric" });
+
+  function toast(msg, undo) {
+    const t = $("#toast"); t.hidden = false;
+    t.innerHTML = esc(msg) + (undo ? ' <button type="button" id="toastUndo">Undo</button>' : "");
+    if (undo) $("#toastUndo").addEventListener("click", async () => { t.hidden = true; try { await undo(); } catch (e) { toast(e.message); } });
+    clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, undo ? 9000 : 3000);
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+    if (res.status === 401 && path !== "/api/auth/login") { showLogin(); throw new Error("Please sign in"); }
+    if (!res.ok) { let d = res.statusText; try { d = (await res.json()).detail || d; } catch (_) { /* ignore */ } throw new Error(typeof d === "string" ? d : JSON.stringify(d)); }
+    return res.json();
+  }
+
+  // ------------------------------------------------------------ sign in
+  function showLogin() { $("#auth").hidden = false; $("#app").hidden = true; $("#signOut").hidden = true; ($("#authEmail").value ? $("#authPassword") : $("#authEmail")).focus(); }
+  function hideLogin() { $("#auth").hidden = true; $("#app").hidden = false; }
+  $("#authForm").addEventListener("submit", async (e) => {
+    e.preventDefault(); $("#authError").textContent = "";
+    try {
+      await api("/api/auth/login", { method: "POST", body: JSON.stringify({ email: $("#authEmail").value.trim(), password: $("#authPassword").value }) });
+      $("#authPassword").value = ""; hideLogin(); await boot();
+    } catch (err) { $("#authError").textContent = err.message; }
+  });
+  $("#signOut").addEventListener("click", async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch (_) { /* ignore */ } location.reload(); });
+
+  // ------------------------------------------------------------ period (overheads and invoice lists; the jobs' figures are to date)
+  function loadPeriod() {
+    try { const p = JSON.parse(localStorage.getItem("home.period") || "null"); if (p && p.preset) return p; } catch (_) { /* ignore */ }
+    return { preset: "last12" };
+  }
+  function periodRange(p) {
+    const now = new Date();
+    if (p.preset === "ytd") return { from: `${now.getFullYear()}-01-01`, to: iso(now) };
+    if (p.preset === "lastyear") return { from: `${now.getFullYear() - 1}-01-01`, to: `${now.getFullYear() - 1}-12-31` };
+    if (p.preset === "all") return { from: null, to: null };
+    if (p.preset === "custom") return { from: p.from || null, to: p.to || null };
+    const d = new Date(now); d.setDate(d.getDate() - 365); return { from: iso(d), to: iso(now) };
+  }
+  const periodWords = () => ({ last12: "last 12 months", ytd: "this year", lastyear: "last year", all: "all time", custom: "the period chosen" })[state.period.preset];
+  function periodHtml() {
+    const r = periodRange(state.period);
+    return `<div class="period"><span>Period</span>
+      <select id="periodPreset" aria-label="Period">${["last12|Last 12 months", "ytd|This year", "lastyear|Last year", "all|All time", "custom|Choose dates"].map((o) => { const [v, l] = o.split("|"); return `<option value="${v}" ${state.period.preset === v ? "selected" : ""}>${l}</option>`; }).join("")}</select>
+      <input type="date" id="periodFrom" value="${r.from || ""}" aria-label="From" ${state.period.preset === "custom" ? "" : "hidden"}>
+      <input type="date" id="periodTo" value="${r.to || ""}" aria-label="To" ${state.period.preset === "custom" ? "" : "hidden"}></div>`;
+  }
+  function bindPeriod() {
+    const sel = $("#periodPreset"); if (!sel) return;
+    sel.addEventListener("change", () => { state.period = { preset: sel.value, from: $("#periodFrom").value, to: $("#periodTo").value }; savePeriod(); route(); });
+    ["#periodFrom", "#periodTo"].forEach((id) => { const el = $(id); el && el.addEventListener("change", () => { state.period = { preset: "custom", from: $("#periodFrom").value, to: $("#periodTo").value }; savePeriod(); route(); }); });
+  }
+  function savePeriod() { try { localStorage.setItem("home.period", JSON.stringify(state.period)); } catch (_) { /* ignore */ } }
+  function periodQuery() { const r = periodRange(state.period); const q = new URLSearchParams(); if (r.from) q.set("from", r.from); if (r.to) q.set("to", r.to); return q; }
+
+  // ------------------------------------------------------------ pieces
+  const pill = (j, lg) => `<span class="pill ${j.status} ${lg ? "lg" : ""}">${esc(j.label)}</span>`;
+  const bar = (v, tone, lg) => `<div class="bar ${lg ? "lg" : ""}"><i class="${tone}" style="width:${Math.max(0, Math.min(100, v || 0))}%"></i></div>`;
+  const jobHref = (j) => `/job/${encodeURIComponent(j.code || j.ref || j.full_name)}`;
+  function jobCard(j) {
+    return `<a class="card job-card" href="${jobHref(j)}" data-link>
+      <div class="head"><div><div class="name">${esc(j.name)}</div><div class="meta">${esc([j.client, j.code].filter(Boolean).join(" · "))}</div></div>${pill(j)}</div>
+      <div class="bars">
+        <div class="bar-block"><div class="bar-line"><span>Budget spent</span><b>${pct(j.spent_pct)}</b></div>${bar(j.spent_pct, j.status)}</div>
+        <div class="bar-block"><div class="bar-line"><span>Work done</span><b>${pct(j.done_pct)}</b></div>${bar(j.done_pct, "")}</div>
+      </div>
+      <div class="job-foot"><span>Cost so far <b>${eur(j.cost)}</b>${j.budget ? ` of ${eur(j.budget)}` : " · no cost budget"}</span><span>Forecast margin <b class="${j.status === "red" ? "neg" : ""}">${j.margin == null ? "—" : pct(j.margin)}</b></span></div>
+    </a>`;
+  }
+  function askCard(a) {
+    const opts = a.options.map((o) => `<button type="button" class="btn" data-pick="${esc(o.job)}">${esc(o.name)}${o.code ? ` · ${esc(o.code)}` : ""}</button>`).join("");
+    const others = (state.home ? state.home.all_jobs : []).map((j) => `<option value="${esc(j.full_name)}">${esc(j.name)}${j.code ? ` · ${j.code}` : ""}${j.client ? ` (${esc(j.client)})` : ""}</option>`).join("");
+    return `<div class="card ask-card" data-ask="${a.id}">
+      <div class="ask-head"><span>${esc(a.supplier)}</span><span>${eur(a.amount, true)}</span></div>
+      <p>${esc(a.question)}${a.what && a.what !== "—" ? ` <span class="mute">(${esc(a.what)}, ${day(a.date)})</span>` : ""} <button type="button" class="link-btn small" data-view="${a.id}">See the invoice</button></p>
+      <div class="choices">${opts}<select data-other aria-label="Other job"><option value="">Other job…</option>${others}</select><button type="button" class="btn" data-overhead>It's an overhead</button></div>
+      <div class="done-line" hidden></div>
+    </div>`;
+  }
+  function bindAsk(root, onDone) {
+    $$("[data-ask]", root).forEach((card) => {
+      const id = +card.dataset.ask;
+      const item = (state.inboxItems || []).find((x) => x.id === id) || (state.home && state.home.inbox.find((x) => x.id === id));
+      const answer = async (body, text) => {
+        const prev = item ? item.previous : {};
+        try {
+          await api(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+          $(".choices", card).hidden = true;
+          const done = $(".done-line", card); done.hidden = false;
+          done.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1E8E5A" stroke-width="2.5" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg><span>${esc(text)}</span><button type="button" class="link-btn" data-undo>Undo</button>`
+            + (item && item.reusable_code && body.project && state.me && state.me.role === "admin" ? ` <button type="button" class="link-btn" data-reuse>Use this for all invoices with \u201c${esc(item.reusable_code)}\u201d</button>` : "");
+          onDone && onDone(-1);
+          $("[data-undo]", done).addEventListener("click", async () => {
+            await api(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify({ project: prev.project || null, client: prev.client || null, category: prev.category || null }) });
+            done.hidden = true; $(".choices", card).hidden = false; onDone && onDone(1); toast("Put back");
+          });
+          const reuse = $("[data-reuse]", done);
+          reuse && reuse.addEventListener("click", async () => { const r = await api("/api/home/unit-map", { method: "POST", body: JSON.stringify({ code: item.reusable_code, job: body.project }) }); toast(`Every invoice with \u201c${item.reusable_code}\u201d goes to this job from the next sync (${r.rescan} to check again)`); reuse.remove(); });
+          toast(text, async () => { await api(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify({ project: prev.project || null, client: prev.client || null, category: prev.category || null }) }); done.hidden = true; $(".choices", card).hidden = false; onDone && onDone(1); });
+        } catch (e) { toast(e.message); }
+      };
+      $$("[data-pick]", card).forEach((b) => b.addEventListener("click", () => answer({ project: b.dataset.pick }, `Linked to ${b.textContent.trim()}`)));
+      $("[data-other]", card).addEventListener("change", (e) => { if (e.target.value) answer({ project: e.target.value }, `Linked to ${e.target.selectedOptions[0].textContent.trim()}`); });
+      $("[data-overhead]", card).addEventListener("click", () => answer({ category: "overhead", project: null, client: null }, "Filed as an overhead"));
+      $(`[data-view="${id}"]`, card).addEventListener("click", () => openDoc(id, item ? `${item.supplier} · ${eur(item.amount, true)}` : "", item ? item.web_link : null));
+    });
+  }
+  function invoiceRows(rows, { showJob } = {}) {
+    if (!rows.length) return `<div class="empty">No invoices here.</div>`;
+    return `<div class="scroll-x"><div class="grid-table">
+      <div class="r h"><span>Date</span><span>Supplier</span><span>${showJob ? "Job" : "What for"}</span><span class="n">Amount</span></div>
+      ${rows.map((r) => `<a class="r" href="#" data-doc="${r.id}" data-title="${esc(r.supplier)} · ${esc(eur(r.amount, true))}" data-link-out="${esc(r.web_link || "")}"><span class="d">${day(r.date)}</span><span>${esc(r.supplier)}</span><span class="w">${esc(showJob ? (r.job || "—") : r.what)}</span><span class="n">${eur(r.amount, true)}</span></a>`).join("")}
+    </div></div>`;
+  }
+  function bindDocs(root) {
+    $$("[data-doc]", root).forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); openDoc(+a.dataset.doc, a.dataset.title, a.dataset.linkOut || null); }));
+  }
+  function openDoc(id, title, webLink) {
+    $("#overlayTitle").textContent = title || "Invoice";
+    const open = $("#overlayOpen"); open.hidden = !webLink; if (webLink) open.href = webLink;
+    $("#overlayFrame").src = `/api/documents/${id}/preview?embed=1`;
+    $("#overlay").hidden = false;
+  }
+  $("#overlayClose").addEventListener("click", () => { $("#overlay").hidden = true; $("#overlayFrame").src = "about:blank"; });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#overlay").hidden) $("#overlayClose").click(); });
+  const docRow = (d) => ({ id: d.id, date: d.issue_date || (d.modified_at || "").slice(0, 10), supplier: d.counterparty || "(supplier not read)", what: what(d), amount: d.net_amount == null ? null : d.net_amount * (d.sign || 1), web_link: d.web_link, job: d.project ? d.project.split(" (job ")[0] : null });
+  function what(d) { const s = (d.summary || "").split(/(?<=[.;])\s/)[0]; return s ? (s.length > 110 ? s.slice(0, 110) + "…" : s) : (d.category || "").replace(/_/g, " ") || "—"; }
+
+  // ------------------------------------------------------------ pages
+  async function loadHome() { const q = periodQuery(); state.home = await api(`/api/home?${q}`); $("#navCount").hidden = !state.home.inbox_count; $("#navCount").textContent = state.home.inbox_count; return state.home; }
+
+  async function renderHome() {
+    const h = await loadHome(); const t = h.tiles;
+    const app = $("#app");
+    app.innerHTML = `
+      <div class="head"><div><h1>${greeting()}${h.first_name ? `, ${esc(h.first_name)}` : ""}</h1><p class="soft" style="margin:6px 0 0">Your jobs at a glance, ${today()}</p></div>${periodHtml()}</div>
+      <section class="tiles">
+        <a class="tile" href="/jobs" data-link><span class="label">Work in hand</span><span class="big">${compact(t.work_in_hand)}</span><span class="sub">still to bill across ${t.live_jobs} live job${t.live_jobs === 1 ? "" : "s"}</span></a>
+        <a class="tile" href="/invoices?from=${t.month_from}&to=${h.today}&title=${encodeURIComponent("Spent this month")}" data-link><span class="label">Spent this month</span><span class="big">${compact(t.spent_month)}</span><span class="sub">${compact(t.spent_month_jobs)} on jobs · ${compact(t.spent_month_overheads)} overheads</span></a>
+        <a class="tile ${t.at_risk ? "red" : ""}" href="/jobs?risk=1" data-link><span class="label">Jobs at risk</span><span class="big">${t.at_risk}</span><span class="sub">${t.at_risk ? "spending ahead of progress" : t.watch ? `none over budget, ${t.watch} to watch` : "none over budget"}</span></a>
+        <a class="tile ${t.decisions ? "amber" : ""}" href="/inbox" data-link><span class="label">Needs your decision</span><span class="big">${t.decisions}</span><span class="sub">${t.decisions === 1 ? "invoice waiting for a job" : "invoices waiting for a job"}</span></a>
+      </section>
+      <div class="cols">
+        <section class="main-col">
+          <div class="row"><h2>Live jobs</h2><div class="legend"><span><i class="dot green"></i>On track</span><span><i class="dot amber"></i>Watch</span><span><i class="dot red"></i>Over budget</span></div></div>
+          ${h.jobs.length ? h.jobs.map(jobCard).join("") : `<div class="card empty">No live jobs: nothing on the latest turnover sheet is still to bill, and no supplier invoice came in the last three months.</div>`}
+          ${h.finished.length ? `<a class="link-btn" href="/jobs" data-link>All jobs, ${h.finished.length} finished included</a>` : ""}
+        </section>
+        <aside class="side-col">
+          <h2>Needs your decision</h2>
+          ${h.inbox.length ? h.inbox.map(askCard).join("") : `<div class="card empty">Nothing waiting: every invoice is on a job.</div>`}
+          ${h.inbox_count > 3 ? `<a href="/inbox" data-link style="font-weight:600;font-size:14px">See all ${h.inbox_count} questions</a>` : ""}
+          <div class="card list" id="overBox">
+            <div><div style="font-weight:600;font-size:14px">Overheads, ${periodWords()}</div><a class="big" href="/invoices?${periodQuery()}&overheads=1&title=${encodeURIComponent("Overheads")}" data-link style="font-size:24px;font-weight:700;color:inherit;display:inline-flex;align-items:center;min-height:44px">${eur(h.overheads.total)}</a></div>
+            ${h.overheads.groups.map((g) => `<a class="item" href="/invoices?${periodQuery()}&group=${encodeURIComponent(g.group)}&title=${encodeURIComponent(g.group)}" data-link><span>${esc(g.group)}</span><b>${eur(g.expenses)}</b></a>`).join("") || `<div class="empty">No overheads in ${periodWords()}.</div>`}
+          </div>
+        </aside>
+      </div>`;
+    bindPeriod(); bindAsk(app, (delta) => { h.inbox_count += delta; h.tiles.decisions += delta; $$(".tile")[3].querySelector(".big").textContent = h.tiles.decisions; $("#navCount").textContent = h.inbox_count; $("#navCount").hidden = !h.inbox_count; });
+  }
+
+  async function renderJobs(params) {
+    const h = state.home || await loadHome();
+    const risk = params.get("risk") === "1";
+    const live = risk ? h.jobs.filter((j) => j.status === "red" || j.status === "amber") : h.jobs;
+    $("#app").innerHTML = `
+      <div class="head"><div><h1>Jobs</h1><p class="soft" style="margin:6px 0 0">${h.jobs.length} live, ${h.finished.length} finished. Figures to date.</p></div></div>
+      <div class="chips"><button type="button" class="chip ${risk ? "" : "active"}" data-chip="all">All live jobs</button><button type="button" class="chip ${risk ? "active" : ""}" data-chip="risk">Watch and over budget</button></div>
+      <section class="main-col">${live.length ? live.map(jobCard).join("") : `<div class="card empty">${risk ? "No job is at risk." : "No live jobs."}</div>`}</section>
+      ${h.finished.length ? `<section><h2 style="margin-bottom:10px">Finished jobs</h2><div class="card list">${h.finished.map((j) => `<a class="item" href="${jobHref(j)}" data-link><span><b>${esc(j.name)}</b> <span class="small">${esc([j.client, j.code].filter(Boolean).join(" · "))}</span></span><span>Cost ${eur(j.cost)}${j.contract ? ` · contract ${eur(j.contract)}` : ""}</span></a>`).join("")}</div></section>` : ""}`;
+    $$("[data-chip]").forEach((c) => c.addEventListener("click", () => go(c.dataset.chip === "risk" ? "/jobs?risk=1" : "/jobs")));
+  }
+
+  async function renderJob(ref) {
+    let j;
+    try { j = await api(`/api/home/job?ref=${encodeURIComponent(ref)}`); } catch (e) { $("#app").innerHTML = `<a class="back" href="/" data-link>← Back to home</a><div class="card empty">${esc(e.message)}</div>`; return; }
+    const biggest = Math.max(...j.where.map((w) => w.amount || 0), 1);
+    const latest = j.invoices.slice(0, 10);
+    $("#app").innerHTML = `
+      <a class="back" href="/" data-link><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>Back to home</a>
+      <div class="head"><div><h1>${esc(j.name)}</h1><p class="soft" style="margin:6px 0 0">${esc([j.client, j.code].filter(Boolean).join(" · "))}</p></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">${pill(j, true)}<a class="btn primary" href="/api/home/job/report?ref=${encodeURIComponent(ref)}">Download job report</a></div></div>
+      ${j.unread ? `<div class="note">${j.unread} file${j.unread === 1 ? "" : "s"} naming this job ${j.unread === 1 ? "is" : "are"} not read yet, so the costs are not complete.</div>` : ""}
+      <section class="figs">
+        <div class="card fig"><span class="label">Contract value</span><span class="big">${eur(j.contract)}</span></div>
+        <a class="card fig" href="/invoices?job=${encodeURIComponent(j.full_name)}&title=${encodeURIComponent(j.name)}" data-link style="color:inherit"><span class="label">Cost so far</span><span class="big">${eur(j.cost)}</span><span class="small soft">${j.invoice_count} invoice${j.invoice_count === 1 ? "" : "s"}${j.budget ? ` · budget ${eur(j.budget)}` : ""}</span></a>
+        <div class="card fig"><span class="label">Billed to client</span><span class="big">${eur(j.billed)}</span></div>
+        <div class="card fig ${j.status === "red" ? "red" : ""}"><span class="label">Forecast margin</span><span class="big">${j.margin == null ? "—" : pct(j.margin)}</span>${j.quoted_margin != null ? `<span class="small soft">budget margin ${pct(j.quoted_margin)}</span>` : ""}</div>
+      </section>
+      <section class="card" style="display:flex;flex-direction:column;gap:16px">
+        <h2 style="font-size:18px">Spend against progress</h2>
+        <div class="bar-block"><div class="bar-line" style="font-size:14px"><span>Budget spent</span><b>${pct(j.spent_pct)}</b></div>${bar(j.spent_pct, j.status, true)}</div>
+        <div class="bar-block"><div class="bar-line" style="font-size:14px"><span>Work done (billed to the client)</span><b>${pct(j.done_pct)}</b></div>${bar(j.done_pct, "", true)}</div>
+        <p class="sentence">${esc(j.sentence)}</p>
+      </section>
+      <div class="cols">
+        <section class="card" style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:12px">
+          <h2 style="font-size:18px">Where the money went</h2>
+          ${j.where.map((w) => `<div class="bar-block"><div class="bar-line" style="font-size:14px"><span>${esc(w.label)}</span><b>${eur(w.amount)}</b></div>${bar((w.amount || 0) / biggest * 100, "blue")}</div>`).join("")}
+          ${j.suppliers.length ? `<h3 style="margin-top:8px">Top suppliers</h3><div class="list">${j.suppliers.slice(0, 10).map((s) => `<a class="item" href="/invoices?job=${encodeURIComponent(j.full_name)}&supplier=${encodeURIComponent(s.supplier)}&title=${encodeURIComponent(s.supplier + " on " + j.name)}" data-link><span><b>${esc(s.supplier)}</b> <span class="small">${s.invoices} invoice${s.invoices === 1 ? "" : "s"}</span></span><b>${eur(s.amount)}</b></a>`).join("")}</div>` : ""}
+        </section>
+        <section class="card" style="flex:999 1 520px;min-width:0;display:flex;flex-direction:column;gap:12px">
+          <div class="row"><h2 style="font-size:18px">Latest invoices</h2><a href="/invoices?job=${encodeURIComponent(j.full_name)}&title=${encodeURIComponent(j.name)}" data-link style="font-weight:600;font-size:14px">All ${j.invoice_count} invoices</a></div>
+          ${invoiceRows(latest)}
+        </section>
+      </div>`;
+    bindDocs($("#app"));
+  }
+
+  async function renderOverheads() {
+    const h = state.home || await loadHome();
+    const o = h.overheads;
+    $("#app").innerHTML = `
+      <div class="head"><div><h1>Overheads</h1><p class="soft" style="margin:6px 0 0">The company's own running costs, ${periodWords()}: not on any job.</p></div>${periodHtml()}</div>
+      <section class="card list">
+        <div class="row"><span style="font-weight:600">Total</span><a href="/invoices?${periodQuery()}&overheads=1&title=${encodeURIComponent("Overheads")}" data-link style="font-size:28px;font-weight:700;color:inherit">${eur(o.total)}</a></div>
+        ${o.groups.map((g) => `<a class="item" href="/invoices?${periodQuery()}&group=${encodeURIComponent(g.group)}&title=${encodeURIComponent(g.group)}" data-link><span><b>${esc(g.group)}</b> <span class="small">${g.docs} invoice${g.docs === 1 ? "" : "s"}</span></span><b>${eur(g.expenses)}</b></a>`).join("") || `<div class="empty">No overheads in ${periodWords()}.</div>`}
+      </section>`;
+    bindPeriod();
+  }
+
+  async function renderInbox() {
+    const r = await api("/api/home/inbox");
+    state.inboxItems = r.items;
+    if (!state.home) await loadHome();
+    $("#navCount").hidden = !r.count; $("#navCount").textContent = r.count;
+    $("#app").innerHTML = `
+      <div class="head"><div><h1>Needs your decision</h1><p class="soft" style="margin:6px 0 0">${r.count ? `${r.count} invoice${r.count === 1 ? "" : "s"} waiting for a job. Tap a job to link the invoice; Undo puts it back.` : "Nothing waiting: every invoice is on a job."}</p></div></div>
+      <section class="main-col" id="inboxList">${r.items.map(askCard).join("")}</section>`;
+    bindAsk($("#app"), (delta) => { r.count += delta; $("#navCount").textContent = r.count; $("#navCount").hidden = !r.count; });
+  }
+
+  async function renderInvoices(params) {
+    const q = new URLSearchParams();
+    ["from", "to"].forEach((k) => { if (params.get(k)) q.set(k, params.get(k)); });
+    q.set("treatment", "expense"); q.set("limit", "3000");
+    if (params.get("job")) q.set("project", params.get("job"));
+    if (params.get("supplier")) q.set("counterparty", params.get("supplier"));
+    if (params.get("group")) q.set("overhead_group", params.get("group"));
+    let rows = (await api(`/api/documents?${q}`)).filter((d) => d.status === "done" && !d.duplicate_of && (d.treatment === "expense"));
+    if (params.get("overheads") === "1") rows = rows.filter((d) => d.category === "overhead");
+    rows = rows.filter((d) => !(d.flags || []).some((f) => f === "statement_not_invoice" || f === "figure_outlier" || f === "figure_huge"));
+    const list = rows.map(docRow);
+    const total = list.reduce((s, r) => s + (r.amount || 0), 0);
+    const title = params.get("title") || "Invoices";
+    const spanWords = params.get("from") || params.get("to") ? ` from ${day(params.get("from"))} to ${day(params.get("to"))}` : "";
+    $("#app").innerHTML = `
+      <a class="back" href="javascript:history.back()">← Back</a>
+      <div class="head"><div><h1>${esc(title)}</h1><p class="soft" style="margin:6px 0 0">${list.length} invoice${list.length === 1 ? "" : "s"}${spanWords} · ${eur(total, true)}</p></div></div>
+      <section class="card">${invoiceRows(list, { showJob: !params.get("job") })}</section>`;
+    bindDocs($("#app"));
+  }
+
+  async function renderSearch(params) {
+    const q = params.get("q") || "";
+    $("#searchBox").value = q;
+    const r = q ? await api(`/api/home/search?q=${encodeURIComponent(q)}`) : { jobs: [], suppliers: [], invoices: [] };
+    const none = !r.jobs.length && !r.suppliers.length && !r.invoices.length;
+    $("#app").innerHTML = `
+      <div class="head"><div><h1>Search</h1><p class="soft" style="margin:6px 0 0">${q ? `Results for \u201c${esc(q)}\u201d` : "Type a job, a supplier or a C-number in the box above."}</p></div></div>
+      ${none && q ? `<div class="card empty">Nothing matches.</div>` : ""}
+      ${r.jobs.length ? `<section><h2 style="margin-bottom:10px">Jobs</h2><div class="card list">${r.jobs.map((j) => `<a class="item" href="${jobHref(j)}" data-link><span><b>${esc(j.name)}</b> <span class="small">${esc([j.client, j.code].filter(Boolean).join(" · "))}</span></span><span>→</span></a>`).join("")}</div></section>` : ""}
+      ${r.suppliers.length ? `<section><h2 style="margin-bottom:10px">Suppliers</h2><div class="card list">${r.suppliers.map((s) => `<a class="item" href="/invoices?supplier=${encodeURIComponent(s.name)}&title=${encodeURIComponent(s.name)}" data-link><span><b>${esc(s.name)}</b> <span class="small">${s.invoices} invoice${s.invoices === 1 ? "" : "s"}</span></span><b>${eur(s.amount)}</b></a>`).join("")}</div></section>` : ""}
+      ${r.invoices.length ? `<section><h2 style="margin-bottom:10px">Invoices</h2><div class="card">${invoiceRows(r.invoices.map((i) => ({ ...i, what: i.job ? `${i.job}${i.number ? ` · ${i.number}` : ""}` : (i.number || i.what) })), {})}</div></section>` : ""}`;
+    bindDocs($("#app"));
+  }
+
+  // ------------------------------------------------------------ routing
+  function go(path) { history.pushState(null, "", path); route(); }
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("a[data-link]"); if (!a || e.metaKey || e.ctrlKey) return;
+    e.preventDefault(); go(a.getAttribute("href"));
+  });
+  window.addEventListener("popstate", route);
+  $("#searchForm").addEventListener("submit", (e) => { e.preventDefault(); go(`/search?q=${encodeURIComponent($("#searchBox").value.trim())}`); });
+  async function route() {
+    const path = location.pathname.replace(/\/+$/, "") || "/";
+    const params = new URLSearchParams(location.search);
+    const nav = path === "/" ? "home" : path.startsWith("/job") ? "jobs" : path.startsWith("/overheads") ? "overheads" : path.startsWith("/inbox") ? "inbox" : "";
+    $$("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === nav));
+    window.scrollTo({ top: 0 });
+    try {
+      if (path === "/") await renderHome();
+      else if (path === "/jobs") await renderJobs(params);
+      else if (path.startsWith("/job/")) await renderJob(decodeURIComponent(path.slice(5)));
+      else if (path === "/overheads") await renderOverheads();
+      else if (path === "/inbox") await renderInbox();
+      else if (path === "/invoices") await renderInvoices(params);
+      else if (path === "/search") await renderSearch(params);
+      else await renderHome();
+    } catch (e) { if (e.message !== "Please sign in") $("#app").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
+  }
+
+  async function boot() {
+    const me = await api("/api/auth/me");
+    if (!me.role) { showLogin(); return; }
+    state.me = me.user || { role: me.role };
+    hideLogin();
+    $("#signOut").hidden = false;
+    $("#adminLink").hidden = $("#ledgerLink").hidden = me.role !== "admin";
+    try { state.config = await api("/api/config"); const name = state.config.company || "Roofing Ledger"; $("#brandName").textContent = name; $("#brandMark").textContent = name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase() || "RL"; document.title = name; } catch (_) { /* a user without the config: the brand stays */ }
+    await route();
+  }
+
+  // old deep links into the full ledger (/#job=…, /#documents): the ledger moved to /ledger
+  if (location.pathname === "/" && /^#(job|client|year|folder)=|^#(clients|projects|money-out|overview|documents|money-in|companies|ask|sync)$/.test(location.hash)) {
+    location.replace("/ledger" + location.hash);
+  } else {
+    state.period = loadPeriod();
+    boot().catch((e) => { if (e.message !== "Please sign in") { $("#app").hidden = false; $("#app").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; } });
+  }
+})();

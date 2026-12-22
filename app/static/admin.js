@@ -450,7 +450,17 @@
     const mb = (p.bytes / 1048576).toFixed(1);
     $("#previewsStatus").textContent = p.files ? `${p.files} file cop${p.files === 1 ? "y" : "ies"} stored (${mb} MB).` : "No document files are stored on this server.";
     $("#cachePreviews").checked = !!p.enabled;
-    api("/api/config").then((c) => { $("#fullDashboard").checked = !!c.full_dashboard; $("#readFromYear").value = c.read_from_year || ""; }).catch(() => {});
+    api("/api/config").then((c) => {
+      $("#fullDashboard").checked = !!c.full_dashboard; $("#readFromYear").value = c.read_from_year || "";
+      Object.entries(c.status_thresholds || {}).forEach(([k, v]) => { const el = $(`#statusForm [name="${k}"]`); if (el) el.value = v; });
+    }).catch(() => {});
+    $("#statusForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = {};
+      new FormData(e.target).forEach((v, k) => { body[k] = parseInt(v, 10); });
+      try { await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(body) }); $("#statusSaved").textContent = "Saved. The Home page uses the new thresholds from its next load."; }
+      catch (err) { $("#statusSaved").textContent = err.message; }
+    });
     $("#readFromYear").addEventListener("change", (e) => run(api("/api/admin/settings", { method: "PUT", body: JSON.stringify({ read_from_year: +e.target.value || 0 }) }), e.target.value ? `Documents before ${e.target.value} are left unread from the next sync` : "Every document is read"));
     $("#clearPreviews").style.display = p.files ? "" : "none";
     api("/api/admin/templates").then((t) => {

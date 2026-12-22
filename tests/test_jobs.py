@@ -342,7 +342,7 @@ def test_the_dashboard_is_the_project_tracker_unless_the_admin_wants_everything(
     assert admin.get("/api/config").json()["full_dashboard"] is True
     assert admin.put("/api/admin/settings", json={"full_dashboard": False}).status_code == 200
     assert admin.get("/api/config").json()["full_dashboard"] is False
-    page = admin.get("/").text
+    page = admin.get("/ledger").text  # the full ledger; "/" is the client view
     assert 'data-view="clients" class="active">Clients<' in page and 'data-view="projects" data-full' in page and 'data-view="money-out" data-full' in page and 'data-view="ask" data-full' in page
     assert 'data-view="documents" data-full' in page and 'data-view="sync" data-full' in page and 'id="uploadBtn" data-full' in page
 
