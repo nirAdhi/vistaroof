@@ -266,7 +266,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 18  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column; 15: a figure over a million; 16: the split over the repaired net, with its reason; 17: supplier templates)
+SCAN_VERSION = 19  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column; 15: a figure over a million; 16: the split over the repaired net, with its reason; 17: supplier templates)
 
 
 def _doubtful(row: dict[str, Any], text: str) -> bool:

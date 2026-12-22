@@ -81,10 +81,32 @@ def site_words(text: str | None) -> set[str]:
     return {w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 3 and w not in _STOP and not w[0].isdigit()}
 
 
-def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]]) -> str | None:
+def joined_words(text: str | None) -> set[str]:
+    """The site words of the text plus each pair of neighbouring words run together: "Park west" names "Parkwest"
+    too, "Castle knock" "Castleknock"."""
+    toks = [w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if w not in _STOP]
+    pairs = {a + b for a, b in zip(toks, toks[1:]) if len(a + b) >= 5 and not (a + b)[0].isdigit()}
+    return site_words(text) | pairs
+
+
+def close_word(word: str, words: set[str], ratio: float = 0.8) -> bool:
+    """Whether the word, or a spelling at least 80 % like it ("Mochas" for "Mochta", "Castelknock" for
+    "Castleknock"), is among the words. Short words (under five letters) must match exactly: "park" is not "park"
+    misspelt, it is another word."""
+    if word in words:
+        return True
+    if len(word) < 5:
+        return False
+    from difflib import SequenceMatcher
+    return any(len(w) >= 5 and abs(len(w) - len(word)) <= 2 and SequenceMatcher(None, word, w).ratio() >= ratio for w in words)
+
+
+def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]], fuzzy: bool = False) -> str | None:
     """The one job whose description the text names: every telling word of the description is in the text (or the
-    text's own words are all in the description, two or more of them). None unless exactly one job fits."""
-    words = site_words(text)
+    text's own words are all in the description, two or more of them). None unless exactly one job fits. With
+    ``fuzzy`` the text's words may be run together ("Park west" for "Parkwest") or spelt a little wrong (at least
+    80 % alike), still for exactly one job."""
+    words = joined_words(text) if fuzzy else site_words(text)
     if not words:
         return None
     hits = []
@@ -92,9 +114,24 @@ def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]]) -> str | Non
         jw = j.get("words") or set()
         if not jw:
             continue
-        if jw <= words or (len(words) >= 2 and words <= jw):
+        if jw <= words or (len(words) >= 2 and words <= jw) or (fuzzy and all(close_word(w, words) for w in jw)):
             hits.append(key)
     return hits[0] if len(hits) == 1 else None
+
+
+def other_clients_client(line: str | None, job_dir: dict[str, dict[str, Any]], key: str) -> bool:
+    """Whether the line also spells out the name of another job's client ("Park West … Silent Aire 2 men" when the
+    job the site named is another client's): the site word then names the other client's place of that name, or
+    nothing — never the job found."""
+    words = site_words(line)
+    mine = canon_client(job_dir.get(key, {}).get("client"))
+    for k, j in job_dir.items():
+        if k == key or not j.get("client") or canon_client(j["client"]) == mine:
+            continue
+        cw = site_words(j["client"])
+        if cw and cw <= words:
+            return True
+    return False
 
 
 def site_codes(text: str | None) -> list[str]:
@@ -160,12 +197,16 @@ def job_of_line(line: str, job_dir: dict[str, dict[str, Any]], uniq: dict[str, s
     for c in site_codes(line):
         if c in by_code:
             return by_code[c]
-    key = by_site_name(line, job_dir)
+    key = by_site_name(line, job_dir, fuzzy=True)
     if key:
-        return key
+        return None if other_clients_client(line, job_dir, key) else key
     uniq = uniq if uniq is not None else unique_words(job_dir)
-    hits = {uniq[w] for w in site_words(line) if w in uniq}
-    return next(iter(hits)) if len(hits) == 1 else None
+    words = joined_words(line)
+    hits = {k for w, k in uniq.items() if close_word(w, words)}  # "Park west" for "Parkwest", "Mochas" for "Mochta"
+    if len(hits) != 1:
+        return None
+    key = next(iter(hits))
+    return None if other_clients_client(line, job_dir, key) else key
 
 
 def line_split(text: str | None, total: float | None, net: float | None, job_dir: dict[str, dict[str, Any]] | None) -> list[dict[str, Any]] | None:
@@ -197,15 +238,13 @@ def line_split_why(text: str | None, total: float | None, net: float | None, job
         return None, "no net or total on the document to fit the parts to"
     uniq = unique_words(job_dir)
     skipped_amounts = 0
+    unnamed = 0.0
     sums: dict[str, float] = {}
     order: list[str] = []
     section: str | None = None
-    for line in text.splitlines():
-        if (textract._TOTAL_LABEL.search(line) or textract._NET_LABEL.search(line) or re.search(r"\bvat\b", line, re.I)
-                or re.match(r"\s*(?:sub\s*-?\s*)?total\b|\s*(?:invoice|inv|page|date|tel|ref|order|account|iban|bic|to|from|bill)\b", line, re.I)):
-            continue  # the invoice's own total, subtotal and VAT lines, its headings, parties and references are not a job's amounts
+    for line in _paired_lines([ln for ln in text.splitlines() if not _not_a_job_line(ln)], job_dir, uniq):
         v = textract.line_amount(line)
-        if v is not None and (abs(v) < 1 or (not re.search(r"[.,]\d{1,2}\s*\|*\s*$|\d,\d{3}", line.rstrip(" |")) and abs(v) < 100)):
+        if v is not None and (abs(v) < 1 or (not re.search(r"[.,]\d{1,2}\s*(?:€|£|eur)?\s*\|*\s*$|\d[.,]\d{3}", line.rstrip(" |"), re.I) and abs(v) < 100)):
             v = None
         key = job_of_line(line, job_dir, uniq)
         if v is None:
@@ -215,6 +254,7 @@ def line_split_why(text: str | None, total: float | None, net: float | None, job
         key = key or section
         if key is None:
             skipped_amounts += 1  # an amount on a line naming no job, under no job's section
+            unnamed += v
             continue
         if key not in sums:
             sums[key] = 0.0
@@ -229,13 +269,83 @@ def line_split_why(text: str | None, total: float | None, net: float | None, job
         return None, f"a job's lines add to nothing: {found}"
     named = round(sum(sums.values()), 2)
     figure = next((f for f in figures if 0.5 * f <= named <= f + 1), None)  # the net when the lines are net amounts, the total when the reader gave only that
+    if figure is None and unnamed > 0:
+        figure = next((f for f in figures if abs(named + unnamed - f) <= 1), None)  # the named parts and the lines naming no job make the figure together: split, the rest as "other lines"
     if figure is None:
-        return None, f"the parts ({found}) come to {_eur(named)}, which fits neither net nor total ({', '.join(_eur(f) for f in figures)}): half to all of the figure"
+        return None, f"the parts ({found}) come to {_eur(named)}, which fits neither net nor total ({', '.join(_eur(f) for f in figures)}): half to all of the figure" + (f"; with the {_eur(unnamed)} of lines naming no job, {_eur(round(named + unnamed, 2))}" if unnamed else "")
     out = [{"site": job_dir[k]["name"], "amount": round(sums[k], 2), "job": k} for k in order]
     rest = round(figure - named, 2)
     if rest > 1:
         out.append({"site": "other lines", "amount": rest})
     return out, None
+
+
+_SKIP_LINE = re.compile(r"\s*(?:sub\s*-?\s*)?total\b|\s*(?:invoice|inv|page|date|tel|ref|order|account|iban|bic|to|from|bill)\b", re.I)
+_BANK_LINE = re.compile(r"\b(?:iban|bic|swift|sort\s*code|account\s*(?:no|nr|number)|a/c|tel|phone|mobile|mob|fax|vat\s*(?:no|nr|number|reg\w*)|pps|tax\s*(?:ref|reg\w*)|e-?mail)\b", re.I)
+
+
+def _not_a_job_line(line: str) -> bool:
+    """The invoice's own total, subtotal and VAT lines, its headings, parties, references, bank details and phone
+    numbers: never a job's amounts (an IBAN or an account number ends in digits like an amount does)."""
+    from . import textract
+    return bool(textract._TOTAL_LABEL.search(line) or textract._NET_LABEL.search(line) or re.search(r"\bvat\b", line, re.I) or _SKIP_LINE.match(line) or _BANK_LINE.search(line) or _FOOT_LINE.search(line))
+
+
+_FOOT_LINE = re.compile(r"\b(?:gross\s+pay|total\s+payable|amount\s+payable|balance|invoice\s+total)\b", re.I)  # a subcontractor sheet's own total line
+
+
+_ONLY_FIGURES = re.compile(r"[\d.,\-€£$%x×*|:/\s]|\b(?:eur|euro|gbp|nr|no|qty|hrs?|hours?|each|pcs?|units?)\b", re.I)
+_QTY = re.compile(r"(?:\bx\s*(\d+)\b|\b(\d+)\s*(?:nr|no|x|pcs?|units?|each)\b)", re.I)
+
+
+def _paired_lines(lines: list[str], job_dir: dict[str, dict[str, Any]], uniq: dict[str, str]) -> list[str]:
+    """A PDF whose text comes out column by column — the amounts first ("8.986,00€ 8.986,00€", "650,00€ 2.600,00€"),
+    the descriptions after ("… x 4nr dormers", "… High Roof PVC") — read as rows again: each amount-only line is
+    paired with a description that follows, by the quantity when the line's unit price and total give one and a
+    description carries it ("x 4nr"), else in order. Lines read as rows already are returned as they are."""
+    amount_only = [i for i, ln in enumerate(lines) if ln.strip() and _ONLY_FIGURES.sub("", ln) == "" and re.search(r"\d", ln)]
+    if len(amount_only) < 2:
+        return lines
+    from . import textract
+    first = amount_only[0]
+    descs = [i for i, ln in enumerate(lines) if i > first and i not in amount_only and textract.line_amount(ln) is None and len(site_words(ln)) >= 1]
+    if len(descs) < 2:
+        return lines
+    descs = descs[:len(amount_only)]
+    # the quantity each amount line implies (total / unit price, a whole number) and each description carries
+    def qty_of_amounts(ln: str) -> int | None:
+        vals = [textract._amount(m.group(1)) for m in re.finditer(textract._AMT, ln)]
+        vals = [v for v in vals if v]
+        if len(vals) >= 2 and vals[0] and vals[-1] / vals[0] >= 2 and abs(vals[-1] / vals[0] - round(vals[-1] / vals[0])) < 0.01:
+            return int(round(vals[-1] / vals[0]))
+        return 1 if len(vals) >= 2 and abs(vals[-1] - vals[0]) < 0.01 else None
+
+    def qty_of_desc(ln: str) -> int | None:
+        m = _QTY.search(ln)
+        return int(m.group(1) or m.group(2)) if m else None
+
+    pairing: dict[int, int] = {}
+    aq = {i: qty_of_amounts(lines[i]) for i in amount_only}
+    dq = {i: qty_of_desc(lines[i]) for i in descs}
+    for i in amount_only:  # by quantity first: "x 4nr" belongs to the line whose total is four times its unit price
+        q = aq[i]
+        if q and q >= 2:
+            match = [j for j in descs if dq[j] == q and j not in pairing.values()]
+            if len(match) == 1:
+                pairing[i] = match[0]
+    for i in amount_only:  # the rest in order
+        if i not in pairing:
+            left = [j for j in descs if j not in pairing.values()]
+            if left:
+                pairing[i] = left[0]
+    used = set(pairing.values())
+    out = []
+    for i, ln in enumerate(lines):
+        if i in pairing:
+            out.append(f"{lines[pairing[i]].strip()} {ln.strip()}")
+        elif i not in used:
+            out.append(ln)
+    return out
 
 
 _directory_cache: tuple[float, str, dict[str, dict[str, Any]]] | None = None

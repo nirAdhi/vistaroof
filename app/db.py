@@ -347,8 +347,8 @@ def list_sources(include_secrets: bool = False) -> list[dict[str, Any]]:
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status IN ('pending', 'processing')) AS waiting_count,
                       (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'pending' AND d.retry_after IS NOT NULL) AS retry_waiting_count,
                       (SELECT MIN(d.retry_after) FROM documents d WHERE d.source_ref = s.id AND d.status = 'pending' AND d.retry_after IS NOT NULL) AS retry_next,
-                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < 17) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
-               FROM sources s ORDER BY s.position IS NULL, s.position, s.id"""  # the card order is the sync order (sync.start)
+                      (SELECT COUNT(*) FROM documents d WHERE d.source_ref = s.id AND d.status = 'done' AND (d.text_refs IS NULL OR d.site_split IS NULL OR COALESCE(d.scan_version, 0) < __SCAN__) AND d.model != 'manual' AND d.source_id NOT LIKE '%#sheet:%') AS refs_pending_count
+               FROM sources s ORDER BY s.position IS NULL, s.position, s.id""".replace("__SCAN__", str(SCAN_VERSION))  # the card order is the sync order (sync.start)
         ).fetchall()
         # the last run of each source, for the card's "100% complete · N read · finished at" line
         last = {r["source_ref"]: dict(r) for r in conn.execute(
@@ -941,6 +941,7 @@ EDITABLE_FIELDS = {
 
 
 MANUAL_MODEL = "manual"  # ``documents.model`` for figures typed in by a person (a file no reader could read)
+SCAN_VERSION = 19  # the text pass the source cards count stale rows against: kept equal to sync.SCAN_VERSION (a test checks)
 SHEET_SEP = "#sheet:"  # source_id of a sheet document = "<file id>#sheet:<sheet name>" (textract.sheet_ref / split_ref)
 
 

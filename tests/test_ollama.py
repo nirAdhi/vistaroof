@@ -1124,3 +1124,46 @@ def test_eleventh_pass_split_reason_duplicates_across_folders_and_a_hand_set_dup
     assert by[ids[4]]["duplicate_of"] == ids[1] and not by[ids[3]].get("duplicate_of")
     totals = analytics._money([d for d in by.values() if not d.get("duplicate_of")], None, None)[0]
     assert totals["expenses"] == 2000.0  # the kept copy and the one cleared by hand
+
+
+def test_a_subcontractor_sheet_splits_by_line_with_joined_names_a_client_veto_and_the_lines_naming_no_job():
+    from app import jobs
+    jd = {"c267": {"key": "c267", "name": "James Street (job 267)", "words": {"james"}, "code": None, "client": "Oakfield Developments"},
+          "c277": {"key": "c277", "name": "Riverwest ABC (job 277)", "words": {"riverwest", "abc"}, "code": None, "client": "Oakfield Developments"},
+          "c266": {"key": "c266", "name": "Embassy Annex (job 266)", "words": {"embassy", "annex"}, "code": None, "client": "Pinecroft Builders"},
+          "c249": {"key": "c249", "name": "Taurus Units (job 249)", "words": {"taurus", "units"}, "code": None, "client": "Quiet Air"}}
+    # a sheet read row by row: "River west" names Riverwest, the three jobs' lines make the Gross Pay together
+    text = "Invoice 14\nSt James Torch One 3090\nRiver west - Hot Melt Roof 7826\nEmbassy Annex - 2men 440\nEmbassy Annex - 1man 240\nGross Pay 11596"
+    parts, why = jobs.line_split_why(text, 11596.0, 11596.0, jd)
+    assert why is None and parts == [{"site": "James Street (job 267)", "amount": 3090.0, "job": "c267"}, {"site": "Riverwest ABC (job 277)", "amount": 7826.0, "job": "c277"},
+                                     {"site": "Embassy Annex (job 266)", "amount": 680.0, "job": "c266"}]
+    # the site word with another client's name or another job's word beside it names neither job
+    assert jobs.job_of_line("River west - Hot Melt Roof 7826", jd) == "c277"
+    assert jobs.job_of_line("River west Quiet Air 2 men 480", jd) is None and jobs.job_of_line("River west Taurus 2 men 480", jd) is None
+    # the named parts and the lines naming no job make the net together: split, the rest as other lines
+    text = "Day work St James 2 men 2,600.00\nEmbassy Annex Town 680.00\nVan 5,720.00\nTotal 9,000.00"
+    parts, why = jobs.line_split_why(text, 9000.0, 9000.0, jd)
+    assert why is None and parts == [{"site": "James Street (job 267)", "amount": 2600.0, "job": "c267"}, {"site": "Embassy Annex (job 266)", "amount": 680.0, "job": "c266"}, {"site": "other lines", "amount": 5720.0}]
+    parts, why = jobs.line_split_why(text, 12000.0, 12000.0, jd)
+    assert parts is None and why.endswith("fits neither net nor total (12,000.00, 12,000.00): half to all of the figure; with the 5,720.00 of lines naming no job, 9,000.00")
+
+
+def test_a_pdf_read_amounts_first_is_paired_back_into_rows_and_a_site_spelt_a_little_wrong_still_names_its_job():
+    from app import jobs, textract
+    jd = {"c274": {"key": "c274", "name": "St Fintan's Lodge (job 274)", "words": {"fintan", "lodge"}, "code": None, "client": "Oakfield Developments"},
+          "c278": {"key": "c278", "name": "Millfield Navan (job 278)", "words": {"millfield", "navan"}, "code": None, "client": "Pinecroft Builders"}}
+    assert textract.line_amount("650,00€ 2.600,00€") == 2600.0 and textract.line_amount("8.986,00€ 8.986,00€") == 8986.0 and textract.line_amount("Travel 120.00 EUR") == 120.0
+    assert textract.line_amount("Account no 20134671") is None and textract.line_amount("Date 12.05.2026") is None  # digits that are no amount
+    # the amounts come first, the descriptions after: paired by the quantity ("x 4nr" for 650 × 4), the rest in order; bank digits never an amount
+    text = "Invoice 12\n8.986,00€ 8.986,00€\n650,00€ 2.600,00€\nMillfield Navan x 4nr dormers\nSt. Fintas Lodge - High Roof PVC\nIBAN IE12 BANK 9000 0000 2013 4671\nGross Pay 11.586,00€"
+    parts, why = jobs.line_split_why(text, 11586.0, 11586.0, jd)
+    assert why is None and parts == [{"site": "St Fintan's Lodge (job 274)", "amount": 8986.0, "job": "c274"}, {"site": "Millfield Navan (job 278)", "amount": 2600.0, "job": "c278"}]
+    # no quantity to go by: in order
+    text = "8.986,00€ 8.986,00€\n2.600,00€ 2.600,00€\nSt. Fintas Lodge - High Roof PVC\nMillfield Navan dormers\n"
+    assert [p["job"] for p in jobs.line_split(text, 11586.0, 11586.0, jd)] == ["c274", "c278"]
+    # a site spelt 80 % right names its job on a line, a short word must be exact, and two jobs alike name neither
+    assert jobs.job_of_line("St. Fintas Lodge - High Roof PVC", jd) == "c274" and jobs.job_of_line("Milfield Navan dormers", jd) == "c278"
+    assert jobs.job_of_line("Mill field Navan dormers", jd) == "c278"  # run together
+    assert jobs.close_word("mochta", {"mochas"}) and jobs.close_word("castleknock", {"castelknock"}) and not jobs.close_word("park", {"part"})
+    two = {**jd, "c279": {"key": "c279", "name": "Millfield Trim (job 279)", "words": {"millfield", "trim"}, "code": None, "client": "Pinecroft Builders"}}
+    assert jobs.job_of_line("Milfield dormers", two) is None

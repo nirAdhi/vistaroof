@@ -401,3 +401,8 @@ def test_a_clients_invoices_with_no_job_sit_in_its_bucket_counted_for_the_client
     t = tree()
     assert t["Glenveagh"]["bucket"]["docs"] == 5 and next(pj for pj in t["Glenveagh"]["jobs"] if pj["name"] == job)["expenses"] == 0.0
     assert admin.post("/api/documents/to-bucket", json={"project": job, "suppliers": "("}).status_code == 400
+
+
+def test_the_source_cards_count_stale_rows_against_the_current_pass():
+    from app import db, sync
+    assert db.SCAN_VERSION == sync.SCAN_VERSION

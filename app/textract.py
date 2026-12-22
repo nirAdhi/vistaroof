@@ -262,7 +262,8 @@ _VAT_LINE = re.compile(r"\b(?:vat|btw|mwst|tva|iva)\b(?!\s*(?:no|nr|reg|number|r
 _TOTAL_LABEL = re.compile(r"(?:invoice\s+total|grand\s+total|total\s*(?:eur|gbp|€|£)|total\s+(?:amount\s+)?(?:due|payable)|amount\s+due|balance\s+due|total\s+(?:incl?|including|inc)\.?\s*(?:vat|tax)|total\s+to\s+pay)\b[^0-9\-]{0,40}?(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
 _NET_LABEL = re.compile(r"(?:sub\s*-?\s*total|net\s+total|total\s+(?:excl?|excluding|ex)\.?\s*(?:vat|tax)|total\s+net|total\s+before\s+(?:vat|tax))\b[^0-9\-]{0,40}?(-?[0-9][0-9.,\s]*[0-9]|-?[0-9])", re.I)
 _SITE_LINE = re.compile(r"^\s*site\s*[:\-]\s*(.+?)\s*$", re.I | re.M)
-_LINE_AMOUNT = re.compile(r"(-?[0-9][0-9,]*(?:\.[0-9]{1,2})?)\s*$")
+_LINE_AMOUNT = re.compile(r"(-?[0-9][0-9.,]*(?:[.,][0-9]{1,2})?)\s*$")  # "2,600.00", "2.600,00", "3090"; a date "12.05.2026" is no amount (_amount says so)
+_TRAILING_CURRENCY = re.compile(r"(?:\s*(?:€|£|\$|eur|euro|gbp)\.?)+\s*$", re.I)  # "2.600,00€", "120.00 EUR": the sign after the figure
 
 
 _EU_AMOUNT = re.compile(r"^-?\d{1,3}(?:\.\d{3})+,\d{2}$|^-?\d{1,3}(?:\.\d{3}){2,}$|^-?\d{1,3}(?:\.\d{3})+,-$|^-?\d+,\d{2}$|^-?\d+,-$")  # "21.790,00", "3.600,-" (Dutch: no cents); a bare "1.234" stays a unit price
@@ -301,8 +302,10 @@ def invoice_net(text: str) -> float | None:
 def line_amount(line: str) -> float | None:
     """The amount that ends a line ("Day work 2 men 8 hrs 2 x 480.00 = 960.00" → 960; a spreadsheet row's trailing
     empty cells " |  | " stripped first), None when the line ends with none."""
-    tail = re.sub(r"(?:\s*\|\s*)+$", "", (line or "").rstrip())
+    tail = _TRAILING_CURRENCY.sub("", re.sub(r"(?:\s*\|\s*)+$", "", (line or "").rstrip()))
     a = _LINE_AMOUNT.search(tail)
+    if a and re.fullmatch(r"-?\d{7,}", a.group(1)):
+        return None  # an account number, a phone number, a reference: seven digits or more with no separator is no amount
     return _amount(a.group(1)) if a else None
 
 
