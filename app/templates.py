@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 import yaml
 
-from . import config, jobs, settings, textract
+from . import config, jobs, overheads, settings, textract
 
 log = logging.getLogger(__name__)
 
@@ -97,7 +97,9 @@ def _check(t: dict[str, Any]) -> str | None:
                     re.compile(pat)
                 except re.error as exc:
                     return f"{key}: bad regex ({exc})"
-    return None
+    if t.get("groups") is not None and not t.get("overhead"):
+        return "groups: only an overhead template (overhead: true) has groups"
+    return overheads.check_words(t.get("groups"))
 
 
 def unit_map() -> dict[str, Any]:
@@ -136,6 +138,8 @@ def matches(t: dict[str, Any], fields: dict[str, Any], text: str, name: str | No
     for w in m.get("supplier") or []:
         if str(w).lower() in (fields.get("counterparty") or "").lower() or str(w).lower() in head:
             return True
+    if overheads.supplier_group(fields.get("counterparty"), t.get("groups")):  # an overhead group's supplier word in the supplier's name
+        return True
     for p in m.get("number_prefix") or []:
         if (fields.get("document_number") or "").upper().startswith(str(p).upper()) or re.search(r"(?<![A-Z0-9])" + re.escape(str(p)) + r"\d", text or "", re.I):
             return True
@@ -411,8 +415,10 @@ def apply(fields: dict[str, Any], text: str, name: str | None, job_dir: dict[str
 
     # the category
     if t.get("overhead"):
+        read_cat = fields.get("reader_category") or (fields.get("category") if fields.get("category") != "overhead" else None)  # the category before it was an overhead
         out["category"] = "overhead"
         src["category"] = "overhead supplier"
+        out["overhead_group"], src["overhead_group"] = overheads.group_for(out.get("counterparty"), read_cat, t.get("groups"), name, fields.get("summary"))
     elif t.get("category"):
         unless = [w for w in (t.get("category_unless") or [])]
         if unless and any(re.search(r"\b" + re.escape(str(w)) + r"\w*", body, re.I) for w in unless):

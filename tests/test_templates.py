@@ -146,3 +146,63 @@ def test_the_pass_writes_the_template_and_a_hand_edit_is_left(fresh_db):
     assert b["counterparty"] == "Kept By Hand" and b["template"] is None and b["net_amount"] == 10.0
     assert db.template_counts() == {"iko": 1} and db.job_of_invoice("IKO Ltd", "spi-012345") == "Riverside (job 270)"
     assert db.mark_scan_stale(None, ["iko"]) == 1 and db.mark_scan_stale("nobody", []) == 0
+
+
+def test_an_overhead_takes_its_group_from_the_supplier_word_then_the_readers_category(fresh_db):
+    from app import overheads
+
+    fin = _read("Perx Reward fuel statement\nTotal 400.00", fields={"counterparty": "Perx", "category": "vehicle_fuel", "subtotal": 400.0, "total": 400.0})
+    assert (fin["category"], fin["overhead_group"]) == ("overhead", "Finance & bank") and fin["template_from"]["overhead_group"] == "supplier: Perx"
+    hotel = _read("Legend Hotel\nRoom, 2 nights\nTotal 300.00", fields={"counterparty": "Legend Hotel Dublin", "category": "travel", "subtotal": 300.0, "total": 300.0})
+    assert hotel["template"] == "overhead_suppliers" and hotel["overhead_group"] == "Accommodation & safety"  # a group word recognises the supplier too
+    tyres = _read("Modern Tyres\nTotal 180.00", fields={"counterparty": "Modern Tyres Ltd", "category": None, "subtotal": 180.0, "total": 180.0})
+    assert tyres["overhead_group"] == "Vehicles & fuel"
+    words = overheads.words()
+    assert overheads.group_for("Nowhere Garage", "vehicle_other", words) == ("Vehicles & fuel", "the reader's category (vehicle other)")
+    assert overheads.group_for("Office Supplies Co", "office_admin", words)[0] == "Premises & admin"
+    assert overheads.group_for("Bin Co", "waste_disposal", words)[0] == "Small tools & bins"
+    assert overheads.group_for("Plant Co", "equipment_hire", words)[0] == "Equipment"
+    assert overheads.group_for("Seaview B&B", None, words) == ("Accommodation & safety", "hotel / accommodation words")
+    assert overheads.group_for("Unknown Co", "other", words) == ("Other overheads", "no supplier word, no telling category")
+    assert overheads.group_for("Unknown Co", "overhead", words)[0] == "Other overheads"  # "overhead" itself says nothing
+    assert overheads.check_words({"Vehicles & fuel": ["x"]}) is None and "unknown group" in overheads.check_words({"Vans": ["x"]})
+    assert templates._check({"id": "t", "match": {"supplier": ["x"]}, "groups": {"Equipment": ["y"]}}).startswith("groups: only an overhead")
+
+
+def test_the_overheads_card_the_filter_and_a_group_set_by_hand_that_nothing_overwrites(admin, fresh_db):
+    from app import overheads
+    from app.sources import FileMeta
+
+    def stored(name: str, who: str, raw_cat: str | None, group: str | None = None) -> int:
+        meta = FileMeta("local", 1, f"x:{name}", name, "application/pdf", "Docs", "", 10, "2026-05-01T00:00:00+00:00")
+        doc_id = db.upsert_file_metadata(meta.as_dict())
+        f = {"doc_type": "supplier_invoice", "direction": "money_out", "treatment": "expense", "sign": 1, "counterparty": who, "issue_date": "2026-05-01",
+             "subtotal": 400.0, "total": 400.0, "net_amount": 400.0, "category": "overhead", "raw": {"category": raw_cat}, "template": "overhead_suppliers"}
+        if group:
+            f["overhead_group"] = group
+        db.save_extraction(doc_id, f, "ollama/x")
+        return doc_id
+
+    a = stored("fuel.pdf", "Nowhere Fuels", "vehicle_fuel")  # read by an older build: no group yet
+    b = stored("perx.pdf", "Perx", "vehicle_fuel", "Finance & bank")  # read by this build
+    assert overheads.persist() == 1  # a: Vehicles & fuel from the reader's category in the stored answer; b already right
+    docs = {d["name"]: d for d in admin.get("/api/documents?from=2026-01-01").json()}
+    assert (docs["fuel.pdf"]["overhead_group"], docs["fuel.pdf"]["overhead_group_by"], docs["perx.pdf"]["overhead_group"]) == ("Vehicles & fuel", "rules", "Finance & bank")
+    tree = {c["name"]: c for c in admin.get("/api/clients?from=2026-01-01&to=2026-12-31").json()}
+    own = next(pj for pj in tree["(no client)"]["jobs"] if pj["name"] == jobs.NO_PROJECT)
+    assert own["overhead_groups"] == [{"group": "Vehicles & fuel", "docs": 1, "expenses": 400.0}, {"group": "Finance & bank", "docs": 1, "expenses": 400.0}]
+    assert own["overheads"] == 800.0
+    assert "Vehicles & fuel" in admin.get("/api/meta").json()["overhead_groups"]
+    # set by hand: the row is not a hand edit of the figures, and nothing overwrites the group from then on
+    r = admin.patch(f"/api/documents/{a}", json={"overhead_group": "Equipment"})
+    assert r.status_code == 200 and r.json()["overhead_group"] == "Equipment" and r.json()["overhead_group_by"] == "hand" and r.json()["overridden"] == 0
+    assert admin.patch(f"/api/documents/{a}", json={"overhead_group": "Vans"}).status_code == 400
+    assert overheads.persist() == 0
+    db.save_extraction(a, {**db.get_document(a), "overhead_group": "Vehicles & fuel", "raw": {}}, "ollama/x")  # a re-read says fuel: the hand's group stays
+    assert db.get_document(a)["overhead_group"] == "Equipment"
+    assert db.apply_template(a, {**db.get_document(a), "overhead_group": "Vehicles & fuel"}) and db.get_document(a)["overhead_group"] == "Equipment"
+    assert [d["name"] for d in admin.get("/api/documents?overhead_group=Equipment").json()] == ["fuel.pdf"]
+    assert [d["name"] for d in admin.get("/api/documents?overhead_group=Finance%20%26%20bank").json()] == ["perx.pdf"]
+    # the group cleared by hand stays cleared; a hand edit of the figures leaves the group alone
+    assert admin.patch(f"/api/documents/{a}", json={"overhead_group": None, "total": 500.0}).json()["overhead_group"] is None
+    assert db.get_document(a)["overridden"] == 1 and db.get_document(a)["total"] == 500.0

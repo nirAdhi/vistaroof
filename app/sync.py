@@ -38,7 +38,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
-from . import categorise, config, db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, settings, templates, textract
+from . import categorise, config, db, dedupe, extract, jobs, jobsheet, jobtable, llm, notify, ollama, overheads, settings, templates, textract
 from dataclasses import replace as dc_replace
 
 from .sources import SUPPORTED_MIMES, FileContent, FileMeta, is_generic_mime, open_source, retyped, sniff_mime
@@ -243,6 +243,7 @@ def _run_all(sources: list[dict[str, Any]], force: bool, trigger: str) -> None:
             message += " · " + _state["refs_outcome"]
         dedupe.refresh(); jobs.refresh()  # job-sheet invoices that double an invoice document are counted once
         categorise.persist()  # one category per document, the rules' written back
+        overheads.persist()  # every overhead its sub-group (a hand-set one kept)
         _set(phase="done", message=message, current_source=None, current_file=None)
     except Exception as exc:  # pragma: no cover - defensive
         _set(phase="failed", message=f"Sync failed: {exc}")
@@ -265,7 +266,7 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
-SCAN_VERSION = 17  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column; 15: a figure over a million; 16: the split over the repaired net, with its reason; 17: supplier templates)
+SCAN_VERSION = 18  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column; 15: a figure over a million; 16: the split over the repaired net, with its reason; 17: supplier templates)
 
 
 def _doubtful(row: dict[str, Any], text: str) -> bool:
@@ -356,6 +357,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
                     tflags = []
                 base = {k: row.get(k) for k in ("doc_type", "direction", "treatment", "sign", "counterparty", "counterparty_role", "document_number", "issue_date", "due_date",
                                                 "currency", "subtotal", "vat_amount", "total", "net_amount", "category", "project", "summary", "client")}
+                base["reader_category"] = overheads.reader_category(row.get("raw"))  # the category before a template made an overhead of it: its overhead group
                 tpl = templates.apply({**base, "flags": tflags}, text, row["name"], jd, invoice_job=db.job_of_invoice, is_company=extract.is_company, derive=extract.derive)
                 if tpl.get("template") and db.apply_template(row["id"], tpl):  # the supplier's own rules over the reader and the guards
                     row = {**row, **{k: tpl.get(k) for k in ("doc_type", "treatment", "counterparty", "document_number", "subtotal", "vat_amount", "total", "net_amount", "category", "project")}}

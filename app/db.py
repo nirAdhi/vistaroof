@@ -167,6 +167,7 @@ _MIGRATIONS = {
                   # a file the reader could not take for the moment (5xx, rate limit): when it is due another try, and how many pauses so far
                   ("retry_after", "TEXT"), ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
                   ("template", "TEXT"),  # the supplier template that read the document (templates/suppliers.yaml)
+                  ("overhead_group", "TEXT"), ("overhead_group_by", "TEXT"),  # an overhead's sub-group (app/overheads.py) and who set it: 'rules' or 'hand' (never overwritten)
                   ("template_from", "TEXT")],  # JSON {field: where the template took it from}, shown in the document panel  # why the text pass made no split by job of this invoice (jobs.line_split_why), shown as "Split?"  # the client set by hand when the job is not known: the client's "not yet on a job" bucket (app/analytics.py)
     "sync_runs": [("source_ref", "INTEGER"), ("source_name", "TEXT"), ("force", "INTEGER DEFAULT 0"), ("message", "TEXT"),
                   ("removed", "INTEGER DEFAULT 0"), ("trigger", "TEXT"), ("files", "TEXT")],
@@ -662,15 +663,39 @@ def apply_template(doc_id: int, fields: dict[str, Any]) -> bool:
         conn.execute(
             """UPDATE documents SET doc_type=?, direction=?, treatment=?, sign=?, counterparty=?, counterparty_role=?, document_number=?,
                       issue_date=COALESCE(?, issue_date), subtotal=?, vat_amount=?, total=?, net_amount=?, category=?, project=?, project_read=?,
-                      client=COALESCE(client, ?), flags=?, template=?, template_from=?, site_split=CASE WHEN ? IS NULL THEN site_split ELSE ? END
+                      client=COALESCE(client, ?), flags=?, template=?, template_from=?, site_split=CASE WHEN ? IS NULL THEN site_split ELSE ? END,
+                      overhead_group=CASE WHEN overhead_group_by='hand' THEN overhead_group ELSE ? END,
+                      overhead_group_by=CASE WHEN overhead_group_by='hand' THEN 'hand' WHEN ? IS NULL THEN NULL ELSE 'rules' END
                WHERE id=?""",
             (fields.get("doc_type"), fields.get("direction"), fields.get("treatment"), fields.get("sign", 0), fields.get("counterparty"), fields.get("counterparty_role"),
              fields.get("document_number"), fields.get("issue_date"), fields.get("subtotal"), fields.get("vat_amount"), fields.get("total"),
              fields.get("net_amount") if fields.get("net_amount") is not None else fields.get("subtotal"), fields.get("category"), fields.get("project"), fields.get("project"),
              fields.get("client"), json.dumps(fields.get("flags") or []), fields.get("template"), json.dumps(fields.get("template_from") or {}),
-             json.dumps(fields["site_split"]) if fields.get("site_split") else None, json.dumps(fields["site_split"]) if fields.get("site_split") else None, doc_id))
+             json.dumps(fields["site_split"]) if fields.get("site_split") else None, json.dumps(fields["site_split"]) if fields.get("site_split") else None,
+             fields.get("overhead_group"), fields.get("overhead_group"), doc_id))
     _touch()
     return True
+
+
+def set_overhead_group(doc_id: int, group: str | None, by: str) -> bool:
+    """An overhead's sub-group: by ``'hand'`` always written (and kept from then on); by ``'rules'`` only where no hand
+    set one. Returns whether written."""
+    with connect() as conn:
+        row = conn.execute("SELECT overhead_group_by FROM documents WHERE id=?", (doc_id,)).fetchone()
+        if row is None or (by != "hand" and row["overhead_group_by"] == "hand"):
+            return False
+        conn.execute("UPDATE documents SET overhead_group=?, overhead_group_by=? WHERE id=?", (group, by if group else None, doc_id))
+    _touch()
+    return True
+
+
+def overhead_documents() -> list[dict[str, Any]]:
+    """The read overhead documents with what app/overheads.py needs to give each its group."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT id, name, counterparty, summary, raw, overhead_group, overhead_group_by FROM documents WHERE status='done' AND category='overhead'"
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 def template_counts() -> dict[str, int]:
@@ -887,7 +912,9 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
                 doc_type=?, direction=?, treatment=?, sign=?, counterparty=?, counterparty_role=?,
                 document_number=?, issue_date=?, due_date=?, currency=?, subtotal=?, vat_amount=?, total=?,
                 net_amount=?, amount_paid=?, payment_status=?, category=?, project=?, summary=?, confidence=?,
-                flags=?, line_items=?, raw=?, text_refs=?, site_split=?, template=?, template_from=?
+                flags=?, line_items=?, raw=?, text_refs=?, site_split=?, template=?, template_from=?,
+                overhead_group=CASE WHEN overhead_group_by='hand' THEN overhead_group ELSE ? END,
+                overhead_group_by=CASE WHEN overhead_group_by='hand' THEN 'hand' WHEN ? IS NULL THEN NULL ELSE 'rules' END
                WHERE id=?""",
             (
                 now_iso(), model,
@@ -900,6 +927,7 @@ def save_extraction(doc_id: int, fields: dict[str, Any], model: str) -> None:
                 json.dumps(fields.get("line_items") or []), json.dumps(fields.get("raw") or {}), fields.get("text_refs") if "text_refs" in fields else None,
                 json.dumps(fields.get("site_split") or []) if "site_split" in fields else None,
                 fields.get("template"), json.dumps(fields.get("template_from")) if fields.get("template_from") else None,
+                fields.get("overhead_group"), fields.get("overhead_group"),
                 doc_id,
             ),
         )
@@ -978,6 +1006,7 @@ _DOC_LIST_COLUMNS = ", ".join(
         "processed_at", "doc_type", "direction", "treatment", "sign", "counterparty", "counterparty_role", "document_number",
         "issue_date", "due_date", "currency", "subtotal", "vat_amount", "total", "net_amount", "amount_paid", "payment_status",
         "category", "project", "summary", "confidence", "flags", "overridden", "uploaded_by", "model", "duplicate_of", "text_refs", "client",
+        "overhead_group", "overhead_group_by",
     )
 ) + ", (SELECT x.name FROM documents x WHERE x.id = d.duplicate_of) AS duplicate_name"  # nosec B608 - constant fragment, no user input
 
@@ -1002,6 +1031,9 @@ def list_documents(filters: dict[str, Any]) -> list[dict[str, Any]]:
     for key in ("doc_type", "treatment", "status", "payment_status", "counterparty", "project", "client"):  # fixed column names
         if filters.get(key):
             where.append(f"d.{key} = ?"); vals.append(filters[key])  # nosec B608 - value is a bound parameter
+    if filters.get("overhead_group"):  # an overhead with no group yet (read by an older build, not yet passed) is "Other overheads", as the card counts it
+        where.append("(d.overhead_group = ? OR (d.overhead_group IS NULL AND d.category = 'overhead' AND ? = ?))")
+        vals.extend([filters["overhead_group"], filters["overhead_group"], "Other overheads"])
     if not filters.get("status"):
         where.append("d.status != 'removed'")
     if filters.get("source_ref"):
@@ -1037,7 +1069,7 @@ def all_done_documents() -> list[dict[str, Any]]:
             """SELECT id, source_ref, source_id, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
                       counterparty_role, document_number, issue_date, due_date, currency, subtotal, vat_amount, total,
                       net_amount, amount_paid, payment_status, category, project, summary, confidence, flags, modified_at,
-                      model, duplicate_of, overridden, text_refs, site_split, project_read, client, size,
+                      model, duplicate_of, overridden, text_refs, site_split, project_read, client, size, overhead_group,
                       CASE WHEN model IN ('jobtable', 'jobsheet') THEN raw END AS raw
                FROM documents WHERE status='done'"""
         ).fetchall()  # raw only for the workbook rows (small: the parsed row), where the job's contract and margin live

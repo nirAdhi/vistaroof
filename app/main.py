@@ -53,7 +53,7 @@ from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import analytics, ask, backup, config, db, dedupe, demo, extract, gemini, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, previews, repair, settings, sources, sync, templates, textract
+from . import analytics, ask, backup, config, db, dedupe, demo, extract, gemini, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, overheads, previews, repair, settings, sources, sync, templates, textract
 from .sources import FileMeta, open_source
 from .errors import ApiUnavailable
 
@@ -69,6 +69,7 @@ def _relink_at_start() -> None:
     away on deploy, not at the end of the next sync) and the job-sheet twins are paired again."""
     try:
         dedupe.refresh(); jobs.refresh()
+        overheads.persist()  # the overheads' sub-groups by this build's rules, on deploy
     except Exception:  # pragma: no cover - defensive: start-up must not fail on a relink
         log.exception("relink at start-up failed")
 
@@ -402,6 +403,7 @@ def meta() -> dict[str, Any]:
         "doc_types": extract.DOC_TYPES, "directions": extract.DIRECTIONS, "payment_statuses": extract.PAYMENT_STATUSES,
         "expense_categories": extract.EXPENSE_CATEGORIES, "income_categories": extract.INCOME_CATEGORIES,
         "treatments": extract.TREATMENT_LABELS, "models": [{"id": m, "label": l} for m, l in extract.MODELS],
+        "overhead_groups": list(overheads.GROUPS),
     }
 
 
@@ -469,11 +471,12 @@ def documents(
     payment_status: str | None = None, counterparty: str | None = None, project: str | None = None,
     source_ref: int | None = None, q: str | None = Query(None, max_length=200), limit: int = Query(2000, ge=1, le=10000),
     flag: str | None = Query(None, max_length=40, pattern=r"^[a-z_]+$"),
+    overhead_group: str | None = Query(None, max_length=40),
 ) -> list[dict[str, Any]]:
     return db.list_documents({
         "date_from": date_from, "date_to": date_to, "doc_type": doc_type, "treatment": treatment, "status": status,
         "payment_status": payment_status, "counterparty": counterparty, "project": project, "source_ref": source_ref,
-        "q": q, "limit": limit, "flag": flag,
+        "q": q, "limit": limit, "flag": flag, "overhead_group": overhead_group,
     })
 
 
@@ -555,6 +558,7 @@ class DocumentPatch(BaseModel):
     summary: str | None = Field(None, max_length=1000)
     client: str | None = Field(None, max_length=200)  # the client when the job is not known: the client's "not yet on a job" bucket
     duplicate_of: int | None = None  # by hand: the id of the document this one doubles (counted once); null: its own invoice, whatever the rule says
+    overhead_group: str | None = Field(None, max_length=40)  # an overhead's sub-group, set by hand: kept whatever the rules say later
 
 
 class BulkPatch(BaseModel):
@@ -623,6 +627,14 @@ def patch_document(doc_id: int, patch: DocumentPatch) -> dict[str, Any]:
     if row is None:
         raise HTTPException(404, "document not found")
     changes = patch.model_dump(exclude_unset=True)
+    group_change = "overhead_group" in changes and changes.pop("overhead_group") != row.get("overhead_group")
+    if group_change:
+        group = patch.overhead_group
+        if group is not None and not overheads.valid(group):
+            raise HTTPException(400, "unknown overhead group")
+        db.set_overhead_group(doc_id, group, "hand")  # the group alone: not a hand edit of the figures, the row stays the reader's
+    if not changes:
+        return db.get_document(doc_id) or {}
     if row["status"] != "done":  # entering by hand: the type decides how the figures are counted, so it is required
         if not changes.get("doc_type"):
             raise HTTPException(400, "choose the document type (what this file is) before saving")
@@ -644,6 +656,11 @@ def patch_document(doc_id: int, patch: DocumentPatch) -> dict[str, Any]:
             if changes.get(k) is None and derived.get(k) is not None:
                 changes[k] = derived[k]
     db.update_document(doc_id, changes, {k: derived[k] for k in ("treatment", "sign", "net_amount")})
+    after = db.get_document(doc_id) or {}
+    if after.get("category") == "overhead" and after.get("overhead_group_by") != "hand":  # made an overhead by hand: its group by the rules, now, not at the end of the next sync
+        was = row.get("category") if row.get("category") != "overhead" else None
+        group, _why = overheads.group_for(after.get("counterparty"), overheads.reader_category(after.get("raw")) or was, overheads.words(), after.get("name"), after.get("summary"))
+        db.set_overhead_group(doc_id, group, "rules")
     dedupe.refresh(); jobs.refresh()  # a corrected amount or date may make or break a match with a job-sheet invoice
     return db.get_document(doc_id) or {}
 

@@ -23,6 +23,11 @@
 #   unit_map      true: the unit / order codes on the lines are looked up in the Admin page's unit → job map
 #   client_from_map  true: these are the map's client's unit bills — the client is set from the map even when no code is known
 #   overhead      true: a running cost of the company, category "overhead", shown under Overheads, not "not on a job"
+#   groups        with overhead: the overhead sub-group per supplier word (Vehicles & fuel, Equipment, Premises & admin,
+#                 Small tools & bins, Accommodation & safety, Insurance & professional, Finance & bank, Other overheads):
+#                 a supplier whose name carries one of the words is an overhead of that group; the words also recognise the
+#                 supplier. A supplier with no word takes the group of the reader's cost category (fuel → Vehicles & fuel,
+#                 office → Premises & admin …), else Other overheads. A group set by hand on a document is never overwritten.
 #   own_invoice   true: the company's own sales invoice — revenue, never a cost
 templates:
   - id: iko
@@ -176,3 +181,11 @@ templates:
             text: ["Panda Waste", "Starrus Eco", "Flogas", "Goodwins", "Campion Insurances", "TaxAssist Accountants", "Blacknight Solutions", "SSE Airtricity", "Emerald Truck & Van", "Frank Keane Volkswagen", "Erin Auto", "Costy Garage", "Perx Reward"]}
     overhead: true
     keep_type: true
+    groups:
+      "Vehicles & fuel": ["Emerald Truck", "Frank Keane", "Erin Auto", "Costy Garage", "Modern Tyres", "Maxol", "Motor Rescue", "Radius Business", "Apcoa", "Circle K", "Applegreen"]
+      "Equipment": ["Merlin Asphalt", "Rochefreight"]
+      "Premises & admin": ["P.W.E.C", "PWEC", "Topregal", "Prolift", "Currys", "People Management", "SSE Airtricity", "Microsoft", "Blacknight", "Apple Distribution", "Flogas", "Flo Gas"]
+      "Small tools & bins": ["Screwfix", "Goodwins", "Panda", "Starrus", "Viking Direct"]
+      "Accommodation & safety": ["Woodview House", "Legend Hotel", "Dawson Street", "B&B Accommodation", "Rochestown Rise", "O'Sullivan Safety", "Doyle & Doyle", "Premier Inn", "Travelodge", "Holiday Inn", "Maldron", "Booking.com", "Airbnb"]
+      "Insurance & professional": ["Campion Insurance", "TaxAssist", "Riverside Business Consultants", "Farrelly Property"]
+      "Finance & bank": ["HSBC Invoice Finance", "Perx"]

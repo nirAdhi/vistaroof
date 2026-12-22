@@ -29,7 +29,7 @@
   const vatWord = (upper) => { const w = state.vat === "incl" ? "incl. VAT" : "net of VAT"; return upper ? w[0].toUpperCase() + w.slice(1) : w; };
   const vatQuery = (p) => { if (state.vat === "incl") p.set("vat", "incl"); return p; };
   const full = () => !!(state.config && state.config.full_dashboard);  // Admin → Dashboard → "Show the full dashboard"
-  const SIMPLE_VIEWS = ["clients", "client", "job", "year", "folder"];  // the project tracker: clients → projects → documents, and a year's sheet
+  const SIMPLE_VIEWS = ["clients", "client", "job", "year", "folder", "documents"];  // the project tracker: clients → projects → documents, a year's sheet, and the document list an Overheads row opens (no tab of its own here)
   function applyMode() {
     document.body.classList.toggle("simple", !full());
     if (!full()) state.vat = "excl";  // the cost tree is always before VAT: the actual cost, the VAT is the accountant's business
@@ -888,10 +888,27 @@
       { key: "expenses", label: "Costs on the jobs", num: true, render: (c) => c.expenses ? money(c.expenses) : "—" },
     ] : COST_CLIENT_COLS, rows, { rowAttr: (c) => `class="row-link" data-client="${esc(c.name)}"`, empty: state.config && state.config.sources && state.config.sources.length ? "No projects in this period — pick a year or All time, or run Sync now" : "No sources connected yet — Admin → Sources" })}</div>
     ${companyCard(company)}
+    ${overheadsCard(all)}
     ${full() ? `<p class="muted small" style="margin:10px 0 0">Budget = the project's total contract (variations included) on the turnover workbook. Progress = turned over so far against that budget. Remaining = what is still to turn over. Click a client to see its projects, a project to see its invoices. An invoice lands on a job by its job number (C265), by the sheet's site code (ARN051) or by the site name the reader found; the rest sit under “(no client)”.</p>` : `<p class="muted small" style="margin:10px 0 0">Click a client for its projects, a project for the invoices behind its costs. Every project stands on its own: nothing is added up across projects. An invoice lands on a project by its job number, the site code or the site name, in the invoice, its file name or its folder; the rest sit under “costs not on a job”.</p>`}`;
     $$("#clients [data-client]").forEach((tr) => tr.addEventListener("click", () => openClient(tr.dataset.client)));
+    $$("#clients [data-overhead-group]").forEach((tr) => tr.addEventListener("click", (e) => { e.stopPropagation(); openOverheadDocs(tr.dataset.overheadGroup); }));
     makeSortable($("#clients"));
     renderFolders();
+  }
+
+  /** The company's overheads by sub-group (vehicles & fuel, premises & admin, small tools & bins …): one row per
+   *  group with its amount and invoice count, over every overhead of the period wherever it sits. Click for the documents. */
+  function overheadsCard(all) {
+    const groups = {};
+    (all || []).forEach((c) => (c.jobs || []).forEach((pj) => (pj.overhead_groups || []).forEach((g) => { const o = groups[g.group] || (groups[g.group] = { group: g.group, docs: 0, expenses: 0 }); o.docs += g.docs; o.expenses += g.expenses; })));
+    const order = state.meta && state.meta.overhead_groups ? state.meta.overhead_groups : Object.keys(groups);
+    const rows = order.filter((g) => groups[g]).map((g) => groups[g]);
+    if (!rows.length) return "";
+    const total = rows.reduce((a, g) => a + g.expenses, 0), docs = rows.reduce((a, g) => a + g.docs, 0);
+    return `<div class="card-head" style="margin-top:18px"><div><h2>Overheads</h2><div class="sub">${esc(periodLabel())}: the company's running costs by kind — never a job's cost, never "not on a job". Click a row for its documents; set a document's group in its panel ("Overhead group") when the rule got it wrong.</div></div></div>
+    <div class="table-scroll"><table class="row-link" id="overheadGroups"><thead><tr><th>Group</th><th class="num">Net</th><th class="num">Invoices</th></tr></thead>
+    <tbody>${rows.map((g) => `<tr class="row-link" data-overhead-group="${esc(g.group)}"><td>${esc(g.group)}</td><td class="num">${money(g.expenses)}</td><td class="num">${g.docs}</td></tr>`).join("")}
+    <tr class="total-row"><td><b>All overheads</b></td><td class="num"><b>${money(total)}</b></td><td class="num"><b>${docs}</b></td></tr></tbody></table></div>`;
   }
 
   /** The costs that sit on no job — fuel, insurance, the office, hire with no job named: the company's own running
@@ -956,7 +973,7 @@
     { key: "date", label: "Date", render: (d) => d.date ? (d.undated ? `<span class="muted" title="No date on the document; placed by the file's date">~${fmtDate(d.date)}</span>` : fmtDate(d.date)) : "—" },
     ...(withProject ? [{ key: "job", label: "Project", render: (d) => d.job ? `<a href="#" data-job="${esc(d.job)}">${esc(jobLabel(d.job))}</a>` : d.suggested_job ? `<span class="muted small">no job named ·</span> <button class="btn sm" data-assign="${d.id}" data-assign-job="${esc(d.suggested_job)}" title="This supplier's other invoices around the same date went to this project">Assign to ${esc(jobLabel(d.suggested_job))}</button>` : "" }] : []),
     { key: "group", label: "What", render: (d) => `<span class="chip ${d.group === "revenue" ? "in" : d.group === "unread" ? "warn" : d.group === "quotes" || d.group === "record" || d.group === "document" ? "pipe" : "out"}">${GROUPS[d.group] || label(d.group)}</span>` },
-    { key: "counterparty", label: "Who", render: (d) => `${d.counterparty ? companyLink(d.counterparty) : ""}${d.category && COST_GROUPS.includes(d.group) ? `<div class="muted small" title="${d.category_from === "supplier" ? "Cost type taken from this supplier's other invoices" : d.category_from === "words" ? "Cost type told by words in the invoice" : d.category_from === "person" ? "A person, not a company, billing for materials: taken as a subcontractor (labour). Set the category on one invoice if that is wrong." : d.category_from === "name" ? "Cost type settled by the supplier's name (scaffolding, skips, hire, insurance, construction …). Set the category on one invoice if that is wrong." : (d.flags || []).includes("category_from_text") ? "Cost type told by the invoice's own text" : "Cost type the reader gave"}">${esc(label(d.category))}${d.category_from || (d.flags || []).includes("category_from_text") ? "*" : ""}</div>` : ""}` },
+    { key: "counterparty", label: "Who", render: (d) => `${d.counterparty ? companyLink(d.counterparty) : ""}${d.category && COST_GROUPS.includes(d.group) ? `<div class="muted small" title="${d.category_from === "supplier" ? "Cost type taken from this supplier's other invoices" : d.category_from === "words" ? "Cost type told by words in the invoice" : d.category_from === "person" ? "A person, not a company, billing for materials: taken as a subcontractor (labour). Set the category on one invoice if that is wrong." : d.category_from === "name" ? "Cost type settled by the supplier's name (scaffolding, skips, hire, insurance, construction …). Set the category on one invoice if that is wrong." : (d.flags || []).includes("category_from_text") ? "Cost type told by the invoice's own text" : "Cost type the reader gave"}">${esc(label(d.category))}${d.category_from || (d.flags || []).includes("category_from_text") ? "*" : ""}${d.overhead_group ? ` · ${esc(d.overhead_group)}` : ""}</div>` : ""}` },
     { key: "name", label: "Document", render: (d) => `${d.group === "unread" ? esc(d.name) : docLink(d)}${d.document_number ? `<div class="muted small">${esc(d.document_number)}</div>` : ""}${d.summary ? `<div class="muted small">${esc(d.summary)}</div>` : ""}` },
     { key: "web_link", label: "Link", render: (d) => d.web_link ? `<a href="${esc(d.web_link)}" target="_blank" rel="noopener" title="Open the file where it lives (SharePoint / Drive)">Open ↗</a>` : "" },
     { key: "net_amount", label: "Net", num: true, render: (d) => d.net_amount != null ? money(d.net_amount) : "" },
@@ -1195,7 +1212,7 @@
     if (state.range.from) p.set("from", state.range.from);
     if (state.range.to) p.set("to", state.range.to);
     const q = $("#docSearch").value.trim(); if (q) p.set("q", q);
-    for (const [id, key] of [["docType", "doc_type"], ["docTreatment", "treatment"], ["docPay", "payment_status"], ["docStatus", "status"], ["docSource", "source_ref"], ["docFlag", "flag"]]) {
+    for (const [id, key] of [["docType", "doc_type"], ["docTreatment", "treatment"], ["docPay", "payment_status"], ["docStatus", "status"], ["docSource", "source_ref"], ["docFlag", "flag"], ["docOverhead", "overhead_group"]]) {
       const v = $("#" + id).value; if (v) p.set(key, v);
     }
     if ($("#docFlag").value === "to_check") {  // every document a rule marked for a look, the marks judged at view time included
@@ -1203,7 +1220,7 @@
       state.docs = await api(`/api/documents/review?${r}`);
     } else state.docs = await api(`/api/documents?${p}`);
     const srcSel = $("#docSource");
-    $("#docCount").textContent = `${state.docs.length} documents` + (srcSel.value ? ` in ${srcSel.options[srcSel.selectedIndex].textContent}` : "");
+    $("#docCount").textContent = `${state.docs.length} documents` + (srcSel.value ? ` in ${srcSel.options[srcSel.selectedIndex].textContent}` : "") + ($("#docOverhead").value ? ` · overheads: ${$("#docOverhead").value}` : "");
     $("#docTable").innerHTML = tableHtml([
       { key: "issue_date", label: "Date", render: (r) => r.issue_date ? fmtDate(r.issue_date) : r.modified_at ? `<span class="muted" title="No date was read from the document; placed by the file's date">~${fmtDate(r.modified_at.slice(0, 10))}</span>` : "—" },
       { key: "name", label: "File", render: (r) => `<div>${esc(r.name)}</div><div class="muted small">${esc(r.folder || r.source_name || "")}</div>` },
@@ -1223,7 +1240,13 @@
   }
   let searchTimer;
   $("#docSearch").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadDocs, 250); });
-  ["docType", "docTreatment", "docPay", "docStatus", "docSource", "docFlag"].forEach((id) => $("#" + id).addEventListener("change", loadDocs));
+  ["docType", "docTreatment", "docPay", "docStatus", "docSource", "docFlag", "docOverhead"].forEach((id) => $("#" + id).addEventListener("change", loadDocs));
+  /** The Overheads card's row: the Documents view, this period, that group only. */
+  function openOverheadDocs(group) {
+    $("#docSearch").value = ""; $("#docStatus").value = ""; $("#docFlag").value = ""; $("#docType").value = ""; $("#docTreatment").value = ""; $("#docPay").value = ""; $("#docSource").value = "";
+    $("#docOverhead").value = group;
+    showView("documents"); loadDocs();
+  }
   /** The Documents toolbar's source list (Admin's "View documents" / "N skipped" links arrive as /?source=ID&status=skipped#documents). */
   function fillSources() {
     const sel = $("#docSource"), keep = sel.value;
@@ -1313,6 +1336,7 @@
         <dt>Amount paid</dt><dd>${field("amount_paid", "number")}</dd>
         ${full() ? `<dt>Payment status</dt><dd><select name="payment_status">${opt(m.payment_statuses, d.payment_status, manual, "Unknown")}</select></dd>` : ""}
         <dt>Category</dt><dd><select name="category"><option value="">—</option><optgroup label="Income">${m.income_categories.map((v) => `<option value="${v}" ${v === d.category ? "selected" : ""}>${label(v)}</option>`).join("")}</optgroup><optgroup label="Costs">${m.expense_categories.map((v) => `<option value="${v}" ${v === d.category ? "selected" : ""}>${label(v)}</option>`).join("")}</optgroup></select></dd>
+        ${d.category === "overhead" || d.overhead_group ? `<dt>Overhead group</dt><dd><select name="overhead_group" title="What kind of running cost this is (the Overheads card's rows). Set by hand it is kept, whatever the rules say later."><option value="">—</option>${(m.overhead_groups || []).map((g) => `<option value="${esc(g)}" ${g === d.overhead_group ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>${d.overhead_group_by === "hand" ? `<div class="muted small">set by hand</div>` : d.template_from && d.template_from.overhead_group ? `<div class="muted small">from ${esc(d.template_from.overhead_group)}</div>` : ""}</dd>` : ""}
         <dt>Job / site</dt><dd>${field("project")}</dd>
         ${manual ? "" : `<dt>Duplicate of</dt><dd><input name="duplicate_of" type="number" step="1" min="1" value="${d.duplicate_of || ""}" placeholder="id of the document this one doubles; blank = its own invoice" title="The id of the invoice document this file doubles (the number in its link). It then counts nowhere; blank means it is its own invoice, whatever the duplicate rule says."></dd>`}
         <dt>Summary</dt><dd><textarea name="summary">${esc(d.summary || "")}</textarea></dd>
@@ -1680,6 +1704,7 @@
     $("#sourceLine").title = "The sources connected, and when the code running here was last updated";
     const fill = (id, list, allowBlank = true) => { const sel = $("#" + id); const first = sel.options[0].outerHTML; sel.innerHTML = first + list.map((v) => `<option value="${esc(v)}">${esc(label(v))}</option>`).join(""); };
     fill("docType", state.meta.doc_types); fill("docTreatment", Object.keys(state.meta.treatments)); fill("docPay", state.meta.payment_statuses);
+    { const sel = $("#docOverhead"); sel.innerHTML = sel.options[0].outerHTML + (state.meta.overhead_groups || []).map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join(""); }
     fillSources();
     if (!state.range.from && !state.range.to && state.range.preset) applyPreset(state.range.preset);
     const linked = applyDocLink();

@@ -182,6 +182,9 @@ def fill(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     usual = usual_category(docs)
     out = []
     for d in docs:
+        if d.get("category") == "overhead" and d.get("treatment") == "expense":
+            out.append(d)  # an overhead is the supplier template's (or the hand's) say: a truck, waste or insurance word in the name does not make a job cost of it again
+            continue
         guessed = bool({"category_from_text", "category_from_rules"} & set(d.get("flags") or []))
         who_l = (d.get("counterparty") or "").strip().lower()
         by_name = name_category(d.get("counterparty")) if d.get("treatment") == "expense" and not d.get("overridden") else None

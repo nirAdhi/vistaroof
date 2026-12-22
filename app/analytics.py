@@ -20,7 +20,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import Any
 
-from . import categorise, db, extract, jobs, settings
+from . import categorise, db, extract, jobs, overheads, settings
 
 OPEN_STATUSES = {"unpaid", "partial", "overdue", "unknown"}
 VAT_MODES = ("excl", "incl")  # the one switch in the header: every figure before VAT (Cormac's default) or with VAT
@@ -178,11 +178,24 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
                      "net_amount": None if record or paper else (_r((d.get("net_amount") or 0) * sign) if d.get("net_amount") is not None else None),  # signed: a credit note reads −106
                      "total": None if record or paper else (_r((d.get("total") or 0) * sign) if d.get("total") is not None else None), "payment_status": d.get("payment_status"),
                      "web_link": d.get("web_link"), "flags": _flags(d), "confidence": d.get("confidence"), "summary": d.get("summary") if record or paper or d.get("part") else None,
-                     "category_from": d.get("category_from"), "part": d.get("part")})
+                     "category_from": d.get("category_from"), "part": d.get("part"),
+                     "overhead_group": (d.get("overhead_group") or overheads.OTHER) if d.get("category") == "overhead" and group in ("materials", "labour", "other_costs") else None})
     rows.sort(key=lambda r: (r["group"] != "record", r["date"] or "", r["id"]), reverse=True)  # workbook rows first, then newest first
     totals = {k: _r(v) for k, v in totals.items()}
     month_rows = [{**m, "revenue": _r(m["revenue"]), "costs": _r(m["costs"])} for m in sorted(months.values(), key=lambda m: m["month"])]
     return totals, month_rows, rows
+
+
+def _by_overhead_group(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per overhead sub-group with money in it: {group, docs, expenses}, in the groups' fixed order."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        if r.get("overhead_group"):
+            g = out.setdefault(r["overhead_group"], {"group": r["overhead_group"], "docs": 0, "expenses": 0.0})
+            g["docs"] += 1
+            g["expenses"] += r.get("net_amount") or 0
+    order = {g: i for i, g in enumerate(overheads.GROUPS)}
+    return [{**g, "expenses": _r(g["expenses"])} for g in sorted(out.values(), key=lambda g: order.get(g["group"], 99))]
 
 
 def _by_category(rows: list[dict[str, Any]]) -> dict[str, float]:
@@ -489,7 +502,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "unread_count": unread_by_job.get(name, 0),  # files naming the job that the reader has not read
                                 **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in COST_GROUPS),  # supplier invoices
                                 "sales_docs": sum(1 for r in rows if r["group"] in ("invoice", "quotes")),  # the invoices Cormac sent, and quotes: listed, not costs
-                                "categories": _by_category(rows), "by_supplier": _by_supplier(rows),
+                                "categories": _by_category(rows), "by_supplier": _by_supplier(rows), "overhead_groups": _by_overhead_group(rows),
                                 "suppliers": sorted({r["counterparty"] for r in rows if r["group"] in COST_GROUPS and r["counterparty"]})})
         if documents:
             job_row["documents"] = rows
@@ -787,6 +800,7 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
     else:
         out["documents_before"] = []
     out["categories"] = _by_category(rows)
+    out["overhead_groups"] = _by_overhead_group(rows)
     out["sheet_mismatch"] = out["sheet_value"] is not None and abs(out["sheet_value"] - out["revenue"]) > 1
     by_file: dict[str, dict[str, Any]] = {}  # "Book.xlsx › Turnover and WIH 2026" → its subtotal: how the figure is made up, file by file
     for r in rows:
