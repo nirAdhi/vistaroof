@@ -40,6 +40,7 @@ import secrets
 import tempfile
 import threading
 import time
+from datetime import date
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -412,8 +413,7 @@ def get_config(request: Request) -> dict[str, Any]:
 @app.get("/api/home", dependencies=[Depends(require_login)])
 def home_data(request: Request, date_from: str | None = Query(None, alias="from"), date_to: str | None = Query(None, alias="to")) -> dict[str, Any]:
     """The client view's Home: the four tiles, the live jobs with their status, the inbox preview and the period's overheads."""
-    ident = current_identity(request)
-    return home.home(db.all_done_documents(), db.unread_documents(), date_from or None, date_to or None, user_name=ident.name if ident else None)
+    return home.home(db.all_done_documents(), db.unread_documents(), date_from or None, date_to or None, user_name=settings.get("owner_first_name") or None)
 
 
 @app.get("/api/home/job", dependencies=[Depends(require_login)])
@@ -439,8 +439,10 @@ def home_job_report(ref: str = Query(..., min_length=1, max_length=300)) -> Resp
 @app.get("/api/home/inbox", dependencies=[Depends(require_login)])
 def home_inbox() -> dict[str, Any]:
     """The "needs your decision" inbox: every invoice waiting for a job, with the jobs it may belong to."""
-    items = home.inbox(db.all_done_documents())
-    return {"items": items, "count": len(items)}
+    docs = db.all_done_documents()
+    items = home.inbox(docs)
+    live, finished = home._cards(docs, None, date.today(), home.thresholds())
+    return {"items": items, "count": len(items), "jobs": home.picker_jobs(live, finished, date.today())}
 
 
 @app.get("/api/home/search", dependencies=[Depends(require_login)])
@@ -1040,6 +1042,7 @@ def admin_repair_dates() -> dict[str, Any]:
 
 class SettingsPatch(BaseModel):
     company_name: str | None = Field(None, max_length=200)
+    owner_first_name: str | None = Field(None, max_length=60)
     company_address: str | None = Field(None, max_length=500)
     company_vat: str | None = Field(None, max_length=40)
     base_currency: str | None = Field(None, max_length=3)

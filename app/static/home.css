@@ -118,7 +118,13 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
 .ask-card p { margin: 0; font-size: 14px; color: var(--soft); line-height: 1.45; }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; }
 .choices .btn { min-height: 44px; }
-.choices select { font: inherit; font-size: 14px; min-height: 44px; padding: 0 10px; border: 1px solid #C9D3E0; border-radius: 10px; background: var(--card); color: var(--ink); max-width: 100%; }
+.choices .other { position: relative; flex: 1 1 220px; min-width: 200px; max-width: 100%; }
+.choices .other input { width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; min-height: 44px; padding: 0 12px; border: 1px solid #C9D3E0; border-radius: 10px; background: var(--card); color: var(--ink); }
+.choices .other input:focus { outline: 2px solid var(--link); outline-offset: 1px; }
+.other-list { position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 6; background: var(--card); border: 1px solid #C9D3E0; border-radius: 10px; box-shadow: 0 8px 24px rgba(22, 32, 44, .14); max-height: 300px; overflow: auto; padding: 4px 0; }
+.other-list .grp { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--mute); padding: 8px 12px 2px; }
+.other-list button { display: block; width: 100%; text-align: left; min-height: 44px; padding: 8px 12px; border: 0; background: none; font: inherit; font-size: 14px; color: var(--ink); cursor: pointer; }
+.other-list button:hover, .other-list button:focus { background: #EEF3FA; outline: none; }
 .done-line { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--green-fg); font-weight: 600; flex-wrap: wrap; }
 
 /* figures */

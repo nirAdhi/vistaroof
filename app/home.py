@@ -109,16 +109,20 @@ def job_card(pj: dict[str, Any], client: str | None, th: dict[str, int]) -> dict
     return {"name": _short_name(pj["name"]), "full_name": pj["name"], "ref": jobs.ref_from(pj["name"]), "code": code_of(pj),
             "client": None if client == jobs.NO_CLIENT else client, "contract": pj.get("contract_full"), "cost": _r(pj.get("paid_out_to_date") or 0),
             "budget": pj.get("budget_cost"), "billed": pj.get("billed_to_client"), "wih": pj.get("wih"), "sheet_year": pj.get("sheet_year"),
+            "quoted_margin": pj.get("quoted_margin"), "last_month": _last_month(pj),
             "invoices": pj.get("docs_to_date", 0), "unread": pj.get("unread_count", 0), **s}
 
 
-def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_from: str | None, date_to: str | None,
-         user_name: str | None = None, today: date | None = None) -> dict[str, Any]:
-    """The Home page: the four tiles, the live jobs (red → amber → green, then by cost), the inbox preview and the
-    overheads of the period by group. The period applies to the overheads and the invoice lists; the jobs' figures
-    are to date, as a status must be."""
-    today = today or date.today()
-    th = thresholds()
+def _last_month(pj: dict[str, Any]) -> str | None:
+    """The last month the job had a cost or a turnover figure, else its sheet's December: when it was last alive."""
+    months = [m["month"] for m in pj.get("months") or [] if (m.get("costs") or 0) or (m.get("revenue") or 0)]
+    if pj.get("sheet_year"):
+        months.append(f"{pj['sheet_year']}-12")
+    return max(months) if months else None
+
+
+def _cards(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, today: date, th: dict[str, int]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(live, finished) job cards: live ones red → amber → green then by cost, finished ones newest sheet first."""
     all_rows = analytics.clients(docs, None, None, unread=unread)
     latest_year = max((pj.get("sheet_year") or 0 for c in all_rows for pj in c["jobs"]), default=0)
     since = (today - timedelta(days=90)).isoformat()[:7]
@@ -130,6 +134,25 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
             (live if is_live(pj, latest_year, since) else finished).append(job_card(pj, c["name"], th))
     live.sort(key=lambda j: (ORDER[j["status"]], -(j["cost"] or 0)))
     finished.sort(key=lambda j: (-(j["sheet_year"] or 0), -(j["cost"] or 0)))
+    return live, finished
+
+
+def picker_jobs(live: list[dict[str, Any]], finished: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
+    """The jobs the "Other job…" picker offers: the live ones first, then the finished ones alive within the last
+    twelve months; the page puts the item's client's jobs ahead of the rest."""
+    cutoff = (today - timedelta(days=365)).isoformat()[:7]
+    keep = live + [j for j in finished if (j.get("last_month") or "") >= cutoff]
+    return [{"full_name": j["full_name"], "name": j["name"], "code": j["code"], "client": j["client"], "live": j in live} for j in keep]
+
+
+def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_from: str | None, date_to: str | None,
+         user_name: str | None = None, today: date | None = None) -> dict[str, Any]:
+    """The Home page: the four tiles, the live jobs (red → amber → green, then by cost), the inbox preview and the
+    overheads of the period by group. The period applies to the overheads and the invoice lists; the jobs' figures
+    are to date, as a status must be."""
+    today = today or date.today()
+    th = thresholds()
+    live, finished = _cards(docs, unread, today, th)
     month_from = today.replace(day=1).isoformat()
     month_rows = analytics.clients(docs, month_from, today.isoformat())
     spent = sum(c["expenses"] for c in month_rows)
@@ -144,7 +167,7 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
     order = {g: i for i, g in enumerate(overheads.GROUPS)}
     over_rows = [{**g, "expenses": _r(g["expenses"])} for g in sorted(groups.values(), key=lambda g: order.get(g["group"], 99))]
     items = inbox(docs)
-    first = (user_name or "").strip().split(" ")[0] if user_name else None
+    first = (user_name or "").strip().split(" ")[0] if user_name else None  # the owner's first name from Admin → Company, never a login name
     return {
         "first_name": first or None, "today": today.isoformat(), "period": {"from": date_from, "to": date_to}, "thresholds": th,
         "tiles": {
@@ -154,20 +177,54 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
             "decisions": len(items),
         },
         "jobs": live, "finished": finished,
-        "all_jobs": sorted(({"full_name": j["full_name"], "name": j["name"], "code": j["code"], "client": j["client"]} for j in live + finished), key=lambda j: j["name"].lower()),
+        "all_jobs": picker_jobs(live, finished, today),
         "inbox": items[:3], "inbox_count": len(items),
         "overheads": {"total": _r(sum(g["expenses"] for g in over_rows)), "docs": sum(g["docs"] for g in over_rows), "groups": over_rows},
     }
 
 
-def _what(d: dict[str, Any]) -> str:
-    """"What it was for" in a few words: the reader's summary cut at its first sentence, else the category."""
-    s = (d.get("summary") or "").strip()
-    if s:
-        s = re.split(r"(?<=[.;])\s", s, 1)[0]
-        s = re.sub(r"^(?:invoice|tax invoice|credit note|receipt)\s+(?:from|by)\s+[^,:]+?(?:\s+for|[,:])\s*", "", s, flags=re.I)  # "Invoice from X for …" → "…"
-        return s[:110].rstrip(" .,") + ("…" if len(s) > 110 else "")
-    return (d.get("category") or "").replace("_", " ") or "—"
+PLAIN_CATEGORY = {
+    "materials_roofing": "Roofing materials", "materials_general": "General materials", "equipment_purchase": "Equipment",
+    "equipment_hire": "Equipment hire", "tools": "Tools", "subcontractor": "Subcontract labour", "labour_wages": "Wages",
+    "vehicle_fuel": "Fuel", "vehicle_other": "Vehicle costs", "insurance": "Insurance", "scaffolding_access": "Scaffolding & access",
+    "waste_disposal": "Waste disposal", "safety_ppe": "Safety & PPE", "office_admin": "Office & admin", "software_phone": "Software & phone",
+    "professional_fees": "Professional fees", "marketing": "Marketing", "rent_utilities": "Rent & utilities", "tax_levies": "Tax & levies",
+    "travel": "Travel", "overhead": "Overhead", "other": "Other costs",
+}  # the reader's category names in plain words
+_ITEM_WORD = re.compile(r"[A-Za-z]{3,}")
+_NOT_AN_ITEM = re.compile(r"^(?:delivery|carriage|freight|discount|vat|total|sub-?total|description|goods|balance|amount)\b", re.I)
+
+
+def _first_line(lines: list[Any] | None) -> str | None:
+    """The first line item that says something: a description with a word in it, not the delivery or discount line."""
+    for li in lines or []:
+        desc = str(li.get("description") or "") if isinstance(li, dict) else str(li or "")
+        desc = re.sub(r"\s+", " ", desc).strip()
+        if desc and _ITEM_WORD.search(desc) and not _NOT_AN_ITEM.match(desc):
+            return desc[:60].rstrip(" .,;:-") + ("…" if len(desc) > 60 else "")
+    return None
+
+
+def what_for(d: dict[str, Any], lines: list[Any] | None = None) -> str:
+    """"What it was for" in plain words, never the reader's summary: the first line item, else the job or site
+    reference the invoice carries, else the category in plain words. A credit note says so."""
+    text = _first_line(lines if lines is not None else d.get("line_items"))
+    if not text:
+        ref = re.sub(r"\s+", " ", (d.get("text_refs") or d.get("project_read") or "")).strip()
+        text = (ref[:60].rstrip(" .,;") + ("…" if len(ref) > 60 else "")) if ref else None
+    if not text:
+        text = PLAIN_CATEGORY.get(d.get("category") or "", "")
+    if d.get("doc_type") == "credit_note":
+        return f"Credit note · {text}" if text else "Credit note"
+    return text or "—"
+
+
+def _day(when: str | None) -> str | None:
+    try:
+        dt = date.fromisoformat((when or "")[:10])
+    except ValueError:
+        return None
+    return f"{dt.day} {dt:%b %Y}"
 
 
 def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
@@ -192,7 +249,8 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
         label = next((lab for lab, cats in BUCKETS if r.get("category") in cats), "Other")
         buckets[label] += r.get("net_amount") or 0
     total = sum(buckets.values()) or 0
-    invoices = [{"id": r["id"], "date": r.get("date"), "supplier": r.get("counterparty") or "(supplier not read)", "what": _what(by_id.get(r["id"], {})),
+    lines = db.line_items_for([r["id"] for r in cost_rows])
+    invoices = [{"id": r["id"], "date": r.get("date"), "supplier": r.get("counterparty") or "(supplier not read)", "what": what_for(by_id.get(r["id"], {}), lines.get(r["id"], [])),
                  "amount": r.get("net_amount"), "web_link": r.get("web_link"), "number": r.get("document_number")}
                 for r in sorted(cost_rows, key=lambda r: (r.get("date") or "", r["id"]), reverse=True)]
     return {
@@ -227,6 +285,7 @@ def inbox(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The invoices waiting for a decision, each with one plain question and the jobs it may belong to (the ones its
     words name first, then the supplier's usual jobs with this client, then the client's live jobs; four at most)."""
     job_dir = jobs.directory(docs)
+    lines = db.line_items_for([d["id"] for d in docs if d.get("treatment") == "expense" and (d.get("client") or "job_ambiguous" in (d.get("flags") or []) or d.get("split_note"))])
     names = {j["name"] for j in job_dir.values()}
     latest_year = max((int(y) for j in job_dir.values() for y in (j.get("sheets") or {})), default=0)
     by_client: dict[str | None, dict[str, dict[str, Any]]] = defaultdict(dict)
@@ -270,20 +329,22 @@ def inbox(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if kind == "split" and d.get("project") in names and d["project"] not in options:
             options.append(d["project"])
         options = options[:4]
-        refs = d.get("text_refs") or ""
+        refs = re.sub(r"\s+", " ", d.get("text_refs") or d.get("project_read") or "").strip()
+        number = re.sub(r"\s+", " ", str(d.get("document_number") or "")).strip()
+        head = f"{supplier} {'credit note' if d.get('doc_type') == 'credit_note' else 'invoice'}" + (f" {number}" if number else "") + (f", {_day(when)}" if _day(when) else "") + "."
         if kind == "bucket":
-            question = f"Which of {client}'s jobs is this for?" + (f" The invoice mentions \u201c{refs}\u201d." if refs else "")
+            question = f"{head} Which of {client}'s jobs is it for?"
         elif kind == "ambiguous":
-            question = "Its job reference fits more than one job. Which is it?" + (f" The invoice mentions \u201c{refs}\u201d." if refs else "")
+            question = f"{head} Its reference fits more than one job. Which is it?"
         else:
             sites = ", ".join(_short_name(n) for n in named[:3]) or "several sites"
-            question = f"It names {sites}, but the amounts could not be split by job. Which job should carry the whole invoice?"
+            question = f"{head} It names {sites}, but the amounts could not be split by job. Which job should carry the whole of it?"
         code = None
         if kind == "bucket":
             m = _CODE.search(" ".join(t for t in (d.get("name"), d.get("summary"), refs, d.get("project_read")) if t))
             code = m.group(1).upper() if m else None
         items.append({"id": d["id"], "kind": kind, "supplier": supplier, "amount": amount, "date": when, "client": client,
-                      "question": question, "what": _what(d), "options": [{"job": n, "name": _short_name(n), "code": code_of(next((j for j in job_dir.values() if j["name"] == n), {"name": n}))} for n in options],
+                      "question": question, "ref": refs or None, "what": what_for(d, lines.get(d["id"], [])), "options": [{"job": n, "name": _short_name(n), "code": code_of(next((j for j in job_dir.values() if j["name"] == n), {"name": n}))} for n in options],
                       "suggested": options[0] if named else None, "reusable_code": code, "web_link": d.get("web_link"),
                       "previous": {"project": d.get("project"), "client": d.get("client"), "category": d.get("category")}})
     order = {"bucket": 0, "ambiguous": 1, "split": 2}
@@ -314,5 +375,5 @@ def search(docs: list[dict[str, Any]], q: str) -> dict[str, Any]:
     rows = db.list_documents({"q": q.strip(), "treatment": "expense", "limit": 20})
     invoices = [{"id": r["id"], "date": r.get("issue_date") or (r.get("modified_at") or "")[:10], "supplier": r.get("counterparty") or "(supplier not read)",
                  "number": r.get("document_number"), "amount": r.get("net_amount"), "job": _short_name(r["project"]) if r.get("project") else None,
-                 "job_ref": jobs.ref_from(r["project"]) if r.get("project") else None, "what": _what(r)} for r in rows if r.get("status") == "done"]
+                 "job_ref": jobs.ref_from(r["project"]) if r.get("project") else None, "what": what_for(r)} for r in rows if r.get("status") == "done"]
     return {"jobs": jl[:12], "suppliers": suppliers, "invoices": invoices}

@@ -1022,6 +1022,23 @@ _DOC_LIST_COLUMNS = ", ".join(
 ) + ", (SELECT x.name FROM documents x WHERE x.id = d.duplicate_of) AS duplicate_name"  # nosec B608 - constant fragment, no user input
 
 
+def line_items_for(ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    """{document id: its line items} for the ids given (the reader's list, stored as JSON), in batches."""
+    out: dict[int, list[dict[str, Any]]] = {}
+    ids = [int(i) for i in ids]
+    with connect() as conn:
+        for n in range(0, len(ids), 500):
+            chunk = ids[n:n + 500]
+            rows = conn.execute(f"SELECT id, line_items FROM documents WHERE id IN ({','.join('?' * len(chunk))})", chunk).fetchall()  # nosec B608 - placeholders only
+            for r in rows:
+                try:
+                    items = json.loads(r["line_items"]) if r["line_items"] else []
+                except ValueError:
+                    items = []
+                out[r["id"]] = [li for li in items if isinstance(li, dict)]
+    return out
+
+
 def get_document(doc_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         row = conn.execute(

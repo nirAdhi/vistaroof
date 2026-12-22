@@ -104,7 +104,7 @@ def job_report(j: dict[str, Any], company: str | None = None, today: date | None
     p.text(W - m, y - 18, f"{company + ' · ' if company else ''}{today.strftime('%d %b %Y')}", 9, color=SOFT, right=W - m)
     y -= 48
     # the four figures
-    cols = [("Contract value", _eur(j.get("contract"))), ("Cost so far", _eur(j.get("cost"))), ("Billed to client", _eur(j.get("billed"))), ("Forecast margin", _pct(j.get("margin")))]
+    cols = [("Contract value", _eur(j.get("contract"))), ("Cost so far", _eur(j.get("cost"))), ("Billed to client", _eur(j.get("billed"))), ("Forecast margin", _pct(j.get("margin"))) if j.get("margin") is not None or j.get("quoted_margin") is None else ("Budget margin", _pct(j.get("quoted_margin")))]
     cw = (W - 2 * m - 3 * 10) / 4
     for i, (lab, val) in enumerate(cols):
         x = m + i * (cw + 10)

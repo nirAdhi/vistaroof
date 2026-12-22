@@ -67,8 +67,12 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
     _billed("Oak Drive 1.01 (job 270)", f"{year - 1}-11", 60000)
     _billed("Oak Drive 1.01 (job 270)", f"{year - 1}-12", 60000)  # billed 120,000 of 200,000 → 60 % done
     _billed("Old Yard (job 150)", f"{year - 2}-03", 50000)  # fully billed
-    _invoice("C270 inv1.pdf", "Membrane Supplies", 70000, f"{year - 1}-12-10")  # the job number in the file name links it
-    _invoice("C270 inv2.pdf", "Roofers Co", 40000, f"{this_month}-02", None, "subcontractor")
+    inv1 = _invoice("C270 inv1.pdf", "Membrane Supplies", 70000, f"{year - 1}-12-10")  # the job number in the file name links it
+    db.set_text_refs(inv1, "C270 ORDER 04")  # the reference found in its text
+    _invoice("C270 inv2.pdf", "Roofers Co", 40000, f"{this_month}-02", None, "subcontractor", line_items=[{"description": "Delivery", "quantity": 1, "unit_price": 0, "amount": 0}, {"description": "Day work 2 men, Block 2", "quantity": 1, "unit_price": 40000, "amount": 40000}])
+    _invoice("C270 credit.pdf", "Membrane Supplies", 500, f"{year - 1}-11-20", None, "materials_roofing", doc_type="credit_note", sign=-1)  # a credit note counts the other way
+    split = _invoice("split.pdf", "Site Mix", 1000, f"{year - 1}-11-15", None, "subcontractor")  # one subcontractor sheet, two sites: each job gets its part
+    db.set_text_refs(split, "", site_split=[{"site": "Oak Drive", "amount": 600}, {"site": "Elm Court", "amount": 400}])
     _invoice("C270 inv3.pdf", "Scaffold Hire", 2000, f"{this_month}-03", None, "equipment_hire")  # 112,000 spent = 80 % of 140,000; done 60 % → gap 20 → red
     scaffold = _invoice("inv4.pdf", "Scaffold Hire", 1500, f"{this_month}-03", None, "equipment_hire", summary="Scaffolding to Oak Drive and Elm Court sites", flags=["job_ambiguous"])  # two sites
     _invoice("fuel.pdf", "Nowhere Fuels", 500, f"{this_month}-04", None, "overhead", overhead_group="Vehicles & fuel")
@@ -76,6 +80,7 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
     bucket = _invoice("delivery.pdf", "Membrane Supplies", 9000, f"{this_month}-05", None, "materials_roofing", summary="Delivery for ORDER 14 Harbour Homes")
     assert admin.patch(f"/api/documents/{bucket}", json={"client": "Harbour Homes"}).json()["overridden"] == 1  # the client known by hand, the job not
     jobs.refresh()
+    assert admin.put("/api/admin/settings", json={"owner_first_name": "Pat"}).status_code == 200
 
     h = admin.get("/api/home").json()
     t = h["tiles"]
@@ -84,9 +89,15 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
     assert t["at_risk"] == 1 and t["decisions"] == 2 and h["inbox_count"] == 2
     cards = {j["code"]: j for j in h["jobs"]}
     oak = cards["C270"]
-    assert oak["status"] == "red" and oak["cost"] == 112000 and oak["budget"] == 140000 and oak["done_pct"] == 60.0 and oak["spent_pct"] == 80.0 and oak["client"] == "Harbour Homes"
-    assert cards["C238"]["status"] == "green" and cards["C238"]["spent_pct"] == 0 and h["jobs"][0]["code"] == "C270"  # red first
+    assert oak["status"] == "red" and oak["cost"] == 112100 and oak["budget"] == 140000 and oak["done_pct"] == 60.0 and oak["spent_pct"] == 80.07 and oak["client"] == "Harbour Homes"  # 112,000 − 500 credit + 600 part
+    assert cards["C238"]["status"] == "green" and cards["C238"]["cost"] == 400 and h["jobs"][0]["code"] == "C270"  # red first; the split's other part
+    assert cards["C238"]["margin"] is None and cards["C238"]["quoted_margin"] == 25  # no forecast: the page shows the budget margin
     assert [j["code"] for j in h["finished"]] == ["C150"]
+    assert h["first_name"] == "Pat" and [(j["code"], j["live"]) for j in h["all_jobs"]] == [("C270", True), ("C238", True)]  # the picker: live jobs, not one finished years ago
+    # the card, the job page and the ledger (all time) agree to the cent, credit note and split part included
+    ledger = admin.get("/api/jobs?name=Oak%20Drive%201.01%20(job%20270)").json()
+    assert ledger["all_time"]["expenses"] == 112100 == admin.get("/api/home/job?ref=C270").json()["cost"] == oak["cost"]
+    assert {pj["name"]: pj["paid_out_to_date"] for c in admin.get("/api/clients").json() for pj in c["jobs"]}["Oak Drive 1.01 (job 270)"] == 112100
     assert h["overheads"]["total"] == 800 and h["overheads"]["groups"] == [{"group": "Vehicles & fuel", "docs": 2, "expenses": 800.0}]
     assert admin.get(f"/api/home?from={this_month}-01").json()["overheads"]["total"] == 500  # the period applies to the overheads
     # no technical words reach the client view
@@ -96,10 +107,13 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
 
     # the job page: the same figures as the card, where the money went, the invoices
     j = admin.get("/api/home/job?ref=C270").json()
-    assert (j["cost"], j["budget"], j["billed"], j["spent_pct"], j["done_pct"], j["status"]) == (112000, 140000, 120000, 80.0, 60.0, "red")
-    assert j["sentence"].startswith("Spending is 20 points ahead of the work done. At this rate the job finishes about €46,667 over its cost budget.")
-    assert {w["label"]: w["amount"] for w in j["where"]} == {"Materials": 70000.0, "Subcontract labour": 40000.0, "Plant & hire": 2000.0, "Other": 0.0}
-    assert [i["supplier"] for i in j["invoices"]] == ["Scaffold Hire", "Roofers Co", "Membrane Supplies"] and j["invoice_count"] == 3 and "roofing goods" in j["invoices"][0]["what"]
+    assert (j["cost"], j["budget"], j["billed"], j["spent_pct"], j["done_pct"], j["status"]) == (112100, 140000, 120000, 80.07, 60.0, "red")
+    assert j["sentence"].startswith("Spending is 20 points ahead of the work done. At this rate the job finishes about €46,833 over its cost budget.")
+    assert {w["label"]: w["amount"] for w in j["where"]} == {"Materials": 69500.0, "Subcontract labour": 40600.0, "Plant & hire": 2000.0, "Other": 0.0}
+    assert [i["supplier"] for i in j["invoices"]] == ["Scaffold Hire", "Roofers Co", "Membrane Supplies", "Membrane Supplies", "Site Mix"] and j["invoice_count"] == 5
+    # "what for" in plain words, never the reader's summary: the first line item, else the reference, else the category
+    assert [i["what"] for i in j["invoices"]] == ["Equipment hire", "Day work 2 men, Block 2", "C270 ORDER 04", "Credit note · Roofing materials", "Subcontract labour"]
+    assert [i["amount"] for i in j["invoices"]][3:] == [-500.0, 600.0]
     assert admin.get("/api/home/job?ref=oak%20drive%201.01").json()["code"] == "C270" and admin.get("/api/home/job?ref=C999").status_code == 404
     pdf = admin.get("/api/home/job/report?ref=C270")
     assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf" and pdf.content.startswith(b"%PDF-1.4") and b"Oak Drive 1.01" in pdf.content and pdf.content.rstrip().endswith(b"%%EOF")
@@ -108,15 +122,17 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
     inbox = admin.get("/api/home/inbox").json()
     assert inbox["count"] == 2
     first, second = inbox["items"]
-    assert first["id"] == bucket and first["kind"] == "bucket" and first["question"].startswith("Which of Harbour Homes's jobs is this for?")
+    assert first["id"] == bucket and first["kind"] == "bucket" and first["question"] == f"Membrane Supplies invoice delivery, {int(this_month[-2:]) and 5} {date.today():%b %Y}. Which of Harbour Homes's jobs is it for?"
+    assert first["ref"] is None and first["what"] == "Roofing materials" and "reader" not in first["question"]
     assert [o["code"] for o in first["options"]] == ["C270", "C238"] and first["reusable_code"] == "ORDER 14" and first["previous"] == {"project": None, "client": "Harbour Homes", "category": "materials_roofing"}
-    assert second["kind"] == "ambiguous" and second["id"] == scaffold and {o["code"] for o in second["options"]} == {"C270", "C238"}
+    assert second["kind"] == "ambiguous" and second["id"] == scaffold and {o["code"] for o in second["options"]} == {"C270", "C238"} and second["what"] == "Equipment hire"
+    assert second["question"].endswith("Its reference fits more than one job. Which is it?") and [(x["code"], x["live"]) for x in inbox["jobs"]] == [("C270", True), ("C238", True)]
     # answering links the invoice by hand, the count drops, a re-link leaves it; undo puts it back
     r = admin.patch(f"/api/documents/{bucket}", json={"project": "Oak Drive 1.01 (job 270)"})
     assert r.status_code == 200 and r.json()["project"] == "Oak Drive 1.01 (job 270)" and r.json()["overridden"] == 1
     jobs.refresh()
     assert admin.get("/api/home/inbox").json()["count"] == 1 and db.get_document(bucket)["project"] == "Oak Drive 1.01 (job 270)"
-    assert admin.get("/api/home/job?ref=C270").json()["cost"] == 121000
+    assert admin.get("/api/home/job?ref=C270").json()["cost"] == 121100
     admin.patch(f"/api/documents/{bucket}", json={"project": None, "client": "Harbour Homes", "category": "materials_roofing"})
     jobs.refresh()
     assert admin.get("/api/home/inbox").json()["count"] == 2
@@ -129,11 +145,12 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
 
     # search: jobs by name, number or client; suppliers; invoices
     s = admin.get("/api/home/search?q=oak").json()
-    assert [j["code"] for j in s["jobs"]] == ["C270"] and s["suppliers"] == [] and len(s["invoices"]) == 4  # the three on the job and the one whose words name the site
+    assert [j["code"] for j in s["jobs"]] == ["C270"] and s["suppliers"] == [] and len(s["invoices"]) == 5  # the four on the job and the one whose words name the site
     assert [j["code"] for j in admin.get("/api/home/search?q=harbour").json()["jobs"]] == ["C238", "C270"]
     s = admin.get("/api/home/search?q=membrane").json()
     assert s["suppliers"][0]["name"] == "Membrane Supplies" and {i["number"] for i in s["invoices"]} >= {"C270 inv1"}
     assert admin.get("/api/home/search?q=").json() == {"jobs": [], "suppliers": [], "invoices": []}
+    assert admin.put("/api/admin/settings", json={"owner_first_name": ""}).status_code == 200 and admin.get("/api/home").json()["first_name"] is None  # no owner name: a plain greeting, never the login name
 
     # the thresholds are settings
     r = admin.put("/api/admin/settings", json={"status_gap_amber": 25, "status_gap_red": 40})

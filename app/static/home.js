@@ -88,18 +88,39 @@
         <div class="bar-block"><div class="bar-line"><span>Budget spent</span><b>${pct(j.spent_pct)}</b></div>${bar(j.spent_pct, j.status)}</div>
         <div class="bar-block"><div class="bar-line"><span>Work done</span><b>${pct(j.done_pct)}</b></div>${bar(j.done_pct, "")}</div>
       </div>
-      <div class="job-foot"><span>Cost so far <b>${eur(j.cost)}</b>${j.budget ? ` of ${eur(j.budget)}` : " · no cost budget"}</span><span>Forecast margin <b class="${j.status === "red" ? "neg" : ""}">${j.margin == null ? "—" : pct(j.margin)}</b></span></div>
+      <div class="job-foot"><span>Cost so far <b>${eur(j.cost)}</b>${j.budget ? ` of ${eur(j.budget)}` : " · no cost budget"}</span><span>${j.margin == null && j.quoted_margin != null ? "Budget margin" : "Forecast margin"} <b class="${j.status === "red" ? "neg" : ""}">${j.margin != null ? pct(j.margin) : j.quoted_margin != null ? pct(j.quoted_margin) : "—"}</b></span></div>
     </a>`;
   }
   function askCard(a) {
     const opts = a.options.map((o) => `<button type="button" class="btn" data-pick="${esc(o.job)}">${esc(o.name)}${o.code ? ` · ${esc(o.code)}` : ""}</button>`).join("");
-    const others = (state.home ? state.home.all_jobs : []).map((j) => `<option value="${esc(j.full_name)}">${esc(j.name)}${j.code ? ` · ${j.code}` : ""}${j.client ? ` (${esc(j.client)})` : ""}</option>`).join("");
     return `<div class="card ask-card" data-ask="${a.id}">
       <div class="ask-head"><span>${esc(a.supplier)}</span><span>${eur(a.amount, true)}</span></div>
-      <p>${esc(a.question)}${a.what && a.what !== "—" ? ` <span class="mute">(${esc(a.what)}, ${day(a.date)})</span>` : ""} <button type="button" class="link-btn small" data-view="${a.id}">See the invoice</button></p>
-      <div class="choices">${opts}<select data-other aria-label="Other job"><option value="">Other job…</option>${others}</select><button type="button" class="btn" data-overhead>It's an overhead</button></div>
+      <p>${esc(a.question)}${a.ref ? ` <span class="mute">Ref: ${esc(a.ref)}.</span>` : ""}${a.what && a.what !== "—" ? ` <span class="mute">${esc(a.what)}.</span>` : ""} <button type="button" class="link-btn small" data-view="${a.id}">See the invoice</button></p>
+      <div class="choices">${opts}<div class="other"><input type="search" data-other placeholder="Other job… type to search" aria-label="Other job" autocomplete="off"><div class="other-list" hidden></div></div><button type="button" class="btn" data-overhead>It's an overhead</button></div>
       <div class="done-line" hidden></div>
     </div>`;
+  }
+  // the "Other job…" box: type to search; the live jobs first, then this client's, then the rest (jobs finished over a year ago are not offered)
+  function pickerMatches(q, client) {
+    const ql = (q || "").trim().toLowerCase();
+    const all = state.pickerJobs || [];
+    const hit = (j) => !ql || `${j.name} ${j.code || ""} ${j.client || ""}`.toLowerCase().includes(ql) || `${j.name}${j.code || ""}`.toLowerCase().replace(/\s+/g, "").includes(ql.replace(/\s+/g, ""));
+    const mine = (j) => client && j.client && j.client.toLowerCase() === client.toLowerCase();
+    const groups = [["Live jobs", all.filter((j) => j.live && hit(j))], [client ? `${client}'s other jobs` : "This client's jobs", all.filter((j) => !j.live && mine(j) && hit(j))], ["Other jobs", all.filter((j) => !j.live && !mine(j) && hit(j))]];
+    return groups.filter((g) => g[1].length);
+  }
+  function bindPicker(card, client, onPick) {
+    const box = $("[data-other]", card), list = $(".other-list", card);
+    if (!box) return;
+    const show = () => {
+      const groups = pickerMatches(box.value, client);
+      list.innerHTML = groups.length ? groups.map(([title, js]) => `<div class="grp">${esc(title)}</div>${js.slice(0, 8).map((j) => `<button type="button" data-pick-other="${esc(j.full_name)}">${esc(j.name)}${j.code ? ` · ${esc(j.code)}` : ""}${j.client ? ` <span class="mute">${esc(j.client)}</span>` : ""}</button>`).join("")}`).join("") : `<div class="grp">No job matches</div>`;
+      list.hidden = false;
+    };
+    box.addEventListener("input", show); box.addEventListener("focus", show);
+    box.addEventListener("keydown", (e) => { if (e.key === "Escape") list.hidden = true; if (e.key === "Enter") { e.preventDefault(); const b = $("[data-pick-other]", list); b && b.dispatchEvent(new Event("mousedown")); } });
+    box.addEventListener("blur", () => setTimeout(() => { list.hidden = true; }, 150));
+    list.addEventListener("mousedown", (e) => { const b = e.target.closest("[data-pick-other]"); if (!b) return; e.preventDefault(); list.hidden = true; box.value = ""; onPick(b.dataset.pickOther, b.textContent.replace(/\s+/g, " ").trim()); });
   }
   function bindAsk(root, onDone) {
     $$("[data-ask]", root).forEach((card) => {
@@ -124,7 +145,7 @@
         } catch (e) { toast(e.message); }
       };
       $$("[data-pick]", card).forEach((b) => b.addEventListener("click", () => answer({ project: b.dataset.pick }, `Linked to ${b.textContent.trim()}`)));
-      $("[data-other]", card).addEventListener("change", (e) => { if (e.target.value) answer({ project: e.target.value }, `Linked to ${e.target.selectedOptions[0].textContent.trim()}`); });
+      bindPicker(card, item ? item.client : null, (job, label) => answer({ project: job }, `Linked to ${label}`));
       $("[data-overhead]", card).addEventListener("click", () => answer({ category: "overhead", project: null, client: null }, "Filed as an overhead"));
       $(`[data-view="${id}"]`, card).addEventListener("click", () => openDoc(id, item ? `${item.supplier} · ${eur(item.amount, true)}` : "", item ? item.web_link : null));
     });
@@ -151,7 +172,7 @@
   function what(d) { const s = (d.summary || "").split(/(?<=[.;])\s/)[0]; return s ? (s.length > 110 ? s.slice(0, 110) + "…" : s) : (d.category || "").replace(/_/g, " ") || "—"; }
 
   // ------------------------------------------------------------ pages
-  async function loadHome() { const q = periodQuery(); state.home = await api(`/api/home?${q}`); $("#navCount").hidden = !state.home.inbox_count; $("#navCount").textContent = state.home.inbox_count; return state.home; }
+  async function loadHome() { const q = periodQuery(); state.home = await api(`/api/home?${q}`); state.pickerJobs = state.home.all_jobs; $("#navCount").hidden = !state.home.inbox_count; $("#navCount").textContent = state.home.inbox_count; return state.home; }
 
   async function renderHome() {
     const h = await loadHome(); const t = h.tiles;
@@ -209,7 +230,7 @@
         <div class="card fig"><span class="label">Contract value</span><span class="big">${eur(j.contract)}</span></div>
         <a class="card fig" href="/invoices?job=${encodeURIComponent(j.full_name)}&title=${encodeURIComponent(j.name)}" data-link style="color:inherit"><span class="label">Cost so far</span><span class="big">${eur(j.cost)}</span><span class="small soft">${j.invoice_count} invoice${j.invoice_count === 1 ? "" : "s"}${j.budget ? ` · budget ${eur(j.budget)}` : ""}</span></a>
         <div class="card fig"><span class="label">Billed to client</span><span class="big">${eur(j.billed)}</span></div>
-        <div class="card fig ${j.status === "red" ? "red" : ""}"><span class="label">Forecast margin</span><span class="big">${j.margin == null ? "—" : pct(j.margin)}</span>${j.quoted_margin != null ? `<span class="small soft">budget margin ${pct(j.quoted_margin)}</span>` : ""}</div>
+        <div class="card fig ${j.status === "red" ? "red" : ""}"><span class="label">${j.margin == null && j.quoted_margin != null ? "Budget margin" : "Forecast margin"}</span><span class="big">${j.margin != null ? pct(j.margin) : j.quoted_margin != null ? pct(j.quoted_margin) : "—"}</span>${j.margin != null && j.quoted_margin != null ? `<span class="small soft">budget margin ${pct(j.quoted_margin)}</span>` : j.margin == null && j.quoted_margin != null ? `<span class="small soft">no forecast yet: the sheet's margin</span>` : ""}</div>
       </section>
       <section class="card" style="display:flex;flex-direction:column;gap:16px">
         <h2 style="font-size:18px">Spend against progress</h2>
@@ -245,7 +266,7 @@
 
   async function renderInbox() {
     const r = await api("/api/home/inbox");
-    state.inboxItems = r.items;
+    state.inboxItems = r.items; state.pickerJobs = r.jobs || state.pickerJobs || [];
     if (!state.home) await loadHome();
     $("#navCount").hidden = !r.count; $("#navCount").textContent = r.count;
     $("#app").innerHTML = `
