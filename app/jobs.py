@@ -116,7 +116,23 @@ def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]], fuzzy: bool 
             continue
         if jw <= words or (len(words) >= 2 and words <= jw) or (fuzzy and all(close_word(w, words) for w in jw)):
             hits.append(key)
-    return hits[0] if len(hits) == 1 else None
+    if len(hits) != 1:
+        return None
+    key = hits[0]
+    elsewhere = place_words(jobs, key)
+    if all(w in elsewhere for w in jobs[key].get("words") or set()):
+        return None  # "Navan" alone, when another job's address is in Navan too: the word names neither job
+    return key
+
+
+def place_words(jobs: dict[str, dict[str, Any]], key: str) -> set[str]:
+    """The words of every other job's name, address and client's name: a word among them is no way to tell this
+    job apart ("Navan" when one job is named for the town and another job's site is in it)."""
+    out: set[str] = set()
+    for k, j in jobs.items():
+        if k != key:
+            out |= (j.get("words") or set()) | (j.get("place") or set())
+    return out
 
 
 def other_clients_client(line: str | None, job_dir: dict[str, dict[str, Any]], key: str) -> bool:
@@ -176,13 +192,14 @@ def site_hits(text: str | None, jobs: dict[str, dict[str, Any]] | None) -> list[
 
 def unique_words(job_dir: dict[str, dict[str, Any]]) -> dict[str, str]:
     """{word: job key} for the words (five letters or more) that belong to one job's description alone: "riverside"
-    names its job on its own; "barracks", on two jobs, names neither."""
+    names its job on its own; "barracks", on two jobs, names neither, nor does a word of one job's name that is in
+    another job's address or client's name ("Navan" when another job's site is in Navan)."""
     owners: dict[str, set[str]] = {}
     for key, j in job_dir.items():
-        for w in j.get("words") or set():
+        for w in (j.get("words") or set()) | (j.get("place") or set()):
             if len(w) >= 5 and w.isalpha():
                 owners.setdefault(w, set()).add(key)
-    return {w: next(iter(ks)) for w, ks in owners.items() if len(ks) == 1}
+    return {w: next(iter(ks)) for w, ks in owners.items() if len(ks) == 1 and w in (job_dir[next(iter(ks))].get("words") or set())}
 
 
 def job_of_line(line: str, job_dir: dict[str, dict[str, Any]], uniq: dict[str, str] | None = None) -> str | None:
@@ -242,7 +259,7 @@ def line_split_why(text: str | None, total: float | None, net: float | None, job
     sums: dict[str, float] = {}
     order: list[str] = []
     section: str | None = None
-    for line in _paired_lines([ln for ln in text.splitlines() if not _not_a_job_line(ln)], job_dir, uniq):
+    for line in [ln for ln in _paired_lines(text.splitlines(), job_dir, uniq) if not _not_a_job_line(ln)]:
         v = textract.line_amount(line)
         if v is not None and (abs(v) < 1 or (not re.search(r"[.,]\d{1,2}\s*(?:€|£|eur)?\s*\|*\s*$|\d[.,]\d{3}", line.rstrip(" |"), re.I) and abs(v) < 100)):
             v = None
@@ -296,22 +313,27 @@ _FOOT_LINE = re.compile(r"\b(?:gross\s+pay|total\s+payable|amount\s+payable|bala
 
 _ONLY_FIGURES = re.compile(r"[\d.,\-€£$%x×*|:/\s]|\b(?:eur|euro|gbp|nr|no|qty|hrs?|hours?|each|pcs?|units?)\b", re.I)
 _QTY = re.compile(r"(?:\bx\s*(\d+)\b|\b(\d+)\s*(?:nr|no|x|pcs?|units?|each)\b)", re.I)
+_DATE_LINE = re.compile(r"^\s*\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\s*$")
+_FOOT_TEXT = re.compile(r"\b(?:thank|thanks|regards|payment|payments|due|terms|please|signed|signature|yours|sincerely|bank|cheque|transfer|paid|within|days|contact|queries|query|question|questions|e&oe|errors|omissions)\b", re.I)
 
 
 def _paired_lines(lines: list[str], job_dir: dict[str, dict[str, Any]], uniq: dict[str, str]) -> list[str]:
     """A PDF whose text comes out column by column — the amounts first ("8.986,00€ 8.986,00€", "650,00€ 2.600,00€"),
-    the descriptions after ("… x 4nr dormers", "… High Roof PVC") — read as rows again: each amount-only line is
-    paired with a description that follows, by the quantity when the line's unit price and total give one and a
-    description carries it ("x 4nr"), else in order. Lines read as rows already are returned as they are."""
-    amount_only = [i for i, ln in enumerate(lines) if ln.strip() and _ONLY_FIGURES.sub("", ln) == "" and re.search(r"\d", ln)]
+    the descriptions after ("… x 4nr dormers", "… High Roof PVC"), even past the sheet's own Gross Pay line and its
+    closing words — read as rows again: each amount-only line is paired with a description that follows, by the
+    quantity when the line's unit price and total give one and a description carries it ("x 4nr"), else in order.
+    A date, the sheet's own total line and lines such as "Thank you for your business" are neither amount nor
+    description. Lines read as rows already are returned as they are."""
+    from . import textract
+    amount_only = [i for i, ln in enumerate(lines) if ln.strip() and _ONLY_FIGURES.sub("", ln) == "" and re.search(r"\d", ln)
+                   and not _DATE_LINE.match(ln) and not _not_a_job_line(ln) and textract.line_amount(ln) is not None]
     if len(amount_only) < 2:
         return lines
-    from . import textract
     first = amount_only[0]
-    descs = [i for i, ln in enumerate(lines) if i > first and i not in amount_only and textract.line_amount(ln) is None and len(site_words(ln)) >= 1]
+    descs = [i for i, ln in enumerate(lines) if i > first and i not in amount_only and textract.line_amount(ln) is None and len(site_words(ln)) >= 1
+             and not _not_a_job_line(ln) and not _FOOT_TEXT.search(ln)]  # anywhere after the first amount; the sheet's own total and its closing words are no description
     if len(descs) < 2:
         return lines
-    descs = descs[:len(amount_only)]
     # the quantity each amount line implies (total / unit price, a whole number) and each description carries
     def qty_of_amounts(ln: str) -> int | None:
         vals = [textract._amount(m.group(1)) for m in re.finditer(textract._AMT, ln)]
@@ -333,11 +355,13 @@ def _paired_lines(lines: list[str], job_dir: dict[str, dict[str, Any]], uniq: di
             match = [j for j in descs if dq[j] == q and j not in pairing.values()]
             if len(match) == 1:
                 pairing[i] = match[0]
-    for i in amount_only:  # the rest in order
+    for i in amount_only:  # the rest in order: the first descriptions still free, as many as there are amounts
         if i not in pairing:
             left = [j for j in descs if j not in pairing.values()]
             if left:
                 pairing[i] = left[0]
+    if len(pairing) < 2:
+        return lines
     used = set(pairing.values())
     out = []
     for i, ln in enumerate(lines):
@@ -498,6 +522,8 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 j["sheet"], j["_sheet_year"] = row, year
         elif not year and d.get("doc_type") == "other" and raw:  # the Retention sheet's row
             j["retention"] = {"sheet": raw.get("sheet"), "note": raw.get("note"), **{k: raw.get(k) for k in RETENTION_FIGURES if raw.get(k) is not None}}
+        if raw.get("address"):  # the job sheet's line under the site: the development or the town
+            j["place"] = (j.get("place") or set()) | site_words(raw["address"])
         rank = 2 if d.get("model") == jobtable.MODEL else 1  # the Retention sheet's wording and Client column over a job sheet's (whose "customer" is the site)
         if d.get("doc_type") == "other" and not year and rank > j["_named"]:  # the Retention sheet (or, failing it, a job sheet) names the job
             j["name"], j["_named"] = d["project"], rank
@@ -519,6 +545,7 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         j["code"] = code
         words = site_words(description) - site_words(j.get("client"))  # the client's name is on every invoice to it: never a site word
         j["words"] = words if words and len(description) >= 6 else set()
+        j["place"] = ((j.get("place") or set()) | site_words(j.get("client"))) - words  # where else the job's words may come from: its address, its client's name
         if code:
             seen[code] = None if code in seen and seen[code] != j["key"] else j["key"]
     for j in jobs.values():

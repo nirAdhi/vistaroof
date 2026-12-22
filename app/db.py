@@ -941,7 +941,7 @@ EDITABLE_FIELDS = {
 
 
 MANUAL_MODEL = "manual"  # ``documents.model`` for figures typed in by a person (a file no reader could read)
-SCAN_VERSION = 19  # the text pass the source cards count stale rows against: kept equal to sync.SCAN_VERSION (a test checks)
+SCAN_VERSION = 20  # the text pass the source cards count stale rows against: kept equal to sync.SCAN_VERSION (a test checks)
 SHEET_SEP = "#sheet:"  # source_id of a sheet document = "<file id>#sheet:<sheet name>" (textract.sheet_ref / split_ref)
 
 

@@ -1167,3 +1167,44 @@ def test_a_pdf_read_amounts_first_is_paired_back_into_rows_and_a_site_spelt_a_li
     assert jobs.close_word("mochta", {"mochas"}) and jobs.close_word("castleknock", {"castelknock"}) and not jobs.close_word("park", {"part"})
     two = {**jd, "c279": {"key": "c279", "name": "Millfield Trim (job 279)", "words": {"millfield", "trim"}, "code": None, "client": "Pinecroft Builders"}}
     assert jobs.job_of_line("Milfield dormers", two) is None
+
+
+def test_a_pdfs_descriptions_past_the_gross_pay_line_and_its_closing_words_still_pair_with_the_amounts():
+    """The amounts first, then the sheet's own total, a date, "Thank you for your business", "Payment due within 7
+    days", and only then the descriptions: the pairing reaches them, and the footer lines are no description."""
+    from app import jobs
+    jd = {"c274": {"key": "c274", "name": "St Fintan's Lodge (job 274)", "words": {"fintan", "lodge"}, "code": None, "client": "Oakfield Developments"},
+          "c278": {"key": "c278", "name": "Millfield Navan (job 278)", "words": {"millfield", "navan"}, "code": None, "client": "Pinecroft Builders"}}
+    text = ("Invoice 12\nDate 12.07.2026\n8.986,00€ 8.986,00€\n650,00€ 2.600,00€\nGross Pay 11.586,00€\nThank You for your Business\n"
+            "Payment due within 7 days\n12.07.2026\nMillfield Navan x 4nr dormers\nSt. Fintas Lodge - High Roof PVC\nIBAN IE12 BANK 9000 0000 2013 4671\n")
+    parts, why = jobs.line_split_why(text, 11586.0, 11586.0, jd)
+    assert why is None and parts == [{"site": "St Fintan's Lodge (job 274)", "amount": 8986.0, "job": "c274"}, {"site": "Millfield Navan (job 278)", "amount": 2600.0, "job": "c278"}]
+    # no quantity to go by: in order, the closing words skipped
+    text = "8.986,00€ 8.986,00€\n2.600,00€ 2.600,00€\nGross Pay 11.586,00€\nThank You for your Business\nSt. Fintas Lodge - High Roof PVC\nMillfield Navan dormers\n"
+    assert [p["job"] for p in jobs.line_split(text, 11586.0, 11586.0, jd)] == ["c274", "c278"]
+    # one description only after the amounts: nothing is guessed
+    assert jobs.line_split("8.986,00€ 8.986,00€\n2.600,00€ 2.600,00€\nThank You for your Business\nMillfield Navan dormers\n", 11586.0, 11586.0, jd) is None
+
+
+def test_a_place_word_shared_by_two_jobs_names_or_addresses_names_neither():
+    """"Navan" is in one job's name and in another job's address (the job sheet's line under the site) or client's
+    name: a line carrying the word alone goes to "other lines"; the full name still names its job."""
+    from app import jobs
+    jd = {"c221": {"key": "c221", "name": "Clonmore Navan (job 221)", "words": {"clonmore", "navan"}, "code": None, "client": "Oakfield Developments"},
+          "c260": {"key": "c260", "name": "Boyne Weir (job 260)", "words": {"boyne", "weir"}, "place": {"navan"}, "code": None, "client": "Pinecroft Builders"}}
+    assert jobs.job_of_line("Day work Navan 2 men 480.00", jd) is None
+    assert jobs.job_of_line("Clonmore Navan 2 men 480.00", jd) == "c221" and jobs.job_of_line("Boyne weir 1 man 240.00", jd) == "c260"
+    assert "navan" not in jobs.unique_words(jd) and jobs.unique_words(jd)["clonmore"] == "c221"
+    # a job named for the town alone, the town being another job's address: the word names neither
+    one = {**jd, "c221": {**jd["c221"], "name": "Navan (job 221)", "words": {"navan"}}}
+    assert jobs.job_of_line("Day work Navan 2 men 480.00", one) is None
+    text = "Invoice 05\nDay work Clonmore Navan 2 men 480.00\nDay work Boyne Weir 1 man 240.00\nDay work Navan 2 men 960.00\nGross Pay 1680.00"
+    assert jobs.line_split(text, 1680.0, 1680.0, jd) == [{"site": "Clonmore Navan (job 221)", "amount": 480.0, "job": "c221"}, {"site": "Boyne Weir (job 260)", "amount": 240.0, "job": "c260"}, {"site": "other lines", "amount": 960.0}]
+    # the directory takes the place words from the job sheet's address and the client's name
+    jd2 = jobs.directory([
+        {"id": 1, "model": "jobtable", "project": "Clonmore Navan (job 221)", "counterparty": "Oakfield Developments", "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": "C221", "sheet": "Retention"}},
+        {"id": 2, "model": "jobsheet", "project": "Boyne Weir (job 260)", "counterparty": "Boyne Weir", "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": "C260", "site": "Boyne Weir", "address": "Boyne Weir, Navan, Co. Meath", "invoices": [], "valuations": [], "contract": {}}},
+        {"id": 3, "model": "jobtable", "project": "Riverside Apartments (job 262)", "counterparty": "Navan Homes Ltd", "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": "C262", "sheet": "Retention"}},
+    ])
+    assert jd2["260"]["place"] >= {"navan", "meath"} and "navan" in jd2["262"]["place"] and jd2["221"]["place"] == {"oakfield", "developments"}
+    assert jobs.job_of_line("Day work Navan 2 men 480.00", jd2) is None and jobs.job_of_line("Riverside 2 men 480.00", jd2) == "262"
