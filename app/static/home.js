@@ -91,6 +91,32 @@
       <div class="job-foot"><span>Cost so far <b>${eur(j.cost)}</b>${j.budget ? ` of ${eur(j.budget)}` : " · no cost budget"}</span><span>${j.margin == null && j.quoted_margin != null ? "Budget margin" : "Forecast margin"} <b class="${j.status === "red" ? "neg" : ""}">${j.margin != null ? pct(j.margin) : j.quoted_margin != null ? pct(j.quoted_margin) : "—"}</b></span></div>
     </a>`;
   }
+  // the live jobs by client: the worst status first, then the biggest cost; a client with one live job is a link to that job
+  const RANK = { red: 0, amber: 1, green: 2, none: 3 };
+  const clientName = (c) => c || "No client";
+  function byClient(live, finished) {
+    const groups = new Map();
+    const add = (name) => { if (!groups.has(name)) groups.set(name, { client: name, jobs: [], finished: [], cost: 0, worst: 3 }); return groups.get(name); };
+    for (const j of live) { const g = add(clientName(j.client)); g.jobs.push(j); g.cost += j.cost || 0; g.worst = Math.min(g.worst, RANK[j.status] ?? 3); }
+    for (const j of (finished || [])) add(clientName(j.client)).finished.push(j);
+    return [...groups.values()].sort((a, b) => (b.jobs.length > 0) - (a.jobs.length > 0) || a.worst - b.worst || b.cost - a.cost || a.client.localeCompare(b.client));
+  }
+  const dots = (jobs) => ["red", "amber", "green"].map((s) => { const n = jobs.filter((j) => j.status === s).length; return n ? `<span><i class="dot ${s}"></i>${n}</span>` : ""; }).join("");
+  const arrow = `<svg class="arrow" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  function clientRow(g) {
+    if (g.jobs.length === 1) {  // one live job: the job's name on the row, the row opens the job
+      const j = g.jobs[0];
+      return `<a class="card client-row one" href="${jobHref(j)}" data-link>
+        <span class="who"><b>${esc(g.client)}</b><span class="small">${esc(j.name)}${j.code ? ` · ${esc(j.code)}` : ""}</span></span>
+        <span class="sum">${pill(j)}<span class="small">Cost so far <b>${eur(j.cost)}</b></span>${arrow}</span></a>`;
+    }
+    return `<details class="card client-row">
+      <summary><span class="who"><b>${esc(g.client)}</b><span class="small">${g.jobs.length} live jobs</span></span>
+        <span class="sum"><span class="dots">${dots(g.jobs)}</span><span class="small">Cost so far <b>${eur(g.cost)}</b></span>${arrow}</span></summary>
+      <div class="client-jobs">${g.jobs.map(jobCard).join("")}</div>
+    </details>`;
+  }
+  const finishedItem = (j) => `<a class="item" href="${jobHref(j)}" data-link><span><b>${esc(j.name)}</b> <span class="small">${esc([j.client, j.code].filter(Boolean).join(" · "))}</span></span><span>Cost ${eur(j.cost)}${j.contract ? ` · contract ${eur(j.contract)}` : ""}</span></a>`;
   function askCard(a) {
     const opts = a.options.map((o) => `<button type="button" class="btn" data-pick="${esc(o.job)}">${esc(o.name)}${o.code ? ` · ${esc(o.code)}` : ""}</button>`).join("");
     return `<div class="card ask-card" data-ask="${a.id}">
@@ -176,6 +202,8 @@
 
   async function renderHome() {
     const h = await loadHome(); const t = h.tiles;
+    const attention = h.jobs.filter((j) => j.status === "red" || j.status === "amber");  // over budget first, then watch (the API's order)
+    const groups = byClient(h.jobs);
     const app = $("#app");
     app.innerHTML = `
       <div class="head"><div><h1>${greeting()}${h.first_name ? `, ${esc(h.first_name)}` : ""}</h1><p class="soft" style="margin:6px 0 0">Your jobs at a glance, ${today()}</p></div>${periodHtml()}</div>
@@ -187,8 +215,9 @@
       </section>
       <div class="cols">
         <section class="main-col">
-          <div class="row"><h2>Live jobs</h2><div class="legend"><span><i class="dot green"></i>On track</span><span><i class="dot amber"></i>Watch</span><span><i class="dot red"></i>Over budget</span></div></div>
-          ${h.jobs.length ? h.jobs.map(jobCard).join("") : `<div class="card empty">No live jobs: nothing on the latest turnover sheet is still to bill, and no supplier invoice came in the last three months.</div>`}
+          <div class="row"><h2>Needs attention</h2><div class="legend"><span><i class="dot green"></i>On track</span><span><i class="dot amber"></i>Watch</span><span><i class="dot red"></i>Over budget</span></div></div>
+          ${attention.length ? attention.map(jobCard).join("") : `<div class="card empty">${h.jobs.length ? "Every live job is on track." : "No live jobs: nothing on the latest turnover sheet is still to bill, and no supplier invoice came in the last three months."}</div>`}
+          ${groups.length ? `<h2 style="margin-top:8px">Clients</h2>${groups.map(clientRow).join("")}` : ""}
           ${h.finished.length ? `<a class="link-btn" href="/jobs" data-link>All jobs, ${h.finished.length} finished included</a>` : ""}
         </section>
         <aside class="side-col">
@@ -204,16 +233,32 @@
     bindPeriod(); bindAsk(app, (delta) => { h.inbox_count += delta; h.tiles.decisions += delta; $$(".tile")[3].querySelector(".big").textContent = h.tiles.decisions; $("#navCount").textContent = h.inbox_count; $("#navCount").hidden = !h.inbox_count; });
   }
 
+  // Jobs: by client (the default, remembered) or every job in one list
+  function jobsView() { try { return localStorage.getItem("home.jobsView") === "all" ? "all" : "client"; } catch (_) { return "client"; } }
+  function clientBlock(g) {
+    const finished = g.finished.length ? `<details class="finished-inline"><summary>${arrow}${g.finished.length} finished job${g.finished.length === 1 ? "" : "s"}</summary><div class="card list">${g.finished.map(finishedItem).join("")}</div></details>` : "";
+    if (!g.jobs.length) return `<section class="client-block"><div class="client-head"><b>${esc(g.client)}</b><span class="small mute">no live job</span></div>${finished}</section>`;
+    if (g.jobs.length === 1) return `<section class="client-block">${clientRow(g)}${finished}</section>`;  // the client's row is the job's link
+    return `<section class="client-block">
+      <div class="client-head"><span><b>${esc(g.client)}</b> <span class="small">${g.jobs.length} live jobs</span></span><span class="dots">${dots(g.jobs)}</span></div>
+      ${g.jobs.map(jobCard).join("")}${finished}</section>`;
+  }
   async function renderJobs(params) {
     const h = state.home || await loadHome();
     const risk = params.get("risk") === "1";
+    const view = jobsView();
     const live = risk ? h.jobs.filter((j) => j.status === "red" || j.status === "amber") : h.jobs;
+    const groups = byClient(live, risk ? [] : h.finished);
     $("#app").innerHTML = `
-      <div class="head"><div><h1>Jobs</h1><p class="soft" style="margin:6px 0 0">${h.jobs.length} live, ${h.finished.length} finished. Figures to date.</p></div></div>
+      <div class="head"><div><h1>Jobs</h1><p class="soft" style="margin:6px 0 0">${h.jobs.length} live, ${h.finished.length} finished. Figures to date.</p></div>
+        <div class="seg" role="group" aria-label="Group jobs"><button type="button" class="${view === "client" ? "active" : ""}" data-view="client">By client</button><button type="button" class="${view === "all" ? "active" : ""}" data-view="all">All jobs</button></div></div>
       <div class="chips"><button type="button" class="chip ${risk ? "" : "active"}" data-chip="all">All live jobs</button><button type="button" class="chip ${risk ? "active" : ""}" data-chip="risk">Watch and over budget</button></div>
-      <section class="main-col">${live.length ? live.map(jobCard).join("") : `<div class="card empty">${risk ? "No job is at risk." : "No live jobs."}</div>`}</section>
-      ${h.finished.length ? `<section><h2 style="margin-bottom:10px">Finished jobs</h2><div class="card list">${h.finished.map((j) => `<a class="item" href="${jobHref(j)}" data-link><span><b>${esc(j.name)}</b> <span class="small">${esc([j.client, j.code].filter(Boolean).join(" · "))}</span></span><span>Cost ${eur(j.cost)}${j.contract ? ` · contract ${eur(j.contract)}` : ""}</span></a>`).join("")}</div></section>` : ""}`;
+      ${view === "client"
+        ? `<section class="main-col">${groups.length ? groups.map(clientBlock).join("") : `<div class="card empty">${risk ? "No job is at risk." : "No jobs."}</div>`}</section>`
+        : `<section class="main-col">${live.length ? live.map(jobCard).join("") : `<div class="card empty">${risk ? "No job is at risk." : "No live jobs."}</div>`}</section>
+      ${h.finished.length && !risk ? `<section><h2 style="margin-bottom:10px">Finished jobs</h2><div class="card list">${h.finished.map(finishedItem).join("")}</div></section>` : ""}`}`;
     $$("[data-chip]").forEach((c) => c.addEventListener("click", () => go(c.dataset.chip === "risk" ? "/jobs?risk=1" : "/jobs")));
+    $$("[data-view]").forEach((b) => b.addEventListener("click", () => { try { localStorage.setItem("home.jobsView", b.dataset.view); } catch (_) { /* ignore */ } renderJobs(params); }));
   }
 
   async function renderJob(ref) {
