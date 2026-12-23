@@ -1,9 +1,9 @@
 """The client view: Home, a job's page, the inbox, search and the PDF report, from stored documents only."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
-from app import db, home, jobs
+from app import analytics, db, home, jobs
 from app.sources import FileMeta
 
 
@@ -224,3 +224,84 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
         r = admin.get(path)
         assert r.status_code == 200 and "home.js" in r.text, path
     assert "app.js" in admin.get("/ledger").text and admin.get("/admin").status_code == 200 and "admin.js" in admin.get("/admin").text
+
+
+def test_two_documents_with_different_numbers_are_never_duplicates_and_the_same_number_counts_once(admin, fresh_db):
+    """A supplier's two credits on one day for the same amount, against two different invoices, are two credits: a
+    reliably read document number decides, and the date, the amount or the file size only when a number is missing or
+    unreliable. The same number filed twice counts once. The report lists every document the rule now counts
+    differently."""
+    y = date.today().year
+    sup, job = "Membrane Supplies", "Oak Drive (job 150)"
+    _record("C150", job, "Riverside Developments", y, 100000, 20)
+    a = _invoice("C150 50001.pdf", sup, 14000, f"{y}-11-02", document_number="50001")
+    b = _invoice("C150 50002.pdf", sup, 14000, f"{y}-11-03", document_number="50002")  # another invoice: the same amount and file size, another number
+    c = _invoice("C150 60001.pdf", sup, 11000, f"{y}-12-16", document_number="60001", doc_type="credit_note", sign=-1)  # a credit against the first
+    d = _invoice("C150 60002.pdf", sup, 11000, f"{y}-12-16", document_number="60002", doc_type="credit_note", sign=-1)  # a credit against the second: same day, same amount, same size
+    a2 = _invoice("C150 50001 again.pdf", sup, 14000, f"{y}-11-02", document_number="50001")  # the first invoice filed in a second folder
+    jobs.refresh()
+    by = {x["id"]: x for x in analytics._drop_same_numbers(db.all_done_documents())}
+    assert by[a2]["duplicate_of"] == a and "duplicate_number" in by[a2]["flags"]
+    assert not any(by[i].get("duplicate_of") for i in (a, b, c, d))
+    page = admin.get("/api/home/invoices", params={"from": f"{y}-11-01", "to": f"{y}-12-31"}).json()
+    assert (page["count"], page["total"]) == (4, 6000.0)  # 2 × 14,000 less 2 × 11,000, the second copy counted once
+    assert admin.get("/api/home/job?ref=C150").json()["cost"] == 6000.0 and all(r["job_ref"] == "150" for r in page["rows"])
+    changes = admin.get("/api/admin/rule-changes").json()["duplicates"]
+    assert [(r["id"], r["number"], r["amount"], r["job"], r["before"], r["after"]) for r in changes] == [
+        (b, "50002", 14000.0, job, f"not counted: duplicate of #{a} (same file name, date or size and amount)", "counted"),
+        (d, "60002", 11000.0, job, f"not counted: duplicate of #{c} (same file name, date or size and amount)", "counted")]
+    # a number that is the amount, a date or too short is no number: the date and amount then decide
+    e = _invoice("C150 stmt.pdf", sup, 900, f"{y}-12-01", document_number="900.00")
+    e2 = _invoice("C150 stmt again.pdf", sup, 900, f"{y}-12-01", document_number=f"01/12/{y}")
+    e3 = _invoice("C150 stmt third.pdf", sup, 900, f"{y}-12-01", document_number="77")
+    by = {x["id"]: x for x in analytics._drop_same_numbers(db.all_done_documents())}
+    assert by[e2]["duplicate_of"] == e and by[e3]["duplicate_of"] == e and "duplicate_file" in by[e2]["flags"]
+    assert analytics._reliable_number({"document_number": "INVOICE No. 60001"}) == "60001"
+    assert analytics._reliable_number({"document_number": "SPI-123456"}) == "spi-123456"
+    for bad in ("77", f"16/12/{y}", f"{y}-12-16", "none", "n/a", ""):
+        assert analytics._reliable_number({"document_number": bad}) is None, bad
+    assert analytics._reliable_number({"document_number": "11000.00", "net_amount": 11000.0}) is None
+    assert analytics._reliable_number({"document_number": "11000", "net_amount": 9000.0}) == "11000"
+
+
+def test_live_or_finished_by_the_latest_sheet_and_the_recent_invoices_with_the_before_after_report(admin, fresh_db):
+    """Live: on the latest year's sheet with nothing billed yet (still to start, or started on costs), or with the
+    sheet's cells short of the contract, or a supplier invoice in the last three months. Finished: absent from the
+    latest sheet, or billed out but for a few per cent that next year's cells cover, with no recent invoice. The report
+    lists every job the rules now place or label differently."""
+    y = date.today().year
+    old = (date.today() - timedelta(days=200)).isoformat()  # an invoice older than three months
+    _record("C282", "New Rise (job 282)", "Harbour Homes", y + 1, 150000, 25)  # nothing billed, no invoice: live, Not started
+    _billed("New Rise (job 282)", f"{y + 1}-02", 150000)  # next year's cells are projections
+    _record("C285", "Oak Drive (job 285)", "Harbour Homes", y + 1, 200000, 25)  # nothing billed, invoices older than three months: live, started
+    _billed("Oak Drive (job 285)", f"{y + 1}-03", 200000)
+    _invoice("C285 a.pdf", "Membrane Supplies", 9000, old, "Oak Drive (job 285)")
+    _record("C214", "Mill Lane (job 214)", "Riverside Developments", y + 1, 100000, 25)  # 98% billed, the rest on next year's sheet, no recent invoice: finished
+    _billed("Mill Lane (job 214)", f"{y - 1}-06", 98000)
+    _billed("Mill Lane (job 214)", f"{y + 1}-01", 2000)
+    _invoice("C214 a.pdf", "Membrane Supplies", 60000, f"{y - 1}-05-10", "Mill Lane (job 214)")
+    _record("C155", "Old Yard (job 155)", "Riverside Developments", y - 1, 50000, 20)  # an old sheet only, 90% billed, no recent invoice: finished
+    _billed("Old Yard (job 155)", f"{y - 1}-04", 45000)
+    _invoice("C155 a.pdf", "Membrane Supplies", 30000, f"{y - 1}-03-10", "Old Yard (job 155)")
+    _record("C290", "Harbour View (job 290)", "Harbour Homes", y + 1, 120000, 25)  # a third billed, nothing projected for the rest: live as before
+    _billed("Harbour View (job 290)", f"{y - 1}-09", 40000)
+    jobs.refresh()
+    h = admin.get("/api/home").json()
+    live = {j["code"]: j for j in h["jobs"]}
+    finished = {j["code"]: j for j in h["finished"]}
+    assert set(live) == {"C282", "C285", "C290"} and set(finished) == {"C214", "C155"}
+    assert live["C282"]["status"] == "not_started" and live["C285"]["status"] == "green" and live["C285"]["cost"] == 9000
+    assert "cannot be measured" in live["C285"]["sentence"]
+    assert (live["C282"]["wih"], live["C285"]["wih"], live["C290"]["wih"]) == (150000, 200000, 80000)
+    assert h["tiles"]["work_in_hand"] == 150000 + 200000 + 80000 and h["tiles"]["live_jobs"] == 3  # the finished ones count nothing
+    changes = admin.get("/api/admin/rule-changes").json()["jobs"]
+    by = {r["code"]: r for r in changes}
+    assert set(by) == {"C282", "C285", "C290"}  # C214 and C155 are finished under both rules, with the same label
+    assert (by["C282"]["before"], by["C282"]["after"]) == ({"live": False, "status": "On track"}, {"live": True, "status": "Not started"})
+    assert (by["C285"]["before"], by["C285"]["after"]) == ({"live": False, "status": "On track"}, {"live": True, "status": "On track"})
+    assert (by["C285"]["billed"], by["C285"]["cost"], by["C285"]["invoices"], by["C285"]["last_invoice_month"]) == (0.0, 9000, 1, old[:7])
+    assert (by["C290"]["before"], by["C290"]["after"]) == ({"live": True, "status": "On track"}, {"live": True, "status": "Costs incomplete"})
+    assert by["C290"]["sheet_cells_short_of_contract"] == 80000
+    assert home.is_live({"sheet_year": y + 1, "wih": 0.0, "billed_to_client": 0.0, "months": []}, y + 1, f"{y}-09")
+    assert not home.is_live({"sheet_year": y + 1, "wih": 0.0, "billed_to_client": 98000.0, "months": []}, y + 1, f"{y}-09")
+    assert not home.is_live({"sheet_year": y - 1, "wih": 5000.0, "billed_to_client": 45000.0, "months": []}, y + 1, f"{y}-09")

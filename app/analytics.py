@@ -395,15 +395,35 @@ def _dup_number(number: Any) -> str:
     return re.sub(r"\s+", "", n)
 
 
-def _drop_same_numbers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One supplier, one invoice, one cost, whatever the folder: a second document from the same supplier (name
-    variants being one) with the same number (3+ characters, "INVOICE No." and the like stripped), or the same file
-    name and amount, or the same date and amount, or the same file size and amount, is the same invoice filed twice.
-    It is marked a duplicate of the one kept and counts nowhere, flagged ``duplicate_number`` (the number) or
-    ``duplicate_file`` (the rest) so it can be seen in the Documents list. The one kept is the hand-edited one, else
-    the one read first (the lowest id). A hand-edited row is never marked (looked at), and one whose ``duplicate_of``
-    was set or cleared by hand stands as set."""
-    seen: dict[tuple[str, ...], int] = {}
+_DATE_LIKE = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$")
+
+
+def _reliable_number(d: dict[str, Any]) -> str | None:
+    """The document number as a key when the reader read one worth trusting: three or more characters once "INVOICE
+    No." and the like are stripped, with a digit in it, not a date and not the invoice's own amount (a reader that put
+    the date or the total in the number box read no number at all)."""
+    n = _dup_number(d.get("document_number"))
+    if len(n) < 3 or not any(ch.isdigit() for ch in n) or _DATE_LIKE.match(n):
+        return None
+    digits = re.sub(r"\D", "", n)
+    for amount in (d.get("net_amount"), d.get("total")):
+        if amount and digits and digits == re.sub(r"\D", "", f"{abs(float(amount)):.2f}"):
+            return None
+    return n
+
+
+def _drop_same_numbers(docs: list[dict[str, Any]], trust_numbers: bool = True) -> list[dict[str, Any]]:
+    """One supplier, one invoice, one cost, whatever the folder. A second document from the same supplier (name
+    variants being one) with the same reliably read number is the same invoice filed twice: it is marked a duplicate of
+    the one kept and counts nowhere, flagged ``duplicate_number``. Two documents with different reliable numbers are
+    never duplicates, whatever their date, amount or file size: a supplier issues two credits on one day for the same
+    amount against two invoices. Only when a number is missing or unreliable (see ``_reliable_number``) on either side
+    does the same file name, date or file size with the same amount make a duplicate, flagged ``duplicate_file``. The
+    one kept is the hand-edited one, else the one read first (the lowest id). A hand-edited row is never marked (looked
+    at), and one whose ``duplicate_of`` was set or cleared by hand stands as set. ``trust_numbers=False`` is the rule
+    before 2026-12-24 (any matching key, a number or not), kept for the before/after report only."""
+    by_number: dict[tuple[str, str], int] = {}
+    by_file: dict[tuple[str, ...], tuple[int, bool]] = {}  # key -> (id kept, that document had a reliable number)
     marked: dict[int, dict[str, Any]] = {}
     for d in sorted(docs, key=lambda d: (not d.get("overridden"), d["id"])):  # the hand-edited first, then the oldest: they are kept
         if d.get("model") in jobs.SHEET_MODELS or d.get("treatment") not in ("expense", "revenue") or d.get("duplicate_of"):
@@ -411,26 +431,59 @@ def _drop_same_numbers(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         sup = jobs.canon_supplier(d.get("counterparty"))
         if not sup:
             continue
-        number = _dup_number(d.get("document_number"))
+        number = _reliable_number(d) if trust_numbers else (_dup_number(d.get("document_number")) or None)
+        if number is not None and len(number) < 3:
+            number = None
         net = round(abs(float(d.get("net_amount") or 0)), 2)
         name = str(d.get("name") or "").strip().lower()
-        keys: list[tuple[str, ...]] = []
-        if len(number) >= 3:
-            keys.append(("number", sup, number))
+        file_keys: list[tuple[str, ...]] = []
         if net:
             if name:
-                keys.append(("file", sup, name, str(net)))
+                file_keys.append(("file", sup, name, str(net)))
             if d.get("issue_date"):
-                keys.append(("date", sup, str(d["issue_date"]), str(net)))
+                file_keys.append(("date", sup, str(d["issue_date"]), str(net)))
             if d.get("size"):
-                keys.append(("size", sup, str(d["size"]), str(net)))
-        hit = next((k for k in keys if k in seen), None)
+                file_keys.append(("size", sup, str(d["size"]), str(net)))
+        hit: tuple[int, str] | None = None
+        if number is not None and (sup, number) in by_number:
+            hit = (by_number[(sup, number)], "duplicate_number")
+        else:
+            for k in file_keys:
+                if k in by_file and (not trust_numbers or number is None or not by_file[k][1]):  # a file match counts only when a number is missing on one side
+                    hit = (by_file[k][0], "duplicate_file")
+                    break
         if hit is not None and not d.get("overridden"):
-            marked[d["id"]] = {**d, "duplicate_of": seen[hit], "flags": list(d.get("flags") or []) + ["duplicate_number" if hit[0] == "number" else "duplicate_file"]}
+            marked[d["id"]] = {**d, "duplicate_of": hit[0], "flags": list(d.get("flags") or []) + [hit[1]]}
             continue
-        for k in keys:
-            seen.setdefault(k, d["id"])
+        if number is not None:
+            by_number.setdefault((sup, number), d["id"])
+        for k in file_keys:
+            by_file.setdefault(k, (d["id"], number is not None))
     return [marked.get(d["id"], d) for d in docs]
+
+
+def duplicate_rule_changes(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every document whose counted status differs between the duplicate rule before 2026-12-24 (any matching key)
+    and the rule now (a reliable number decides): id, file, supplier, number, date, amount, job, before and after."""
+    prepared = with_vat(docs, "excl")
+    before = {d["id"]: d for d in _drop_same_numbers(prepared, trust_numbers=False)}
+    after = {d["id"]: d for d in _drop_same_numbers(prepared, trust_numbers=True)}
+
+    def word(d: dict[str, Any]) -> str:
+        if not d.get("duplicate_of"):
+            return "counted"
+        how = "same number" if "duplicate_number" in (d.get("flags") or []) else "same file name, date or size and amount"
+        return f"not counted: duplicate of #{d['duplicate_of']} ({how})"
+
+    out = []
+    for i, d in after.items():
+        b = before[i]
+        if (b.get("duplicate_of") or None) == (d.get("duplicate_of") or None):
+            continue
+        out.append({"id": i, "name": d.get("name"), "supplier": d.get("counterparty"), "number": d.get("document_number"), "date": d.get("issue_date"),
+                    "amount": d.get("net_amount"), "doc_type": d.get("doc_type"), "job": d.get("project"), "before": word(b), "after": word(d)})
+    out.sort(key=lambda r: (r["supplier"] or "", r["date"] or "", r["id"]))
+    return out
 
 
 def _site_parts(d: dict[str, Any], job_dir: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:

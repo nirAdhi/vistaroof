@@ -51,7 +51,7 @@ def _eur(v: float) -> str:
     return f"€{v:,.0f}"
 
 
-def status_of(job: dict[str, Any], th: dict[str, int] | None = None) -> dict[str, Any]:
+def status_of(job: dict[str, Any], th: dict[str, int] | None = None, before: bool = False) -> dict[str, Any]:
     """The traffic light for one job row (``analytics.clients`` or ``job_detail`` with ``paid_out_to_date``): status,
     label, the two bars (budget spent %, work done %), the gap between them, the forecast margin, the projected overrun
     (cost to date ÷ work done − cost budget, when above zero) and one plain sentence built from the numbers."""
@@ -62,7 +62,7 @@ def status_of(job: dict[str, Any], th: dict[str, int] | None = None) -> dict[str
     margin = job.get("forecast_margin_pct")
     billed = float(job.get("billed_to_client") or 0)
     out: dict[str, Any] = {"status": "none", "label": LABELS["none"], "spent_pct": None, "done_pct": _r(done), "gap": None, "margin": _r(margin), "overrun": None, "sentence": ""}
-    if cost == 0 and billed == 0 and not done:  # nothing billed, nothing spent: the job has not started
+    if cost == 0 and billed == 0 and not done and not before:  # nothing billed, nothing spent: the job has not started
         out.update({"status": "not_started", "label": LABELS["not_started"], "spent_pct": 0.0 if budget else None,
                     "sentence": "Nothing has been billed to the client and no supplier invoice has come in yet."})
         return out
@@ -72,7 +72,7 @@ def status_of(job: dict[str, Any], th: dict[str, int] | None = None) -> dict[str
     budget = float(budget)
     spent = cost / budget * 100
     gap = spent - float(done) if done is not None else None
-    if job.get("costs_look_incomplete"):  # the ledger's rule: far more billed than spent, so "on track" would mislead
+    if job.get("costs_look_incomplete") and not before:  # the ledger's rule: far more billed than spent, so "on track" would mislead
         out.update({"status": "incomplete", "label": LABELS["incomplete"], "spent_pct": _r(spent), "gap": _r(gap),
                     "sentence": f"{round(float(done))}% of the work is billed to the client but only {round(spent)}% of the cost budget is spent: "
                                 "supplier invoices are probably missing or not yet matched to this job, so it cannot be called on track."})
@@ -110,16 +110,21 @@ def _short_name(name: str) -> str:
     return name.split(" (job ")[0]
 
 
-def is_live(job: dict[str, Any], latest_year: int, since_month: str) -> bool:
-    """On the latest year's sheet with billing still to come, or a supplier invoice in the last three months. "Still to
-    come" is judged on what has been billed to the client (the sheet's months before this one), never on the ledger's
-    work in hand, which takes every month cell on the sheet as turnover: the cells from this month on are projections,
-    and a job with nothing billed yet would otherwise read as fully billed and finished."""
+def is_live(job: dict[str, Any], latest_year: int, since_month: str, before: bool = False) -> bool:
+    """Live, so on Home and in the work in hand: a supplier invoice in the last three months, or on the latest year's
+    sheet and either nothing billed to the client yet (a job still to start, or started on costs before its first
+    valuation) or the sheet's cells (the months billed and the months projected) short of the contract. A job absent
+    from the latest sheet with no recent invoice is finished, however short of the contract its billing stopped: the
+    owner carries a job over to next year's sheet when work is left, and a few per cent of retention is not a live job.
+    "Billed" is the sheet's months before this one: this month's cell and later ones are projections, so a job whose
+    first valuation is this month still reads as not yet billed until next month. ``before=True`` is the rule up to
+    2026-12-23 (no "nothing billed yet" clause), kept for the before/after report only."""
     on_latest = bool(latest_year) and job.get("sheet_year") == latest_year
-    contract = job.get("contract_full") or job.get("contract")
-    unbilled = not contract or float(job.get("billed_to_client") or 0) < float(contract) - 0.5
+    wih = job.get("wih")
+    short_of_contract = wih is None or float(wih) > 0
+    not_yet_billed = float(job.get("billed_to_client") or 0) == 0 and not before
     recent = any(m["month"] >= since_month and (m.get("costs") or 0) > 0 for m in job.get("months") or [])
-    return (on_latest and unbilled) or recent
+    return (on_latest and (short_of_contract or not_yet_billed)) or recent
 
 
 def job_card(pj: dict[str, Any], client: str | None, th: dict[str, int]) -> dict[str, Any]:
@@ -162,6 +167,33 @@ def _cards(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, toda
     live.sort(key=lambda j: (ORDER[j["status"]], -(j["cost"] or 0)))
     finished.sort(key=lambda j: (-(j["sheet_year"] or 0), -(j["cost"] or 0)))
     return live, finished
+
+
+def live_rule_changes(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, today: date | None = None) -> list[dict[str, Any]]:
+    """Every job whose live/finished state or status label differs between the rules up to 2026-12-23 (live when the
+    sheet's cells are short of the contract or an invoice came in the last three months; statuses On track, Watch,
+    Over budget, No budget set) and the rules now (``is_live`` and ``status_of``), with the figures the rules read."""
+    today = today or date.today()
+    th = thresholds()
+    all_rows = analytics.clients(docs, None, None, unread=unread)
+    latest_year = max((pj.get("sheet_year") or 0 for c in all_rows for pj in c["jobs"]), default=0)
+    since = (today - timedelta(days=90)).isoformat()[:7]
+    out = []
+    for c in all_rows:
+        for pj in c["jobs"]:
+            if pj["name"] == jobs.NO_PROJECT:
+                continue
+            was = {"live": is_live(pj, latest_year, since, before=True), "status": status_of(pj, th, before=True)["label"]}
+            now = {"live": is_live(pj, latest_year, since), "status": status_of(pj, th)["label"]}
+            if was == now:
+                continue
+            last_invoice = max((m["month"] for m in pj.get("months") or [] if (m.get("costs") or 0) > 0), default=None)
+            out.append({"job": pj["name"], "code": code_of(pj), "client": None if c["name"] == jobs.NO_CLIENT else c["name"], "sheet_year": pj.get("sheet_year"),
+                        "contract": pj.get("contract_full") or pj.get("contract"), "billed": pj.get("billed_to_client"), "sheet_cells_short_of_contract": pj.get("wih"),
+                        "cost": _r(pj.get("paid_out_to_date") or 0), "invoices": pj.get("docs_to_date", 0), "last_invoice_month": last_invoice,
+                        "before": {"live": was["live"], "status": was["status"]}, "after": {"live": now["live"], "status": now["status"]}})
+    out.sort(key=lambda r: (r["client"] or "", r["job"]))
+    return out
 
 
 def picker_jobs(live: list[dict[str, Any]], finished: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:

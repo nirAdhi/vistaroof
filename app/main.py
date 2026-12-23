@@ -1667,6 +1667,16 @@ def admin_figures() -> dict[str, Any]:
     return out
 
 
+@app.get("/api/admin/rule-changes", dependencies=[Depends(require_admin)])
+def admin_rule_changes() -> dict[str, Any]:
+    """The before/after of the rules changed on 2026-12-24: every document whose counted status the duplicate rule now
+    decides differently (a reliable document number decides; date, amount and file size only when a number is missing),
+    and every job whose live/finished state or status label the live rule and the statuses now give differently.
+    Read-only: nothing is changed by looking."""
+    docs = db.all_done_documents()
+    return {"version": db.ledger_version(), "duplicates": analytics.duplicate_rule_changes(docs), "jobs": home.live_rule_changes(docs, db.unread_documents())}
+
+
 @app.post("/api/admin/sources/{source_id}/refs", dependencies=[Depends(require_admin)])
 def admin_refs_source(source_id: int) -> dict[str, Any]:
     """Search the source's read files for their job references (no reader involved); see sync.start_refs."""
