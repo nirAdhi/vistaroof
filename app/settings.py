@@ -56,7 +56,7 @@ PUBLIC_KEYS = [
     "ask_model", "concurrency", "max_file_mb", "skip_folder_words", "auto_sync_minutes", "cache_previews", "gemini_model",
     "backup_dir", "backup_every_hours", "backup_keep",
     "smtp_host", "smtp_port", "smtp_security", "smtp_user", "smtp_from", "alert_to", "alerts_enabled",
-    "status_gap_amber", "status_gap_red", "status_margin_amber", "status_margin_red",
+    "status_gap_amber", "status_gap_red", "status_margin_amber", "status_margin_red", "status_name_only",
 ]
 ENCRYPTED_KEYS = {"anthropic_api_key", "gemini_api_key", "gemini_api_keys_extra", "smtp_password", "google_client_config", "ms_client_config"}  # password hashes and the HMAC secret are not secrets of value
 API_KEY_SETTINGS = ("anthropic_api_key", "gemini_api_key")

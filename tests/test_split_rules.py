@@ -119,7 +119,7 @@ def test_the_approved_aliases_are_stored_per_job_and_the_stored_splits_are_revie
     review = r.json()
     by = {ch["id"]: ch for ch in review["changes"]}
     assert review["count"] == 3 and set(by) == {a, b, d}
-    assert by[a]["after"] == [{"site": "Lindfield Ardee (job 304)", "amount": 6500.0, "job": "304"}, {"site": "St Fintan's Lodge (job 303)", "amount": 5363.0, "job": "303"}]
+    assert by[a]["after"] == [{"site": "Lindfield Ardee (job 304)", "amount": 6500.0, "job": "304", "how": "name"}, {"site": "St Fintan's Lodge (job 303)", "amount": 5363.0, "job": "303", "how": "alias"}]
     assert by[a]["jobs_before"] == {"Lindfield Ardee (job 304)": 6500.0, "Booth Row (job 301)": 5363.0} and by[a]["jobs_after"] == {"Lindfield Ardee (job 304)": 6500.0, "St Fintan's Lodge (job 303)": 5363.0}
     assert by[b]["after"] is None and by[b]["why"].startswith("a materials invoice") and by[b]["jobs_after"] == {"Lindfield Ardee (job 304)": 2000.0}
     assert by[d]["applicable"] is False and "not stored" in by[d]["why"] and by[a]["applicable"] and by[b]["applicable"]

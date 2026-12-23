@@ -1246,6 +1246,7 @@ class SettingsPatch(BaseModel):
     status_gap_red: int | None = Field(None, ge=0, le=100)
     status_margin_amber: int | None = Field(None, ge=-100, le=100)  # forecast margin below this: amber
     status_margin_red: int | None = Field(None, ge=-100, le=100)  # below this: red
+    status_name_only: int | None = Field(None, ge=0, le=100)  # above this share of a job's cost on the job by a site's name alone: "Check costs"
     backup_every_hours: int | None = Field(None, ge=0, le=720)
     backup_keep: int | None = Field(None, ge=1, le=100)
     llm_provider: str | None = Field(None, max_length=10)  # ollama | claude | gemini (default from .env)
@@ -1703,7 +1704,9 @@ def admin_rule_changes() -> dict[str, Any]:
     and every job whose live/finished state or status label the live rule and the statuses now give differently.
     Read-only: nothing is changed by looking."""
     docs = db.all_done_documents()
-    return {"version": db.ledger_version(), "duplicates": analytics.duplicate_rule_changes(docs), "jobs": home.live_rule_changes(docs, db.unread_documents())}
+    unread = db.unread_documents()
+    return {"version": db.ledger_version(), "duplicates": analytics.duplicate_rule_changes(docs), "jobs": home.live_rule_changes(docs, unread),
+            "check_costs": home.check_costs_changes(docs, unread)}
 
 
 @app.post("/api/admin/sources/{source_id}/refs", dependencies=[Depends(require_admin)])

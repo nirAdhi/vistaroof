@@ -22,6 +22,11 @@ def _meta(name: str, mime: str) -> FileMeta:
     return FileMeta("local", 1, f"x:{name}", name, mime, "Docs", "", 100, "2026-03-04T00:00:00+00:00")
 
 
+
+def _no_how(parts):
+    """A split's parts without the way each names its job (tested on its own in tests/test_home.py)."""
+    return [{k: v for k, v in p.items() if k != "how"} for p in parts]
+
 def test_health_reports_version_models_and_missing_model(monkeypatch):
     fake = FakeOllama(models=("qwen2.5:3b", "llama3.2:1b"))
     install_fake_ollama(monkeypatch, fake)
@@ -1036,7 +1041,7 @@ def test_ninth_pass_no_guessed_totals_day_first_dates_site_not_supplier_line_spl
     # one invoice over several jobs, split by its lines
     text = ("Invoice 14\nDay work Riverside Park 2 men | 2,600.00\nEmbassy Annex Town roof repairs | 680.00 |  | \nDay work Cherry Grove Blk 3 3 men 1,200.00\nTravel 120.00\nTotal 4,600.00\nVAT to be accounted for by the principal contractor")
     split = jobs.line_split(text, 4600.0, 4600.0, jd)
-    assert split == [{"site": "Riverside Park", "amount": 2600.0, "job": "c2"}, {"site": "Embassy Annex Town", "amount": 680.0, "job": "c1"}, {"site": "Cherry Grove Blk 3", "amount": 1200.0, "job": "c3"}, {"site": "other lines", "amount": 120.0}]
+    assert _no_how(split) == [{"site": "Riverside Park", "amount": 2600.0, "job": "c2"}, {"site": "Embassy Annex Town", "amount": 680.0, "job": "c1"}, {"site": "Cherry Grove Blk 3", "amount": 1200.0, "job": "c3"}, {"site": "other lines", "amount": 120.0}]
     assert jobs.line_split(text, 9000.0, 9000.0, jd) is None and jobs.line_split("Day work Riverside Park | 2,600.00\nTotal 2,600.00", 2600.0, 2600.0, jd) is None  # the lines must add up; one job is no split
     assert jobs.job_of_line("Day work Riverside 2 men 2,600.00", jd) is None  # a single word of a site's name never names the job
     # a category set by hand on one of a supplier's invoices settles all of them; the odd one out follows the rest
@@ -1063,7 +1068,7 @@ def test_tenth_pass_section_subtotal_is_not_the_net_sections_split_majority_cate
     # sections: a site's name on its own line, its amounts below
     jd = {"c1": {"key": "c1", "name": "Harbour Quay", "words": {"harbour", "quay"}, "code": None}, "c2": {"key": "c2", "name": "Riverside Park", "words": {"riverside", "park"}, "code": None}}
     split = jobs.line_split(text, 11480.0, 11480.0, jd)
-    assert split == [{"site": "Riverside Park", "amount": 2980.0, "job": "c2"}, {"site": "Harbour Quay", "amount": 8500.0, "job": "c1"}]
+    assert _no_how(split) == [{"site": "Riverside Park", "amount": 2980.0, "job": "c2"}, {"site": "Harbour Quay", "amount": 8500.0, "job": "c1"}]
     assert jobs.line_split(text, 11480.0, 2980.0, jd) == split  # a wrong net stored earlier: the total still stands the lines over
     # the supplier's majority category, unless the invoice's own words say what its label says
     docs = [{"id": i, "treatment": "expense", "counterparty": "Membrane Co", "category": "materials_roofing", "flags": [], "name": f"m{i}.pdf", "summary": "Membrane rolls"} for i in range(5)]
@@ -1136,7 +1141,7 @@ def test_a_subcontractor_sheet_splits_by_line_with_joined_names_a_client_veto_an
     # a sheet read row by row: "River west" (an approved alias) names Riverwest, the three jobs' lines make the Gross Pay together
     text = "Invoice 14\nSt James Torch One 3090\nRiver west - Hot Melt Roof 7826\nEmbassy Annex - 2men 440\nEmbassy Annex - 1man 240\nGross Pay 11596"
     parts, why = jobs.line_split_why(text, 11596.0, 11596.0, jd)
-    assert why is None and parts == [{"site": "James Street (job 267)", "amount": 3090.0, "job": "c267"}, {"site": "Riverwest ABC (job 277)", "amount": 7826.0, "job": "c277"},
+    assert why is None and _no_how(parts) == [{"site": "James Street (job 267)", "amount": 3090.0, "job": "c267"}, {"site": "Riverwest ABC (job 277)", "amount": 7826.0, "job": "c277"},
                                      {"site": "Embassy Annex (job 266)", "amount": 680.0, "job": "c266"}]
     # the site word with another client's name or another job's word beside it names neither job
     assert jobs.job_of_line("River west - Hot Melt Roof 7826", jd) == "c277"
@@ -1145,7 +1150,7 @@ def test_a_subcontractor_sheet_splits_by_line_with_joined_names_a_client_veto_an
     # the named parts and the lines naming no job make the net together: split, the rest as other lines
     text = "Day work St James 2 men 2,600.00\nEmbassy Annex Town 680.00\nVan 5,720.00\nTotal 9,000.00"
     parts, why = jobs.line_split_why(text, 9000.0, 9000.0, jd)
-    assert why is None and parts == [{"site": "James Street (job 267)", "amount": 2600.0, "job": "c267"}, {"site": "Embassy Annex (job 266)", "amount": 680.0, "job": "c266"}, {"site": "other lines", "amount": 5720.0}]
+    assert why is None and _no_how(parts) == [{"site": "James Street (job 267)", "amount": 2600.0, "job": "c267"}, {"site": "Embassy Annex (job 266)", "amount": 680.0, "job": "c266"}, {"site": "other lines", "amount": 5720.0}]
     parts, why = jobs.line_split_why(text, 12000.0, 12000.0, jd)
     assert parts is None and why.endswith("not the net (12,000.00, 12,000.00); nor with the 5,720.00 of lines naming no job, 9,000.00: a split must account for the whole invoice")
 
@@ -1159,7 +1164,7 @@ def test_a_pdf_read_amounts_first_is_paired_back_into_rows_and_an_approved_alias
     # the amounts come first, the descriptions after: paired by the quantity ("x 4nr" for 650 × 4), the rest in order; bank digits never an amount
     text = "Invoice 12\n8.986,00€ 8.986,00€\n650,00€ 2.600,00€\nMillfield Navan x 4nr dormers\nSt. Fintas Lodge - High Roof PVC\nIBAN IE12 BANK 9000 0000 2013 4671\nGross Pay 11.586,00€"
     parts, why = jobs.line_split_why(text, 11586.0, 11586.0, jd)
-    assert why is None and parts == [{"site": "St Fintan's Lodge (job 274)", "amount": 8986.0, "job": "c274"}, {"site": "Millfield Navan (job 278)", "amount": 2600.0, "job": "c278"}]
+    assert why is None and _no_how(parts) == [{"site": "St Fintan's Lodge (job 274)", "amount": 8986.0, "job": "c274"}, {"site": "Millfield Navan (job 278)", "amount": 2600.0, "job": "c278"}]
     # no quantity to go by: in order
     text = "8.986,00€ 8.986,00€\n2.600,00€ 2.600,00€\nSt. Fintas Lodge - High Roof PVC\nMillfield Navan dormers\n"
     assert [p["job"] for p in jobs.line_split(text, 11586.0, 11586.0, jd)] == ["c274", "c278"]
@@ -1180,7 +1185,7 @@ def test_a_pdfs_descriptions_past_the_gross_pay_line_and_its_closing_words_still
     text = ("Invoice 12\nDate 12.07.2026\n8.986,00€ 8.986,00€\n650,00€ 2.600,00€\nGross Pay 11.586,00€\nThank You for your Business\n"
             "Payment due within 7 days\n12.07.2026\nMillfield Navan x 4nr dormers\nSt. Fintas Lodge - High Roof PVC\nIBAN IE12 BANK 9000 0000 2013 4671\n")
     parts, why = jobs.line_split_why(text, 11586.0, 11586.0, jd)
-    assert why is None and parts == [{"site": "St Fintan's Lodge (job 274)", "amount": 8986.0, "job": "c274"}, {"site": "Millfield Navan (job 278)", "amount": 2600.0, "job": "c278"}]
+    assert why is None and _no_how(parts) == [{"site": "St Fintan's Lodge (job 274)", "amount": 8986.0, "job": "c274"}, {"site": "Millfield Navan (job 278)", "amount": 2600.0, "job": "c278"}]
     # no quantity to go by: in order, the closing words skipped
     text = "8.986,00€ 8.986,00€\n2.600,00€ 2.600,00€\nGross Pay 11.586,00€\nThank You for your Business\nSt. Fintas Lodge - High Roof PVC\nMillfield Navan dormers\n"
     assert [p["job"] for p in jobs.line_split(text, 11586.0, 11586.0, jd)] == ["c274", "c278"]
@@ -1201,7 +1206,7 @@ def test_a_place_word_shared_by_two_jobs_names_or_addresses_names_neither():
     one = {**jd, "c221": {**jd["c221"], "name": "Navan (job 221)", "words": {"navan"}}}
     assert jobs.job_of_line("Day work Navan 2 men 480.00", one) is None
     text = "Invoice 05\nDay work Clonmore Navan 2 men 480.00\nDay work Boyne Weir 1 man 240.00\nDay work Navan 2 men 960.00\nGross Pay 1680.00"
-    assert jobs.line_split(text, 1680.0, 1680.0, jd) == [{"site": "Clonmore Navan (job 221)", "amount": 480.0, "job": "c221"}, {"site": "Boyne Weir (job 260)", "amount": 240.0, "job": "c260"}, {"site": "other lines", "amount": 960.0}]
+    assert _no_how(jobs.line_split(text, 1680.0, 1680.0, jd)) == [{"site": "Clonmore Navan (job 221)", "amount": 480.0, "job": "c221"}, {"site": "Boyne Weir (job 260)", "amount": 240.0, "job": "c260"}, {"site": "other lines", "amount": 960.0}]
     # the directory takes the place words from the job sheet's address and the client's name
     jd2 = jobs.directory([
         {"id": 1, "model": "jobtable", "project": "Clonmore Navan (job 221)", "counterparty": "Oakfield Developments", "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": "C221", "sheet": "Retention"}},
@@ -1224,7 +1229,7 @@ def test_a_pdfs_descriptions_scattered_among_header_words_and_a_bare_iban_still_
             "VAT on this supply to be accounted for by the Principal Contractor. Gross Pay €11.586,00\nThank You for your Business.\nMillfield Navan x 4nr dormers\n"
             "Invoice\nIE29AIBK93115212345678\nDescription\nSt. Fintas Lodge - High Roof PVC\n")
     parts, why = jobs.line_split_why(text, 11586.0, 11586.0, jd)
-    assert why is None and parts == [{"site": "St Fintan's Lodge (job 274)", "amount": 8986.0, "job": "c274"}, {"site": "Millfield Navan (job 278)", "amount": 2600.0, "job": "c278"}]
+    assert why is None and _no_how(parts) == [{"site": "St Fintan's Lodge (job 274)", "amount": 8986.0, "job": "c274"}, {"site": "Millfield Navan (job 278)", "amount": 2600.0, "job": "c278"}]
     assert jobs._not_a_job_line("IE29AIBK93115212345678") and jobs._not_a_job_line("Bank Acc No: 12345678") and not jobs._not_a_job_line("Day work Navan 2 men 480.00")
     # no quantity clue and a stray line between the descriptions: the lines naming a job pair in order
     text = "8.986,00€ 8.986,00€\n2.600,00€ 2.600,00€\nGross Pay 11.586,00€\nSt. Fintas Lodge - High Roof PVC\nDublin 15 office\nMillfield Navan dormers\n"

@@ -30,9 +30,10 @@ from typing import Any
 
 from . import analytics, db, jobs, overheads, settings
 
-THRESHOLDS = {"status_gap_amber": 5, "status_gap_red": 15, "status_margin_amber": 10, "status_margin_red": 0}
-LABELS = {"green": "On track", "amber": "Watch", "red": "Over budget", "incomplete": "Costs incomplete", "not_started": "Not started", "none": "No budget set"}
-ORDER = {"red": 0, "amber": 1, "incomplete": 2, "green": 3, "not_started": 4, "none": 5}
+THRESHOLDS = {"status_gap_amber": 5, "status_gap_red": 15, "status_margin_amber": 10, "status_margin_red": 0, "status_name_only": 10}
+LABELS = {"green": "On track", "amber": "Watch", "red": "Over budget", "incomplete": "Costs incomplete", "check": "Check costs", "not_started": "Not started", "none": "No budget set"}
+ORDER = {"red": 0, "amber": 1, "incomplete": 2, "check": 3, "green": 4, "not_started": 5, "none": 6}
+CHECK_SENTENCE = "Some invoices may belong to another job."
 # "Where the money went": the cost categories in four plain buckets
 BUCKETS = (("Materials", ("materials_roofing", "materials_general")), ("Subcontract labour", ("subcontractor", "labour_wages")),
            ("Plant & hire", ("equipment_hire", "equipment_purchase", "scaffolding_access", "tools")), ("Other", ()))
@@ -61,10 +62,17 @@ def status_of(job: dict[str, Any], th: dict[str, int] | None = None, before: boo
     done = job.get("pct_complete")
     margin = job.get("forecast_margin_pct")
     billed = float(job.get("billed_to_client") or 0)
-    out: dict[str, Any] = {"status": "none", "label": LABELS["none"], "spent_pct": None, "done_pct": _r(done), "gap": None, "margin": _r(margin), "overrun": None, "sentence": ""}
+    name_only = float(job.get("name_only_cost") or 0)
+    share = _r(name_only / cost * 100) if cost > 0 and name_only > 0 else 0.0
+    out: dict[str, Any] = {"status": "none", "label": LABELS["none"], "spent_pct": None, "done_pct": _r(done), "gap": None, "margin": _r(margin), "overrun": None, "sentence": "",
+                           "name_only_share": share}
     if cost == 0 and billed == 0 and not done and not before:  # nothing billed, nothing spent: the job has not started
         out.update({"status": "not_started", "label": LABELS["not_started"], "spent_pct": 0.0 if budget else None,
                     "sentence": "Nothing has been billed to the client and no supplier invoice has come in yet."})
+        return out
+    if share > th.get("status_name_only", THRESHOLDS["status_name_only"]) and not before:  # too much of the cost rests on a site's name alone: no verdict until a person has looked
+        out.update({"status": "check", "label": LABELS["check"], "spent_pct": _r(cost / float(budget) * 100) if budget else None,
+                    "gap": _r(cost / float(budget) * 100 - float(done)) if budget and done is not None else None, "margin": None, "sentence": CHECK_SENTENCE})
         return out
     if not budget:
         out["sentence"] = "No cost budget is set for this job (the sheet gives no quoted margin), so spending cannot be judged against one."
@@ -134,7 +142,7 @@ def job_card(pj: dict[str, Any], client: str | None, th: dict[str, int]) -> dict
     return {"name": _short_name(pj["name"]), "full_name": pj["name"], "ref": jobs.ref_from(pj["name"]), "code": code_of(pj),
             "client": None if client == jobs.NO_CLIENT else client, "contract": pj.get("contract_full"), "cost": _r(pj.get("paid_out_to_date") or 0),
             "budget": pj.get("budget_cost"), "billed": pj.get("billed_to_client"), "wih": _wih(pj), "sheet_year": pj.get("sheet_year"),
-            "quoted_margin": pj.get("quoted_margin"), "last_month": _last_month(pj),
+            "quoted_margin": pj.get("quoted_margin"), "last_month": _last_month(pj), "name_only_cost": _r(pj.get("name_only_cost") or 0),
             "invoices": pj.get("docs_to_date", 0), "unread": pj.get("unread_count", 0), **s}
 
 
@@ -169,6 +177,30 @@ def _cards(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, toda
     live.sort(key=lambda j: (ORDER[j["status"]], -(j["cost"] or 0)))
     finished.sort(key=lambda j: (-(j["sheet_year"] or 0), -(j["cost"] or 0)))
     return live, finished
+
+
+def check_costs_changes(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, today: date | None = None) -> list[dict[str, Any]]:
+    """Every live job that reads "Check costs" now, with the label it read before the rule (the same figures without
+    the name-only share), the cost, the part of it on the job by a site's name alone and that share."""
+    today = today or date.today()
+    th = thresholds()
+    all_rows = analytics.clients(docs, None, None, unread=unread)
+    latest_year = max((pj.get("sheet_year") or 0 for c in all_rows for pj in c["jobs"]), default=0)
+    since = (today - timedelta(days=90)).isoformat()[:7]
+    out = []
+    for c in all_rows:
+        for pj in c["jobs"]:
+            if pj["name"] == jobs.NO_PROJECT:
+                continue
+            now = status_of(pj, th)
+            if now["status"] != "check":
+                continue
+            was = status_of({**pj, "name_only_cost": 0}, th)
+            out.append({"job": pj["name"], "code": code_of(pj), "client": None if c["name"] == jobs.NO_CLIENT else c["name"], "live": is_live(pj, latest_year, since),
+                        "cost": _r(pj.get("paid_out_to_date") or 0), "name_only_cost": _r(pj.get("name_only_cost") or 0), "name_only_share": now["name_only_share"],
+                        "before": was["label"], "after": now["label"]})
+    out.sort(key=lambda r: (not r["live"], r["client"] or "", r["job"]))
+    return out
 
 
 def live_rule_changes(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, today: date | None = None) -> list[dict[str, Any]]:
@@ -233,6 +265,7 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
             "work_in_hand": _r(sum(j["wih"] or 0 for j in live)), "live_jobs": len(live),
             "spent_month": _r(spent), "spent_month_jobs": _r(spent - spent_over), "spent_month_overheads": _r(spent_over), "month_from": month_from,
             "at_risk": sum(1 for j in live if j["status"] == "red"), "watch": sum(1 for j in live if j["status"] == "amber"),
+            "check": sum(1 for j in live if j["status"] == "check"),  # a confirmed problem is never one resting on a name alone
             "decisions": len(items),
         },
         "jobs": live, "finished": finished,
@@ -299,7 +332,7 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
     detail = analytics.job_detail(docs, j["name"], None, None, unread=unread)
     if detail is None:
         return None
-    row = {**detail, "paid_out_to_date": detail["all_time"]["expenses"], "job_no": j.get("job_no"), "name": j["name"]}
+    row = {**detail, "paid_out_to_date": detail["all_time"]["expenses"], "name_only_cost": detail["all_time"].get("name_only") or 0, "job_no": j.get("job_no"), "name": j["name"]}
     s = status_of(row)
     by_id = {d["id"]: d for d in docs}
     cost_rows = [r for r in detail["documents"] if r.get("group") in analytics.COST_GROUPS]
@@ -316,7 +349,7 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
         "name": _short_name(j["name"]), "full_name": j["name"], "ref": key or jobs.ref_from(j["name"]), "code": code_of({"job_no": j.get("job_no"), "name": j["name"]}),
         "client": jobs.canon_client(j.get("client")), "contract": detail.get("contract_full"), "cost": _r(detail["all_time"]["expenses"]),
         "budget": detail.get("budget_cost"), "billed": detail.get("billed_to_client"), "wih": detail.get("wih"), "quoted_margin": detail.get("quoted_margin"),
-        **s, "unread": detail.get("unread", 0),
+        "name_only_cost": _r(detail["all_time"].get("name_only") or 0), **s, "unread": detail.get("unread", 0),
         "where": [{"label": lab, "amount": _r(v), "share": _r(v / total * 100) if total else 0} for lab, v in buckets.items()],
         "suppliers": [{"supplier": x["supplier"], "invoices": x["docs"], "amount": x["expenses"]} for x in detail.get("by_supplier") or []],
         "invoices": invoices, "invoice_count": len(invoices),

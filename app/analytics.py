@@ -142,7 +142,7 @@ def _money_build(mine: list[dict[str, Any]], date_from: str | None, date_to: str
     """(totals, months, document rows) for the money documents of one job within the period: revenue, costs split
     materials / labour / other, quotes; revenue and costs by month; one row per document, newest first."""
     rows, months = [], {}
-    totals = {"revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "overheads": 0.0, "pipeline": 0.0}
+    totals = {"revenue": 0.0, "expenses": 0.0, "materials": 0.0, "labour": 0.0, "other_costs": 0.0, "overheads": 0.0, "pipeline": 0.0, "name_only": 0.0}
     for d in mine:
         if d.get("model") in jobs.SHEET_MODELS and not d.get("project"):
             continue  # the workbook's own sheets (the Retention sheet itself) are not documents of a job
@@ -167,6 +167,8 @@ def _money_build(mine: list[dict[str, Any]], date_from: str | None, date_to: str
             totals["revenue"] += amt; group = "revenue"
         elif d["treatment"] == "expense":
             totals["expenses"] += amt; group = jobs.cost_group(d.get("category")); totals[group] += amt
+            if d.get("_how") == "name":
+                totals["name_only"] += amt  # on the job by its site's name alone: no C-number, no approved alias, no hand link
             if d.get("category") == "overhead":
                 totals["overheads"] += amt  # the company's running costs (a supplier template's "overhead"): within other costs, shown apart
         else:
@@ -179,7 +181,7 @@ def _money_build(mine: list[dict[str, Any]], date_from: str | None, date_to: str
                      "net_amount": None if record or paper else (_r((d.get("net_amount") or 0) * sign) if d.get("net_amount") is not None else None),  # signed: a credit note reads −106
                      "total": None if record or paper else (_r((d.get("total") or 0) * sign) if d.get("total") is not None else None), "payment_status": d.get("payment_status"),
                      "web_link": d.get("web_link"), "flags": _flags(d), "confidence": d.get("confidence"), "summary": d.get("summary") if record or paper or d.get("part") else None,
-                     "category_from": d.get("category_from"), "part": d.get("part"),
+                     "category_from": d.get("category_from"), "part": d.get("part"), "how": d.get("_how"),
                      "overhead_group": (d.get("overhead_group") or overheads.OTHER) if d.get("category") == "overhead" and group in ("materials", "labour", "other_costs") else None})
     rows.sort(key=lambda r: (r["group"] != "record", r["date"] or "", r["id"]), reverse=True)  # workbook rows first, then newest first
     totals = {k: _r(v) for k, v in totals.items()}
@@ -362,7 +364,8 @@ def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]],
 
 def _docs_by_job_build(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     job_dir = jobs.directory(docs)
-    linked = jobs.link(docs, job_dir)
+    how_of = jobs.link_how(docs, job_dir)
+    linked = {i: name for i, (name, _how, changed) in how_of.items() if changed}
     old = jobs.superseded(docs)
     docs = _drop_same_numbers(docs)
     per_job: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -371,14 +374,15 @@ def _docs_by_job_build(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, 
         if d.get("duplicate_of") or d["id"] in old:
             continue
         own = linked.get(d["id"]) or d.get("project")
+        how = how_of.get(d["id"], (None, None, False))[1] if own in names else None  # how the invoice reached its job: a name alone is the way to look at
         if own not in names:
             own = jobs.bucket_key(d.get("client")) or jobs.NO_PROJECT  # client set by hand, job not known: the client's bucket; else "not on a job" with the reader's text on the row
         parts = _site_parts(d, job_dir)
         if parts:
             for p in parts:  # one invoice, several sites: each site's job gets its part, the rest stays with the invoice's own job
-                per_job[p.get("_job") or own].append(p)
+                per_job[p.get("_job") or own].append(p if p.get("_job") else {**p, "_how": how})
             continue
-        per_job[own].append(d)
+        per_job[own].append({**d, "_how": how})
     only = invoice_only_ids(per_job)
     for name, mine in per_job.items():
         if any(d["id"] in only for d in mine):
@@ -507,10 +511,11 @@ def _site_parts(d: dict[str, Any], job_dir: dict[str, dict[str, Any]]) -> list[d
         site = str(s.get("site") or "")
         key = (s.get("job") if s.get("job") in job_dir else None) or jobs.by_site_name(site, job_dir) or next((by_code[c] for c in jobs.site_codes(site) if c in by_code), None) or jobs.ref_from(site)
         job = job_dir[key]["name"] if key and key in job_dir else None
+        how = (s.get("how") if s.get("how") in jobs.HOW_RANK else None) or jobs.part_how(site, job_dir, key if job else None)
         amount = _r(float(s.get("amount") or 0) * scale)
         out.append({**d, "part": n, "name": f"{d['name']} › {site}", "net_amount": amount, "net_excl": _r(float(d.get("net_excl") or d["net_amount"]) * float(s.get("amount") or 0) / whole) if d.get("net_excl") is not None else None,
                     "total": _r(float(d["total"]) * float(s.get("amount") or 0) / whole) if d.get("total") is not None else None,
-                    "summary": f"{site}: this site's part of an invoice covering {len(split)} sites.", "_job": job})
+                    "summary": f"{site}: this site's part of an invoice covering {len(split)} sites.", "_job": job, "_how": how})
     return out
 
 
@@ -596,6 +601,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 "records": sum(1 for r in rows if r["group"] == "record"),
                                 "wih": _r(max(contract - all_time["revenue"], 0.0)) if contract else None,  # work in hand: contract not yet turned over
                                 **_budget_cost(j.get("contract_full") or contract, quoted, all_time["expenses"], billed["revenue"]), "paid_out_to_date": all_time["expenses"],
+                                "name_only_cost": all_time["name_only"],  # the part of the cost on the job by its site's name alone
                                 "contract_full": j.get("contract_full") or contract,  # the whole job's contract, the budget columns' basis
                                 "docs_to_date": sum(1 for r in all_rows if r["group"] in COST_GROUPS),  # supplier invoices on the job whatever their year
                                 "last_invoice_month": max((r["date"][:7] for r in all_rows if r["group"] in COST_GROUPS and r["date"] and r.get("doc_type") != "credit_note" and (r.get("net_amount") or 0) > 0), default=None),  # a real invoice, never a credit note
@@ -883,7 +889,7 @@ def job_detail(docs: list[dict[str, Any]], name: str, date_from: str | None, dat
                            "sheet": sheet, "sheet_value": sheet.get("turnover") if year_sheet else None, "record": record, "vat": vat}
     all_time, _, _ = _money(mine, None, None)
     billed, _, _ = _money(mine, None, _billed_until())  # before this month: this month's and later cells on the sheet are projections, the carry-over is still to bill
-    out["all_time"] = {"revenue": all_time["revenue"], "expenses": all_time["expenses"]}
+    out["all_time"] = {"revenue": all_time["revenue"], "expenses": all_time["expenses"], "name_only": all_time["name_only"]}
     out["wih"] = _r(max(out["contract"] - all_time["revenue"], 0.0)) if out["contract"] else None
     out["contract_full"] = (j or {}).get("contract_full") or out["contract"]
     out.update(_budget_cost(out["contract_full"], out.get("quoted_margin"), all_time["expenses"], billed["revenue"]))  # the whole job's contract against everything paid out on it

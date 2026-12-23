@@ -128,7 +128,7 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
     _invoice("C270 inv2.pdf", "Roofers Co", 40000, f"{this_month}-02", None, "subcontractor", line_items=[{"description": "Delivery", "quantity": 1, "unit_price": 0, "amount": 0}, {"description": "Day work 2 men, Block 2", "quantity": 1, "unit_price": 40000, "amount": 40000}])
     _invoice("C270 credit.pdf", "Membrane Supplies", 500, f"{year - 1}-11-20", None, "materials_roofing", doc_type="credit_note", sign=-1)  # a credit note counts the other way
     split = _invoice("split.pdf", "Site Mix", 1000, f"{year - 1}-11-15", None, "subcontractor")  # one subcontractor sheet, two sites: each job gets its part
-    db.set_text_refs(split, "", site_split=[{"site": "Oak Drive", "amount": 600}, {"site": "Elm Court", "amount": 400}])
+    db.set_text_refs(split, "", site_split=[{"site": "Oak Drive", "amount": 600, "how": "number"}, {"site": "Elm Court", "amount": 400, "how": "number"}])  # the lines carried the C-numbers
     _invoice("C270 inv3.pdf", "Scaffold Hire", 2000, f"{this_month}-03", None, "equipment_hire")  # 112,000 spent = 80 % of 140,000; done 60 % → gap 20 → red
     scaffold = _invoice("inv4.pdf", "Scaffold Hire", 1500, f"{this_month}-03", None, "equipment_hire", summary="Scaffolding to Oak Drive and Elm Court sites", flags=["job_ambiguous"])  # two sites
     _invoice("fuel.pdf", "Nowhere Fuels", 500, f"{this_month}-04", None, "overhead", overhead_group="Vehicles & fuel")
@@ -361,3 +361,49 @@ def test_invoices_with_no_job_reference_wait_for_a_person_and_count_nowhere(admi
     jobs.refresh()
     assert admin.get("/api/home/job?ref=C270").json()["cost"] == 1700 and admin.get("/api/home/job?ref=C238").json()["cost"] == 0
     assert db.get_document(w1)["project"] == "Oak Drive 1.01 (job 270)"
+
+
+def test_a_job_whose_cost_rests_on_a_sites_name_alone_reads_check_costs_and_is_never_at_risk(admin, fresh_db):
+    """More than a tenth of the cost on the job by its site's full name alone (no C-number, no approved alias, no hand
+    link): "Check costs" in place of any verdict, no forecast margin, not counted at risk; the share and the threshold
+    are the settings'; the rule-changes report lists the job with the label it read before."""
+    from app import analytics, settings
+    _record("C301", "Booth Row (job 301)", "Harbour Homes", 2026, 100000, 25)
+    _record("C303", "St Fintan's Lodge (job 303)", "Harbour Homes", 2026, 100000, 25)
+    _billed("Booth Row (job 301)", "2026-03", 20000); _billed("St Fintan's Lodge (job 303)", "2026-03", 20000)
+    settings.set_many({jobs.ALIAS_KEY: '{"303": "St Fintas Lodge"}'})
+    by_number = _invoice("C301 a.pdf", "Membrane Supplies", 5000, "2026-04-02")
+    by_hand = _invoice("note b.pdf", "Membrane Supplies", 3000, "2026-04-03")
+    db.update_document(by_hand, {"project": "Booth Row (job 301)"}, {})
+    by_name = _invoice("delivery c.pdf", "Membrane Supplies", 2000, "2026-04-04", project="Booth Row")  # the reader's own words for the site
+    by_alias = _invoice("delivery d.pdf", "Membrane Supplies", 4000, "2026-04-05", project="St Fintas Lodge")
+    jobs.refresh()
+    docs = db.all_done_documents()
+    hows = {i: (name, how) for i, (name, how, _c) in jobs.link_how(docs).items()}
+    assert hows[by_number] == ("Booth Row (job 301)", "number") and hows[by_hand] == ("Booth Row (job 301)", "hand")
+    assert hows[by_name] == ("Booth Row (job 301)", "name") and hows[by_alias] == ("St Fintan's Lodge (job 303)", "alias")
+    rows = {pj["name"]: pj for c in analytics.clients(docs, None, None) for pj in c["jobs"]}
+    assert rows["Booth Row (job 301)"]["paid_out_to_date"] == 10000.0 and rows["Booth Row (job 301)"]["name_only_cost"] == 2000.0
+    assert rows["St Fintan's Lodge (job 303)"]["name_only_cost"] == 0.0
+    h = admin.get("/api/home").json()
+    card = {j["full_name"]: j for j in h["jobs"]}
+    booth, lodge = card["Booth Row (job 301)"], card["St Fintan's Lodge (job 303)"]
+    assert (booth["status"], booth["label"], booth["name_only_share"], booth["margin"], booth["sentence"]) == ("check", "Check costs", 20.0, None, "Some invoices may belong to another job.")
+    assert booth["spent_pct"] == round(10000 / 75000 * 100, 2) and booth["name_only_cost"] == 2000.0
+    assert lodge["status"] != "check" and lodge["name_only_share"] == 0.0
+    assert h["tiles"]["at_risk"] == 0 and h["tiles"]["check"] == 1
+    page = admin.get("/api/home/job?ref=C301").json()
+    assert page["status"] == "check" and page["name_only_cost"] == 2000.0 and page["margin"] is None
+    report = admin.get("/api/admin/rule-changes").json()["check_costs"]
+    assert [(r["job"], r["before"], r["after"], r["name_only_share"], r["live"]) for r in report] == [("Booth Row (job 301)", "On track", "Check costs", 20.0, True)]
+    # the threshold is a setting: at a quarter the job reads as its figures say
+    assert admin.put("/api/admin/settings", json={"status_name_only": 25}).status_code == 200
+    h = admin.get("/api/home").json()
+    assert {j["full_name"]: j["status"] for j in h["jobs"]}["Booth Row (job 301)"] == "green" and h["tiles"]["check"] == 0
+    admin.put("/api/admin/settings", json={"status_name_only": 10})
+    # a split's parts: a part that says how it names its job keeps it; a part from an earlier pass (no "how") is a name match unless its site carries the C-number
+    jd = jobs.directory(docs)
+    d = {"id": 999, "name": "sheet.pdf", "treatment": "expense", "net_amount": 3000.0, "site_split": [
+        {"site": "Booth Row (job 301)", "amount": 1000.0, "job": "301", "how": "number"}, {"site": "Booth Row (job 301)", "amount": 1000.0, "job": "301"},
+        {"site": "C303 Lodge", "amount": 1000.0, "job": "303"}]}
+    assert [p["_how"] for p in analytics._site_parts(d, jd)] == ["number", "name", "number"]

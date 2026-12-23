@@ -192,20 +192,55 @@ def job_of_line(line: str, job_dir: dict[str, dict[str, Any]], exclude: set[str]
     sheet spells it, or one of its approved aliases in full. A single word of a site's name, a word spelt a little
     wrong, a product description, the supplier's name and the company's own address (``exclude``) name nothing.
     None when the line names none or more than one."""
+    return job_of_line_how(line, job_dir, exclude)[0]
+
+
+def job_of_line_how(line: str, job_dir: dict[str, dict[str, Any]], exclude: set[str] | frozenset[str] | None = None) -> tuple[str | None, str | None]:
+    """``job_of_line`` with how the line names the job: "number" (its C-number), "code" (its site code), "alias" (an
+    approved alias) or "name" (the site's full name as the sheet spells it, the one way a person has not confirmed)."""
     if not line or not job_dir:
-        return None
+        return None, None
     ref = ref_from(line)
     if ref and ref in job_dir:
-        return ref
+        return ref, "number"
     by_code = {j["code"]: k for k, j in job_dir.items() if j.get("code")}
     for c in site_codes(line):
         if c in by_code:
-            return by_code[c]
+            return by_code[c], "code"
     clean = _strip_words(line, exclude)
     key = by_site_name(clean, job_dir, joined=True)
     if key:
-        return None if other_clients_client(clean, job_dir, key) or other_jobs_word(clean, job_dir, key) else key
-    return None
+        if other_clients_client(clean, job_dir, key) or other_jobs_word(clean, job_dir, key):
+            return None, None
+        return key, "alias" if alias_hit(clean, job_dir[key]) else "name"
+    return None, None
+
+
+def alias_hit(text: str | None, job: dict[str, Any]) -> bool:
+    """Whether one of the job's approved aliases is wholly in the text."""
+    words = site_words(text) | joined_words(text)
+    return any(al and al <= words for al in job.get("aliases") or [])
+
+
+HOW_RANK = {"hand": 0, "number": 1, "code": 2, "alias": 3, "unit": 4, "sheet": 5, "name": 6}  # the surer way first
+
+
+def part_how(site: str | None, job_dir: dict[str, dict[str, Any]], key: str | None) -> str | None:
+    """How a stored split part names its job when the part does not say: a C-number in the site text, a site code,
+    an approved alias, else the name alone. A part written as the job's full name "(job 270)" by an earlier pass
+    counts as a name match: the earlier passes matched names loosely, so it is the one to look at."""
+    if not key or key not in job_dir:
+        return None
+    s = str(site or "")
+    bare = re.sub(r"\(job [^)]*\)", "", s)
+    if ref_from(bare) == key:
+        return "number"
+    by_code = {j["code"]: k for k, j in job_dir.items() if j.get("code")}
+    if any(by_code.get(c) == key for c in site_codes(s)):
+        return "code"
+    if alias_hit(bare, job_dir[key]):
+        return "alias"
+    return "name"
 
 
 def other_jobs_word(line: str, job_dir: dict[str, dict[str, Any]], key: str) -> bool:
@@ -288,20 +323,23 @@ def line_split_why(text: str | None, total: float | None, net: float | None, job
     sums: dict[str, float] = {}
     order: list[str] = []
     by_number: set[str] = set()
+    hows: dict[str, str] = {}
     section: str | None = None
+    section_how: str | None = None
     for line in [ln for ln in _paired_lines(text.splitlines(), job_dir, exclude) if not _not_a_job_line(ln)]:
         v = textract.line_amount(line)
         if v is not None and (abs(v) < 1 or (not re.search(r"[.,]\d{1,2}\s*(?:€|£|eur)?\s*\|*\s*$|\d[.,]\d{3}", line.rstrip(" |"), re.I) and abs(v) < 100)):
             v = None
-        key = job_of_line(line, job_dir, exclude)
+        key, how = job_of_line_how(line, job_dir, exclude)
         numbered = key is not None and (ref_from(line) == key or any(c in codes for c in site_codes(line)))
         if v is None:
             if key is not None and len(site_words(line)) <= 6:
-                section = key  # a site's name on its own line: the amounts below are its
+                section, section_how = key, how  # a site's name on its own line: the amounts below are its
                 if numbered:
                     by_number.add(key)
             continue
-        key = key or section
+        if key is None:
+            key, how = section, section_how
         if key is None:
             skipped_amounts += 1  # an amount on a line naming no job, under no job's section
             unnamed += v
@@ -311,6 +349,8 @@ def line_split_why(text: str | None, total: float | None, net: float | None, job
         if key not in sums:
             sums[key] = 0.0
             order.append(key)
+        if how and (key not in hows or HOW_RANK.get(how, 9) < HOW_RANK.get(hows[key], 9)):
+            hows[key] = how
         sums[key] += v
     found = "; ".join(f"{job_dir[k]['name']} {_eur(sums[k])}" for k in order)
     if own and not by_number:
@@ -328,7 +368,7 @@ def line_split_why(text: str | None, total: float | None, net: float | None, job
         figure = next((f for f in figures if abs(named + unnamed - f) <= 1), None)  # the named parts and the lines naming no job make it together: the rest as "other lines"
     if figure is None:
         return None, f"the parts ({found}) come to {_eur(named)}, not the net ({', '.join(_eur(f) for f in figures)})" + (f"; nor with the {_eur(unnamed)} of lines naming no job, {_eur(round(named + unnamed, 2))}" if unnamed else "") + ": a split must account for the whole invoice"
-    out = [{"site": job_dir[k]["name"], "amount": round(sums[k], 2), "job": k} for k in order]
+    out = [{"site": job_dir[k]["name"], "amount": round(sums[k], 2), "job": k, "how": hows.get(k, "name")} for k in order]
     rest = round(figure - named, 2)
     if not whole and rest > 1:
         out.append({"site": "other lines", "amount": rest})
@@ -828,8 +868,17 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
     """{document id: job name} for the documents whose project, file name or folder carries a known job number
     and whose project is not that job's name yet. A workbook row of the job spelt another way on another sheet
     ("XYZ051" on a year sheet, "XYZ 051" on the Retention sheet) gets the one name too. Hand-corrected rows are left."""
+    return {i: name for i, (name, _how, changed) in link_how(docs, jobs).items() if changed}
+
+
+def link_how(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = None) -> dict[int, tuple[str | None, str | None, bool]]:
+    """{document id: (job name, how, whether ``link`` would write it)} for every document the rules put on a job, and
+    for every document a withdrawn rule had put on one (job None). How: "hand" (set by a person), "sheet" (a workbook
+    row), "number" (a C-number in the reader's site, the file name, the folder or the document's own text), "code"
+    (a site code), "alias" (an approved alias), "name" (the site's full name alone, the way a person has not
+    confirmed)."""
     jobs = directory(docs) if jobs is None else jobs
-    out: dict[int, str] = {}
+    out: dict[int, tuple[str | None, str | None, bool]] = {}
     if not jobs:
         return out
     by_code = {j["code"]: k for k, j in jobs.items() if j.get("code")}
@@ -839,29 +888,33 @@ def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = No
     twin = {d["duplicate_of"]: ref_from(d.get("project")) for d in docs if d.get("model") == jobsheet.MODEL and d.get("duplicate_of") and d.get("project")}
     for d in docs:
         if d.get("overridden"):
+            if d.get("project") in names:
+                out[d["id"]] = (d["project"], "hand", False)
             continue
         if d.get("model") in SHEET_MODELS:  # a workbook row: the job number in its project text names the job
             key = ref_from(d.get("project"))
-            if key and key in jobs and d.get("project") != jobs[key]["name"]:
-                out[d["id"]] = jobs[key]["name"]
+            if key and key in jobs:
+                out[d["id"]] = (jobs[key]["name"], "sheet", d.get("project") != jobs[key]["name"])
             continue
         told = d.get("project_read") or (d.get("project") if d.get("project") not in names else None)  # the site the reader named; a project that is a job's name is this app's own writing, not evidence
         key = ref_from(told, d.get("name"), d.get("folder"), d.get("text_refs")) or twin.get(d["id"])  # text_refs: the document's own text
+        how = "number" if key else None
         if not key and by_code:  # no job number: the site code the sheet's description uses ("XYZ051") is as good
             for t in (told, d.get("name"), d.get("folder"), d.get("document_number"), d.get("summary"), d.get("text_refs")):
                 code = next((c for c in site_codes(t) if c in by_code), None)
                 if code:
-                    key = by_code[code]
+                    key, how = by_code[code], "code"
                     break
         if not key:  # failing both: the site the reader named, or the file name / folder, is one job's description
             for t in (told, d.get("name"), d.get("folder")):
                 key = by_site_name(t, jobs)
                 if key:
+                    how = "alias" if alias_hit(t, jobs[key]) else "name"
                     break
-        if key and key in jobs and d.get("project") != jobs[key]["name"]:
-            out[d["id"]] = jobs[key]["name"]
+        if key and key in jobs:
+            out[d["id"]] = (jobs[key]["name"], how, d.get("project") != jobs[key]["name"])
         elif not key and d.get("project") in names and d.get("project") != NO_PROJECT:
-            out[d["id"]] = None  # placed on a job earlier by a rule since withdrawn (the client's name): the link goes, the invoice sits under "not on a job"
+            out[d["id"]] = (None, None, True)  # placed on a job earlier by a rule since withdrawn (the client's name): the link goes, the invoice sits under "not on a job"
     return out
 
 

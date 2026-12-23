@@ -82,7 +82,8 @@
   const bar = (v, tone, lg) => `<div class="bar ${lg ? "lg" : ""}"><i class="${tone}" style="width:${Math.max(0, Math.min(100, v || 0))}%"></i></div>`;
   const jobHref = (j) => `/job/${encodeURIComponent(j.code || j.ref || j.full_name)}`;
   // the margin on a card: the forecast when there is one; else the quoted margin from the sheet, except on an over-budget job (it would read as reassurance), which shows the overrun instead
-  const marginText = (j) => j.margin != null ? `Forecast margin <b class="${j.status === "red" ? "neg" : ""}">${pct(j.margin)}</b>`
+  const marginText = (j) => j.status === "check" ? `<span class="mute">${esc(j.sentence)}</span>`
+    : j.margin != null ? `Forecast margin <b class="${j.status === "red" ? "neg" : ""}">${pct(j.margin)}</b>`
     : j.status === "red" ? (j.overrun ? `Over budget by <b class="neg">${eur(j.overrun)}</b>` : "")
     : j.quoted_margin != null ? `Quoted margin <b>${pct(j.quoted_margin)}</b>` : "";
   // "€768,674 of €1,397,435 · 55%": the cost against the cost budget
@@ -98,7 +99,7 @@
     </a>`;
   }
   // the live jobs by client: the worst status first, then the biggest cost; a client with one live job is a link to that job
-  const RANK = { red: 0, amber: 1, incomplete: 2, green: 3, not_started: 4, none: 5 };
+  const RANK = { red: 0, amber: 1, incomplete: 2, check: 3, green: 4, not_started: 5, none: 6 };
   const clientName = (c) => c || "No client";
   function byClient(live, finished) {
     const groups = new Map();
@@ -107,7 +108,7 @@
     for (const j of (finished || [])) add(clientName(j.client)).finished.push(j);
     return [...groups.values()].sort((a, b) => (b.jobs.length > 0) - (a.jobs.length > 0) || a.worst - b.worst || b.cost - a.cost || a.client.localeCompare(b.client));
   }
-  const dots = (jobs) => ["red", "amber", "incomplete", "green", "not_started"].map((s) => { const n = jobs.filter((j) => j.status === s).length; return n ? `<span><i class="dot ${s}"></i>${n}</span>` : ""; }).join("");
+  const dots = (jobs) => ["red", "amber", "incomplete", "check", "green", "not_started"].map((s) => { const n = jobs.filter((j) => j.status === s).length; return n ? `<span><i class="dot ${s}"></i>${n}</span>` : ""; }).join("");
   const arrow = `<svg class="arrow" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   // a client's row: one live job → a link to the job; else a collapsed row that opens to the job cards (and, on the Jobs page, the client's finished jobs behind a small arrow)
   function clientRow(g, o = {}) {
@@ -230,7 +231,7 @@
       </section>
       <div class="cols">
         <section class="main-col">
-          <div class="row"><h2>Needs attention</h2><div class="legend"><span><i class="dot green"></i>On track</span><span><i class="dot amber"></i>Watch</span><span><i class="dot red"></i>Over budget</span></div></div>
+          <div class="row"><h2>Needs attention</h2><div class="legend"><span><i class="dot green"></i>On track</span><span><i class="dot amber"></i>Watch</span><span><i class="dot red"></i>Over budget</span><span><i class="dot incomplete"></i>Costs incomplete</span><span><i class="dot check"></i>Check costs</span><span><i class="dot not_started"></i>Not started</span></div></div>
           ${attention.length ? attention.map(jobCard).join("") : `<div class="card empty">${h.jobs.length ? "Every live job is on track." : "No live jobs: nothing on the latest turnover sheet is still to bill, and no supplier invoice came in the last three months."}</div>`}
           ${groups.length ? `<h2 style="margin-top:8px">Clients</h2>${groups.map(clientRow).join("")}` : ""}
           ${h.finished.length ? `<a class="link-btn" href="/jobs" data-link>All jobs, ${h.finished.length} finished included</a>` : ""}
@@ -277,9 +278,10 @@
   }
 
   // the job page's fourth figure: the forecast margin (with the quoted margin under it, unless the job is over budget); with no forecast, the quoted margin, or on an over-budget job the overrun
-  const marginFig = (j) => j.margin != null
+  const marginFig = (j) => j.margin != null && j.status !== "check"
     ? `<span class="label">Forecast margin</span><span class="big">${pct(j.margin)}</span>${j.quoted_margin != null && j.status !== "red" ? `<span class="small soft">quoted margin ${pct(j.quoted_margin)}</span>` : ""}`
     : j.status === "red" ? `<span class="label">Forecast margin</span><span class="big">—</span><span class="small soft">${j.overrun ? `over budget by ${eur(j.overrun)}` : "no forecast yet"}</span>`
+    : j.status === "check" ? `<span class="label">Forecast margin</span><span class="big">—</span><span class="small soft">some invoices may belong to another job</span>`
     : j.quoted_margin != null ? `<span class="label">Quoted margin</span><span class="big">${pct(j.quoted_margin)}</span><span class="small soft">no forecast yet: the sheet's margin</span>`
     : `<span class="label">Forecast margin</span><span class="big">—</span>`;
   async function renderJob(ref) {
