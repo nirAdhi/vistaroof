@@ -437,7 +437,7 @@ def test_every_home_figure_matches_the_list_it_opens(admin, fresh_db):
     assert (t["left_to_bill"]["part_billed"], t["left_to_bill"]["part_billed_jobs"]) == (110000.0, 2) and (t["left_to_bill"]["not_started"], t["left_to_bill"]["not_started_jobs"]) == (80000.0, 1)
     assert t["left_to_bill"]["part_billed"] + t["left_to_bill"]["not_started"] == t["left_to_bill"]["total"]
     unplaced = admin.get("/api/home/invoices?unplaced=1").json()
-    assert (t["not_on_job"]["count"], t["not_on_job"]["total"]) == (unplaced["count"], unplaced["total"]) == (2, 1000.0)
+    assert (t["not_on_job"]["count"] + t["not_on_job"]["bucket_count"], round(t["not_on_job"]["total"] + t["not_on_job"]["bucket_total"], 2)) == (unplaced["count"], unplaced["total"]) == (2, 1000.0)
     assert {(r["supplier"], r["client"]) for r in unplaced["rows"]} == {("Membrane Supplies", "Harbour Homes"), ("Gutter Parts", None)}
     month = admin.get(f"/api/home/invoices?from={t['month_from']}&to={h['today']}").json()
     assert t["spent_month"] == month["total"]
@@ -448,3 +448,40 @@ def test_every_home_figure_matches_the_list_it_opens(admin, fresh_db):
     assert rows["Riverside Developments"]["live_jobs"] == 1 and rows["Riverside Developments"]["left_to_bill"] == 50000.0 and [c["client"] for c in h["clients"]] == ["Harbour Homes", "Riverside Developments"]
     assert h["last_sync"] == db.last_sync_at() and h["last_sync"] and h["billing_note"].startswith("Billing counted up to the end of ")
     assert h["tiles"]["labels"]["check"] == "Check costs"
+
+
+def test_the_costs_not_on_a_job_tile_follows_the_period_and_agrees_with_the_ledger_row_the_badge_and_the_lists(admin, fresh_db):
+    """"Costs not on a job" within the period: the main figure is the costs with no job and no client (the full
+    ledger's "costs not on a job" row without its overheads), the second line the costs whose client is known and job
+    is not; each opens exactly its invoices with the same total; the menu badge is the two counts together; the inbox
+    returns every item with the period's count, the older ones kept."""
+    from app import analytics
+    today = date.today()
+    frm, to = (today - timedelta(days=365)).isoformat(), today.isoformat()
+    recent, old = (today - timedelta(days=30)).isoformat(), (today - timedelta(days=700)).isoformat()
+    _record("C301", "Booth Row (job 301)", "Harbour Homes", today.year, 100000, 25)
+    _invoice("C301 a.pdf", "Membrane Supplies", 5000, recent)
+    _invoice("b.pdf", "Gutter Parts", 300, recent)  # no job, no client, within the period
+    _invoice("c.pdf", "Gutter Parts", 400, old)  # the same, before it
+    for name, net, when in (("d.pdf", 700, recent), ("e.pdf", 900, old)):  # the client known, the job not
+        i = _invoice(name, "Membrane Supplies", net, when)
+        db.update_document(i, {"client": "Harbour Homes", "project": None}, {})
+    _invoice("fuel.pdf", "Nowhere Fuels", 50, recent, category="overhead", overhead_group="Vehicles & fuel")  # an overhead on no job: filed, never "not on a job"
+    jobs.refresh()
+    h = admin.get(f"/api/home?from={frm}&to={to}").json()
+    t = h["tiles"]["not_on_job"]
+    assert t == {"count": 1, "total": 300.0, "bucket_count": 1, "bucket_total": 700.0} and h["inbox_count"] == 2 and h["tiles"]["decisions"] == 2
+    ledger = next(pj for c in analytics.clients(db.all_done_documents(), frm, to) for pj in c["jobs"] if pj["name"] == jobs.NO_PROJECT)
+    assert round(ledger["expenses"] - ledger["overheads"], 2) == t["total"] == 300.0 and ledger["overheads"] == 50.0
+    waiting = admin.get(f"/api/home/invoices?from={frm}&to={to}&waiting=1").json()
+    bucket = admin.get(f"/api/home/invoices?from={frm}&to={to}&bucket=1").json()
+    assert (waiting["count"], waiting["total"], [r["supplier"] for r in waiting["rows"]], waiting["rows"][0]["client"]) == (1, 300.0, ["Gutter Parts"], None)
+    assert (bucket["count"], bucket["total"], bucket["rows"][0]["client"]) == (1, 700.0, "Harbour Homes")
+    inbox = admin.get(f"/api/home/inbox?from={frm}&to={to}").json()
+    assert inbox["count"] == 2 == t["count"] + t["bucket_count"] and inbox["older"] == 2 and len(inbox["items"]) == 4 and inbox["not_on_job"] == t
+    assert {i["supplier"] for i in inbox["items"] if i["date"] < frm} == {"Gutter Parts", "Membrane Supplies"}  # the older ones are returned, the page puts them behind a link
+    # all time, the two older ones count too; the ledger's row agrees again
+    h = admin.get("/api/home").json()
+    assert h["tiles"]["not_on_job"] == {"count": 2, "total": 700.0, "bucket_count": 2, "bucket_total": 1600.0} and h["inbox_count"] == 4
+    ledger = next(pj for c in analytics.clients(db.all_done_documents(), None, None) for pj in c["jobs"] if pj["name"] == jobs.NO_PROJECT)
+    assert round(ledger["expenses"] - ledger["overheads"], 2) == 700.0 and admin.get("/api/home/inbox").json()["count"] == 4

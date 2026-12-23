@@ -259,7 +259,8 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
     over_rows = [{**g, "expenses": _r(g["expenses"])} for g in sorted(groups.values(), key=lambda g: order.get(g["group"], 99))]
     items = inbox(docs)
     first = (user_name or "").strip().split(" ")[0] if user_name else None  # the owner's first name from Admin → Company, never a login name
-    unplaced = invoices(docs, None, None, unplaced=True)  # the costs on no job, all time: the tile's count and value are its list's
+    not_on_job = not_on_job_counts(docs, date_from, date_to)  # the period's costs on no job: the tile's figures are its lists', the badge their count
+    recent = [i for i in items if in_period(i.get("date"), date_from, date_to)]
     part_billed = [j for j in live if (j.get("billed") or 0) > 0]
     not_started = [j for j in live if not (j.get("billed") or 0)]
     by_status = {s: sum(1 for j in live if j["status"] == s) for s in ORDER}  # every live job under one label: the counts add up to the live total
@@ -273,18 +274,35 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
             "at_risk": by_status["red"], "watch": by_status["amber"],
             "check": by_status["check"],  # a confirmed problem is never one resting on a name alone
             "by_status": by_status, "labels": LABELS,
-            "not_on_job": {"count": unplaced["count"], "total": unplaced["total"]},
-            "decisions": len(items),
+            "not_on_job": not_on_job,
+            "decisions": not_on_job["count"] + not_on_job["bucket_count"],
         },
         "jobs": live, "finished": finished,
         "top_left_to_bill": sorted([j for j in live if (j.get("wih") or 0) > 0], key=lambda j: -(j["wih"] or 0))[:5],
         "clients": client_rows(live),
         "all_jobs": picker_jobs(live, finished, today),
-        "inbox": items[:3], "inbox_count": len(items),
+        "inbox": recent[:3], "inbox_count": not_on_job["count"] + not_on_job["bucket_count"],  # the badge: the period's invoices on no job
         "overheads": {"total": _r(sum(g["expenses"] for g in over_rows)), "docs": sum(g["docs"] for g in over_rows), "groups": over_rows},
         "last_sync": db.last_sync_at(),
         "billing_note": f"Billing counted up to the end of {(today.replace(day=1) - timedelta(days=1)).strftime('%B %Y')}.",
     }
+
+
+def in_period(when: str | None, date_from: str | None, date_to: str | None) -> bool:
+    """Whether a date falls within the period (an undated item counts as within it, as the ledger's lists do)."""
+    if not when:
+        return True
+    return (not date_from or when >= date_from) and (not date_to or when <= date_to)
+
+
+def not_on_job_counts(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None) -> dict[str, Any]:
+    """The "Costs not on a job" tile within the period: the costs with no job and no client (``invoices(waiting=True)``,
+    the full ledger's "costs not on a job" row without its overheads) and, apart, the costs whose client is known and
+    job is not (``invoices(bucket=True)``). Each figure is its list's count and total; the menu badge is the two counts
+    together."""
+    waiting = invoices(docs, date_from, date_to, waiting=True)
+    bucket = invoices(docs, date_from, date_to, bucket=True)
+    return {"count": waiting["count"], "total": waiting["total"], "bucket_count": bucket["count"], "bucket_total": bucket["total"]}
 
 
 def client_rows(live: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -386,7 +404,7 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
 
 
 def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, job: str | None = None, supplier: str | None = None,
-             group: str | None = None, overheads_only: bool = False, waiting: bool = False, unplaced: bool = False) -> dict[str, Any]:
+             group: str | None = None, overheads_only: bool = False, waiting: bool = False, unplaced: bool = False, bucket: bool = False) -> dict[str, Any]:
     """Every supplier invoice that counts as a cost within the dates, by the ledger's own rules (``analytics._money``:
     a duplicate by number dropped, a statement or a flagged figure counting nothing, a credit note the other way, an
     invoice over several sites as its parts, the net as the ledger takes it), across every job, every client's "not yet
@@ -394,8 +412,9 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
     a job's page, and the /invoices page: a total shown anywhere is the sum of the rows listed for it. Narrowed by the
     job's full name, the supplier, an overhead group, or to overheads only. An invoice that names no job and no client
     (the costs on no job) waits for a person to set the job and counts nowhere until then: left out unless ``waiting``
-    asks for those alone. ``unplaced`` asks for every cost on no job: the waiting ones and every client's "not yet on
-    a job" bucket, the list behind the "Costs not on a job" tile."""
+    asks for those alone (the "Costs not on a job" tile's main figure, the full ledger's "costs not on a job" row
+    without its overheads). ``bucket`` asks for the costs whose client is known and job is not (every client's "not
+    yet on a job" bucket, the tile's second line); ``unplaced`` for both together."""
     prepared = analytics.with_vat(docs, "excl")
     job_dir, per_job = analytics._docs_by_job(prepared)
     names = {j["name"] for j in job_dir.values()}
@@ -407,6 +426,8 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
         if waiting and name != jobs.NO_PROJECT:
             continue
         if unplaced and name != jobs.NO_PROJECT and not jobs.bucket_client(name):
+            continue
+        if bucket and not jobs.bucket_client(name):
             continue
         _totals, _months, rows = analytics._money(mine, date_from, date_to)
         for r in rows:

@@ -72,6 +72,9 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; }
 .tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; display: flex; flex-direction: column; gap: 6px; color: var(--ink); min-height: 44px; }
 .tile:hover { border-color: #C9D3E0; }
+.tile .tile-link { display: flex; flex-direction: column; gap: 6px; color: inherit; }
+.tile .tile-line { border-top: 1px solid var(--line-soft); padding-top: 8px; margin-top: 2px; color: var(--soft); min-height: 32px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.tile .tile-line:hover, .tile .tile-link:hover .label { color: var(--link); }
 .tile .label { font-size: 13px; font-weight: 600; color: var(--soft); text-transform: uppercase; letter-spacing: .04em; }
 .tile .big { font-size: 32px; font-weight: 700; line-height: 1.1; }
 .tile .sub { font-size: 14px; color: var(--soft); }

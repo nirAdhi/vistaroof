@@ -229,7 +229,10 @@
         <a class="tile" href="/jobs?view=billing" data-link><span class="label">Left to bill</span><span class="big">${compact(lb.total)}</span><span class="sub">${compact(lb.part_billed)} part billed · ${compact(lb.not_started)} not started billing</span></a>
         <a class="tile" href="/invoices?from=${t.month_from}&to=${h.today}&title=${encodeURIComponent("Spent this month")}" data-link><span class="label">Spent this month</span><span class="big">${compact(t.spent_month)}</span><span class="sub">${compact(t.spent_month_jobs)} on jobs · ${compact(t.spent_month_overheads)} overheads</span></a>
         <a class="tile ${t.at_risk ? "red" : ""}" href="/jobs?status=red" data-link><span class="label">Jobs at risk</span><span class="big">${t.at_risk}</span><span class="sub">${t.at_risk ? "confirmed over budget" : t.watch ? `none confirmed, ${t.watch} to watch` : "none confirmed"}</span></a>
-        <a class="tile ${t.not_on_job.count ? "amber" : ""}" href="/invoices?unplaced=1&title=${encodeURIComponent("Costs not on a job")}" data-link><span class="label">Costs not on a job</span><span class="big">${t.not_on_job.count}</span><span class="sub">${t.not_on_job.count === 1 ? "invoice" : "invoices"} · ${compact(t.not_on_job.total)} · no client included</span></a>
+        <div class="tile ${t.not_on_job.count ? "amber" : ""}">
+          <a class="tile-link" href="/invoices?${periodQuery()}&waiting=1&title=${encodeURIComponent("Costs not on a job")}" data-link><span class="label">Costs not on a job</span><span class="big">${eur(t.not_on_job.total)}</span><span class="sub">${t.not_on_job.count} invoice${t.not_on_job.count === 1 ? "" : "s"} with no job and no client, ${periodWords()}</span></a>
+          <a class="sub tile-line" href="/invoices?${periodQuery()}&bucket=1&title=${encodeURIComponent("Client known, job not yet")}" data-link>Client known, job not yet: <b>${eur(t.not_on_job.bucket_total)}</b> · ${t.not_on_job.bucket_count} invoice${t.not_on_job.bucket_count === 1 ? "" : "s"}</a>
+        </div>
       </section>
       <section class="card status-strip"><span class="strip-title">${h.jobs.length} live job${h.jobs.length === 1 ? "" : "s"}</span>${counts || `<span class="small soft">No live jobs.</span>`}</section>
       <div class="cols">
@@ -364,24 +367,34 @@
     bindPeriod();
   }
 
+  // the inbox: the period's invoices first (the badge's count), the older ones behind "Show older invoices", never gone
   async function renderInbox() {
-    const r = await api("/api/home/inbox");
+    const r = await api(`/api/home/inbox?${periodQuery()}`);
     state.inboxItems = r.items; state.pickerJobs = r.jobs || state.pickerJobs || [];
     if (!state.home) await loadHome();
     $("#navCount").hidden = !r.count; $("#navCount").textContent = r.count;
-    const asks = r.items.filter((i) => i.kind !== "waiting"), waiting = r.items.filter((i) => i.kind === "waiting");
+    const p = periodRange(state.period);
+    const recent = (i) => !i.date || ((!p.from || i.date >= p.from) && (!p.to || i.date <= p.to));
+    const now = r.items.filter(recent), older = r.items.filter((i) => !recent(i));
+    const asks = now.filter((i) => i.kind !== "waiting"), waiting = now.filter((i) => i.kind === "waiting");
     const who = state.home && state.home.first_name ? `Waiting for ${state.home.first_name}` : "Waiting for you";
     const w = { count: waiting.length, total: waiting.reduce((s, i) => s + (i.amount || 0), 0) };
     const waitHead = () => `${who} <span class="small">${w.count} invoice${w.count === 1 ? "" : "s"} · ${eur(w.total, true)}</span>`;
+    const oldTotal = older.reduce((s, i) => s + (i.amount || 0), 0);
     $("#app").innerHTML = `
-      <div class="head"><div><h1>Needs your decision</h1><p class="soft" style="margin:6px 0 0">${r.count ? `${r.count} invoice${r.count === 1 ? "" : "s"} waiting for a job. Tap a job to link the invoice; Undo puts it back.` : "Nothing waiting: every invoice is on a job."}</p></div></div>
+      <div class="head"><div><h1>Needs your decision</h1><p class="soft" style="margin:6px 0 0">${r.count ? `${r.count} invoice${r.count === 1 ? "" : "s"} on no job, ${periodWords()}. Tap a job to link the invoice; Undo puts it back.` : `Nothing waiting from ${periodWords()}: every invoice is on a job.`}</p></div>${periodHtml()}</div>
       <section class="ask-list" id="inboxList">${asks.map(askCard).join("")}</section>
       ${waiting.length ? `<h2 id="waitHead" style="margin:24px 0 6px">${waitHead()}</h2>
       <p class="soft" style="margin:0 0 12px">These invoices name no job, so no job is suggested. They count nowhere until you set the job here, or file them as overheads.</p>
-      <section class="ask-list" id="waitList">${waiting.map(askCard).join("")}</section>` : ""}`;
+      <section class="ask-list" id="waitList">${waiting.map(askCard).join("")}</section>` : ""}
+      ${older.length ? `<p style="margin:24px 0 0"><a href="#" id="showOlder" style="font-weight:600;font-size:14px">Show older invoices (${older.length} before ${periodWords()}, ${eur(oldTotal, true)})</a></p>
+      <section class="ask-list" id="olderList" hidden><h2 style="margin:16px 0 6px">Older invoices <span class="small">${older.length} · ${eur(oldTotal, true)}</span></h2>${older.map(askCard).join("")}</section>` : ""}`;
+    const show = $("#showOlder");
+    if (show) show.addEventListener("click", (e) => { e.preventDefault(); $("#olderList").hidden = false; show.parentElement.hidden = true; });
+    bindPeriod();
     bindAsk($("#app"), (delta, item) => {
-      r.count += delta; $("#navCount").textContent = r.count; $("#navCount").hidden = !r.count;
-      if (item && item.kind === "waiting") { w.count += delta; w.total += delta * (item.amount || 0); const hd = $("#waitHead"); if (hd) hd.innerHTML = waitHead(); }
+      if (item && recent(item)) { r.count += delta; $("#navCount").textContent = r.count; $("#navCount").hidden = !r.count; }
+      if (item && item.kind === "waiting" && recent(item)) { w.count += delta; w.total += delta * (item.amount || 0); const hd = $("#waitHead"); if (hd) hd.innerHTML = waitHead(); }
     });
   }
 
@@ -390,7 +403,7 @@
     const q = new URLSearchParams();
     ["from", "to", "job", "supplier", "group"].forEach((k) => { if (params.get(k)) q.set(k, params.get(k)); });
     if (params.get("overheads") === "1") q.set("overheads", "1");
-    if (params.get("unplaced") === "1") q.set("unplaced", "1");
+    ["unplaced", "waiting", "bucket"].forEach((k) => { if (params.get(k) === "1") q.set(k, "1"); });
     const r = await api(`/api/home/invoices?${q}`);
     const title = params.get("title") || "Invoices";
     const spanWords = params.get("from") || params.get("to") ? ` from ${day(params.get("from"))} to ${day(params.get("to"))}` : "";
@@ -399,7 +412,7 @@
     $("#app").innerHTML = `
       ${backLink(parent[0], parent[1])}
       <div class="head"><div><h1>${esc(title)}</h1><p class="soft" style="margin:6px 0 0">${r.count} invoice${r.count === 1 ? "" : "s"}${spanWords} · ${eur(r.total, true)}</p></div></div>
-      <section class="card">${invoiceRows(params.get("unplaced") === "1" ? r.rows.map((i) => ({ ...i, job: i.client ? `${i.client} (no job yet)` : "No client" })) : r.rows, { showJob: !params.get("job") })}</section>`;
+      <section class="card">${invoiceRows(["unplaced", "waiting", "bucket"].some((k) => params.get(k) === "1") ? r.rows.map((i) => ({ ...i, job: i.client ? `${i.client} (no job yet)` : "No client" })) : r.rows, { showJob: !params.get("job") })}</section>`;
     bindDocs($("#app"));
   }
 

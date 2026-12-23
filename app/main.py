@@ -570,14 +570,16 @@ def home_job_report(ref: str = Query(..., min_length=1, max_length=300), role: s
 @app.get("/api/home/invoices")
 def home_invoices(request: Request, date_from: str | None = Query(None, alias="from", max_length=10), date_to: str | None = Query(None, alias="to", max_length=10),
                   job: str | None = Query(None, max_length=300), supplier: str | None = Query(None, max_length=200), group: str | None = Query(None, max_length=60),
-                  overheads: bool = False, unplaced: bool = False, explain: bool = False, role: str = Depends(require_login)) -> dict[str, Any]:
+                  overheads: bool = False, unplaced: bool = False, waiting: bool = False, bucket: bool = False, explain: bool = False,
+                  role: str = Depends(require_login)) -> dict[str, Any]:
     """The invoices behind a figure of the client view, by the one query the figures themselves use (home.invoices):
     the rows, their count and their total, which is the figure. ``explain`` (admin only) adds the documents a plain
     read of the stored rows would list that this query leaves out or counts differently, with the rule behind each."""
-    key = (date_from, date_to, job, supplier, group, overheads, unplaced, explain and role == "admin")
+    key = (date_from, date_to, job, supplier, group, overheads, unplaced, waiting, bucket, explain and role == "admin")
     def build() -> dict[str, Any]:
         docs = db.cached_done_documents()
-        out = home.invoices(docs, date_from or None, date_to or None, job=job or None, supplier=supplier or None, group=group or None, overheads_only=overheads, unplaced=unplaced)
+        out = home.invoices(docs, date_from or None, date_to or None, job=job or None, supplier=supplier or None, group=group or None, overheads_only=overheads,
+                            unplaced=unplaced, waiting=waiting, bucket=bucket)
         if explain and role == "admin" and not (job or supplier or group or overheads):
             out["left_out"] = home.invoices_explain(docs, date_from or None, date_to or None)
         return out
@@ -585,17 +587,23 @@ def home_invoices(request: Request, date_from: str | None = Query(None, alias="f
 
 
 @app.get("/api/home/inbox")
-def home_inbox(role: str = Depends(require_login)) -> dict[str, Any]:
+def home_inbox(date_from: str | None = Query(None, alias="from", max_length=10), date_to: str | None = Query(None, alias="to", max_length=10),
+               role: str = Depends(require_login)) -> dict[str, Any]:
     """The "needs your decision" inbox: every invoice waiting for a job, with the jobs it may belong to; the ones with
-    no job reference at all in their own group ("Waiting for <the owner>"), no job suggested."""
+    no job reference at all in their own group ("Waiting for <the owner>"), no job suggested. Every item is returned
+    (the page puts the ones before the period behind "Show older invoices"); ``count`` is the period's invoices on no
+    job, the menu badge, the same two queries as the Home tile."""
     def build() -> dict[str, Any]:
         docs = db.cached_done_documents()
         items = home.inbox(docs)
         live, finished = home._cards(docs, None, date.today(), home.thresholds())
         waiting = [i for i in items if i["kind"] == "waiting"]  # no job reference: their own group, with a count and a total, counted nowhere until a person sets the job
-        return {"items": items, "count": len(items), "jobs": home.picker_jobs(live, finished, date.today()),
+        counts = home.not_on_job_counts(docs, date_from or None, date_to or None)
+        return {"items": items, "count": counts["count"] + counts["bucket_count"], "not_on_job": counts, "period": {"from": date_from or None, "to": date_to or None},
+                "older": sum(1 for i in items if not home.in_period(i.get("date"), date_from or None, date_to or None)),
+                "jobs": home.picker_jobs(live, finished, date.today()),
                 "waiting": {"count": len(waiting), "total": round(sum(i["amount"] or 0 for i in waiting), 2)}}
-    return _cached("home_inbox", (date.today().isoformat(),), build, role)
+    return _cached("home_inbox", (date.today().isoformat(), date_from, date_to), build, role)
 
 
 @app.get("/api/home/search", dependencies=[Depends(require_login)])
