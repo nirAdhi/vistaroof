@@ -1428,6 +1428,13 @@ def audit_rows(limit: int = 200, action: str | None = None) -> list[dict[str, An
         return [dict(r) for r in rows]
 
 
+def last_sync_at() -> str | None:
+    """When the latest sync run ended (done, failed or interrupted), None before the first: the Home page's footer."""
+    with connect() as conn:
+        row = conn.execute("SELECT MAX(finished_at) AS t FROM sync_runs").fetchone()
+    return row["t"] if row else None
+
+
 def last_runs(limit: int = 10) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM sync_runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()

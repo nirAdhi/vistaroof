@@ -570,14 +570,14 @@ def home_job_report(ref: str = Query(..., min_length=1, max_length=300), role: s
 @app.get("/api/home/invoices")
 def home_invoices(request: Request, date_from: str | None = Query(None, alias="from", max_length=10), date_to: str | None = Query(None, alias="to", max_length=10),
                   job: str | None = Query(None, max_length=300), supplier: str | None = Query(None, max_length=200), group: str | None = Query(None, max_length=60),
-                  overheads: bool = False, explain: bool = False, role: str = Depends(require_login)) -> dict[str, Any]:
+                  overheads: bool = False, unplaced: bool = False, explain: bool = False, role: str = Depends(require_login)) -> dict[str, Any]:
     """The invoices behind a figure of the client view, by the one query the figures themselves use (home.invoices):
     the rows, their count and their total, which is the figure. ``explain`` (admin only) adds the documents a plain
     read of the stored rows would list that this query leaves out or counts differently, with the rule behind each."""
-    key = (date_from, date_to, job, supplier, group, overheads, explain and role == "admin")
+    key = (date_from, date_to, job, supplier, group, overheads, unplaced, explain and role == "admin")
     def build() -> dict[str, Any]:
         docs = db.cached_done_documents()
-        out = home.invoices(docs, date_from or None, date_to or None, job=job or None, supplier=supplier or None, group=group or None, overheads_only=overheads)
+        out = home.invoices(docs, date_from or None, date_to or None, job=job or None, supplier=supplier or None, group=group or None, overheads_only=overheads, unplaced=unplaced)
         if explain and role == "admin" and not (job or supplier or group or overheads):
             out["left_out"] = home.invoices_explain(docs, date_from or None, date_to or None)
         return out

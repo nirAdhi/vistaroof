@@ -23,7 +23,7 @@ stats = {"hits": 0, "misses": 0}
 
 def stamp() -> str:
     """What every cached page depends on: the ledger's version and the settings that shape the figures."""
-    return db.ledger_version() + "|" + "|".join(str(settings.get(k, "")) for k in SETTINGS_KEYS)
+    return db.ledger_version() + "|" + (db.last_sync_at() or "") + "|" + "|".join(str(settings.get(k, "")) for k in SETTINGS_KEYS)  # the last sync's time is on Home
 
 
 def get(name: str, key: tuple, build: Callable[[], Any], role: str | None = None) -> Any:

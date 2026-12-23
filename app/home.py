@@ -259,20 +259,49 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
     over_rows = [{**g, "expenses": _r(g["expenses"])} for g in sorted(groups.values(), key=lambda g: order.get(g["group"], 99))]
     items = inbox(docs)
     first = (user_name or "").strip().split(" ")[0] if user_name else None  # the owner's first name from Admin → Company, never a login name
+    unplaced = invoices(docs, None, None, unplaced=True)  # the costs on no job, all time: the tile's count and value are its list's
+    part_billed = [j for j in live if (j.get("billed") or 0) > 0]
+    not_started = [j for j in live if not (j.get("billed") or 0)]
+    by_status = {s: sum(1 for j in live if j["status"] == s) for s in ORDER}  # every live job under one label: the counts add up to the live total
     return {
         "first_name": first or None, "today": today.isoformat(), "period": {"from": date_from, "to": date_to}, "thresholds": th,
         "tiles": {
             "work_in_hand": _r(sum(j["wih"] or 0 for j in live)), "live_jobs": len(live),
+            "left_to_bill": {"total": _r(sum(j["wih"] or 0 for j in live)), "part_billed": _r(sum(j["wih"] or 0 for j in part_billed)), "part_billed_jobs": len(part_billed),
+                             "not_started": _r(sum(j["wih"] or 0 for j in not_started)), "not_started_jobs": len(not_started)},
             "spent_month": _r(spent), "spent_month_jobs": _r(spent - spent_over), "spent_month_overheads": _r(spent_over), "month_from": month_from,
-            "at_risk": sum(1 for j in live if j["status"] == "red"), "watch": sum(1 for j in live if j["status"] == "amber"),
-            "check": sum(1 for j in live if j["status"] == "check"),  # a confirmed problem is never one resting on a name alone
+            "at_risk": by_status["red"], "watch": by_status["amber"],
+            "check": by_status["check"],  # a confirmed problem is never one resting on a name alone
+            "by_status": by_status, "labels": LABELS,
+            "not_on_job": {"count": unplaced["count"], "total": unplaced["total"]},
             "decisions": len(items),
         },
         "jobs": live, "finished": finished,
+        "top_left_to_bill": sorted([j for j in live if (j.get("wih") or 0) > 0], key=lambda j: -(j["wih"] or 0))[:5],
+        "clients": client_rows(live),
         "all_jobs": picker_jobs(live, finished, today),
         "inbox": items[:3], "inbox_count": len(items),
         "overheads": {"total": _r(sum(g["expenses"] for g in over_rows)), "docs": sum(g["docs"] for g in over_rows), "groups": over_rows},
+        "last_sync": db.last_sync_at(),
+        "billing_note": f"Billing counted up to the end of {(today.replace(day=1) - timedelta(days=1)).strftime('%B %Y')}.",
     }
+
+
+def client_rows(live: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per client with a live job: how many, their contracts, what is left to bill and the cost so far, the
+    sums of the cards; the biggest left to bill first."""
+    rows: dict[str, dict[str, Any]] = {}
+    for j in live:
+        c = j.get("client") or "No client"
+        r = rows.setdefault(c, {"client": c, "live_jobs": 0, "contract": 0.0, "left_to_bill": 0.0, "cost": 0.0, "worst": len(ORDER)})
+        r["live_jobs"] += 1
+        r["contract"] += j.get("contract") or 0
+        r["left_to_bill"] += j.get("wih") or 0
+        r["cost"] += j.get("cost") or 0
+        r["worst"] = min(r["worst"], ORDER.get(j["status"], len(ORDER)))
+    out = [{**r, "contract": _r(r["contract"]), "left_to_bill": _r(r["left_to_bill"]), "cost": _r(r["cost"])} for r in rows.values()]
+    out.sort(key=lambda r: (-(r["left_to_bill"] or 0), r["client"]))
+    return out
 
 
 PLAIN_CATEGORY = {
@@ -357,7 +386,7 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
 
 
 def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, job: str | None = None, supplier: str | None = None,
-             group: str | None = None, overheads_only: bool = False, waiting: bool = False) -> dict[str, Any]:
+             group: str | None = None, overheads_only: bool = False, waiting: bool = False, unplaced: bool = False) -> dict[str, Any]:
     """Every supplier invoice that counts as a cost within the dates, by the ledger's own rules (``analytics._money``:
     a duplicate by number dropped, a statement or a flagged figure counting nothing, a credit note the other way, an
     invoice over several sites as its parts, the net as the ledger takes it), across every job, every client's "not yet
@@ -365,7 +394,8 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
     a job's page, and the /invoices page: a total shown anywhere is the sum of the rows listed for it. Narrowed by the
     job's full name, the supplier, an overhead group, or to overheads only. An invoice that names no job and no client
     (the costs on no job) waits for a person to set the job and counts nowhere until then: left out unless ``waiting``
-    asks for those alone."""
+    asks for those alone. ``unplaced`` asks for every cost on no job: the waiting ones and every client's "not yet on
+    a job" bucket, the list behind the "Costs not on a job" tile."""
     prepared = analytics.with_vat(docs, "excl")
     job_dir, per_job = analytics._docs_by_job(prepared)
     names = {j["name"] for j in job_dir.values()}
@@ -376,11 +406,13 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
             continue
         if waiting and name != jobs.NO_PROJECT:
             continue
+        if unplaced and name != jobs.NO_PROJECT and not jobs.bucket_client(name):
+            continue
         _totals, _months, rows = analytics._money(mine, date_from, date_to)
         for r in rows:
             if r["group"] not in analytics.COST_GROUPS:
                 continue
-            if name == jobs.NO_PROJECT and (r.get("category") != "overhead") != waiting:
+            if name == jobs.NO_PROJECT and (r.get("category") != "overhead") != (waiting or unplaced):
                 continue  # on no job: an overhead is filed and counts; anything else waits for a person and counts nowhere
             if overheads_only and r.get("category") != "overhead":
                 continue
@@ -397,7 +429,7 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
         out.append({"id": r["id"], "date": r.get("date"), "supplier": r.get("counterparty") or "(supplier not read)",
                     "what": what_for(by_id.get(r["id"], {}), lines.get(r["id"], [])), "amount": r.get("net_amount"), "web_link": r.get("web_link"),
                     "number": r.get("document_number"), "job": _short_name(name) if on_job else None, "job_ref": jobs.ref_from(name) if on_job else None,
-                    "part": r.get("part")})
+                    "client": jobs.bucket_client(name), "part": r.get("part")})
     total = sum(r["amount"] or 0 for r in out)
     over = sum(r.get("net_amount") or 0 for _n, r in picked if r.get("category") == "overhead")
     return {"rows": out, "count": len(out), "total": _r(total), "overheads": _r(over), "jobs": _r(total - over)}

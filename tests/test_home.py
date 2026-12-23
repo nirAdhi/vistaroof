@@ -407,3 +407,44 @@ def test_a_job_whose_cost_rests_on_a_sites_name_alone_reads_check_costs_and_is_n
         {"site": "Booth Row (job 301)", "amount": 1000.0, "job": "301", "how": "number"}, {"site": "Booth Row (job 301)", "amount": 1000.0, "job": "301"},
         {"site": "C303 Lodge", "amount": 1000.0, "job": "303"}]}
     assert [p["_how"] for p in analytics._site_parts(d, jd)] == ["number", "name", "number"]
+
+
+def test_every_home_figure_matches_the_list_it_opens(admin, fresh_db):
+    """The Home layout's figures and their lists: "Left to bill" (part billed and not started billing) is the live
+    jobs' sum; the status counts add up to the live total; "Jobs at risk" counts the confirmed over-budget jobs only;
+    "Costs not on a job" is the count and value of the unplaced list (a client's bucket and no client alike); the
+    biggest amounts left to bill are the top five; the client rows are the cards' sums; the footer has the last sync
+    and the billing note."""
+    from app import analytics
+    _record("C301", "Booth Row (job 301)", "Harbour Homes", 2026, 100000, 25)
+    _record("C302", "Andrew Park (job 302)", "Harbour Homes", 2026, 80000, 25)
+    _record("C303", "St Fintan's Lodge (job 303)", "Riverside Developments", 2026, 60000, 25)
+    _billed("Booth Row (job 301)", "2026-03", 40000); _billed("St Fintan's Lodge (job 303)", "2026-03", 10000)
+    _invoice("C301 a.pdf", "Membrane Supplies", 90000, "2026-04-02")  # over budget, confirmed
+    _invoice("C302 b.pdf", "Membrane Supplies", 1000, "2026-04-03")  # nothing billed yet: on track by its figures, not started billing
+    on_bucket = _invoice("c.pdf", "Membrane Supplies", 700, "2026-04-04")
+    db.update_document(on_bucket, {"client": "Harbour Homes", "project": None}, {})
+    _invoice("d.pdf", "Gutter Parts", 300, "2026-04-05")  # no job, no client: waiting
+    _invoice("fuel.pdf", "Nowhere Fuels", 50, "2026-04-06", category="overhead", overhead_group="Vehicles & fuel")  # an overhead on no job is filed, not unplaced
+    run = db.start_run("local", None, "Box", False, "manual")
+    db.update_run(run, status="done", finished_at=db.now_iso(), total=0, processed=0, skipped=0, errors=0, removed=0)
+    jobs.refresh()
+    h = admin.get("/api/home").json()
+    t = h["tiles"]
+    live = h["jobs"]
+    assert len(live) == 3 and sum(t["by_status"].values()) == len(live) and t["by_status"]["red"] == 1 and t["at_risk"] == 1
+    assert t["left_to_bill"]["total"] == round(sum(j["wih"] for j in live), 2) == 60000 + 80000 + 50000
+    assert (t["left_to_bill"]["part_billed"], t["left_to_bill"]["part_billed_jobs"]) == (110000.0, 2) and (t["left_to_bill"]["not_started"], t["left_to_bill"]["not_started_jobs"]) == (80000.0, 1)
+    assert t["left_to_bill"]["part_billed"] + t["left_to_bill"]["not_started"] == t["left_to_bill"]["total"]
+    unplaced = admin.get("/api/home/invoices?unplaced=1").json()
+    assert (t["not_on_job"]["count"], t["not_on_job"]["total"]) == (unplaced["count"], unplaced["total"]) == (2, 1000.0)
+    assert {(r["supplier"], r["client"]) for r in unplaced["rows"]} == {("Membrane Supplies", "Harbour Homes"), ("Gutter Parts", None)}
+    month = admin.get(f"/api/home/invoices?from={t['month_from']}&to={h['today']}").json()
+    assert t["spent_month"] == month["total"]
+    top = h["top_left_to_bill"]
+    assert [j["full_name"] for j in top] == [j["full_name"] for j in sorted(live, key=lambda j: -j["wih"])][:5] and top[0]["wih"] == 80000
+    rows = {c["client"]: c for c in h["clients"]}
+    assert rows["Harbour Homes"] == {"client": "Harbour Homes", "live_jobs": 2, "contract": 180000.0, "left_to_bill": 140000.0, "cost": 91000.0, "worst": 0}
+    assert rows["Riverside Developments"]["live_jobs"] == 1 and rows["Riverside Developments"]["left_to_bill"] == 50000.0 and [c["client"] for c in h["clients"]] == ["Harbour Homes", "Riverside Developments"]
+    assert h["last_sync"] == db.last_sync_at() and h["last_sync"] and h["billing_note"].startswith("Billing counted up to the end of ")
+    assert h["tiles"]["labels"]["check"] == "Check costs"
