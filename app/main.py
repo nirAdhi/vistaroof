@@ -1266,7 +1266,7 @@ def admin_templates() -> dict[str, Any]:
     return {"path": str(templates.PATH), "errors": errors,
             "templates": [{"id": t["id"], "supplier": t.get("supplier"), "documents": counts.get(t["id"], 0), "unit_map": bool(t.get("unit_map")),
                            "rules": [k for k in ("job_ref", "amounts", "credit", "category", "overhead", "own_invoice", "purchase_order_if", "needs_review_if") if t.get(k)]} for t in loaded],
-            "unit_map": templates.unit_map(), "place_map": jobs.place_map(), "client_names": jobs.client_names()}
+            "unit_map": templates.unit_map(), "place_map": jobs.place_map(), "alias_map": jobs.alias_map(), "client_names": jobs.client_names()}
 
 
 class PlaceMap(BaseModel):
@@ -1280,6 +1280,32 @@ def admin_place_map(body: PlaceMap) -> dict[str, Any]:
     pass again at the next sync; a hand-edited row is left."""
     places = jobs.save_place_map(body.places)
     return {"places": places, "rescan": db.mark_all_scan_stale()}
+
+
+class AliasMap(BaseModel):
+    aliases: dict[str, str] = Field(default_factory=dict)  # {"C321": "St Fintas Lodge; Fintas Lodge"}
+
+
+@app.put("/api/admin/site-aliases", dependencies=[Depends(require_admin)])
+def admin_alias_map(body: AliasMap) -> dict[str, Any]:
+    """Approved aliases per job: other spellings of the site, each a whole phrase (apart by semicolons) that names
+    the job when every word of it is on a line. Documents read from now on use them; the stored splits are judged
+    by the split review (nothing changes until it is applied)."""
+    return {"aliases": jobs.save_alias_map(body.aliases)}
+
+
+@app.get("/api/admin/split-review", dependencies=[Depends(require_admin)])
+def admin_split_review() -> dict[str, Any]:
+    """Every stored split the rules now would make differently, with the job costs before and after. Read-only."""
+    return sync.split_review()
+
+
+@app.post("/api/admin/split-review/apply", dependencies=[Depends(require_admin)])
+def admin_split_apply(request: Request) -> dict[str, Any]:
+    """Write the splits the review lists, as approved by a person. Hand-edited documents are never touched."""
+    out = sync.split_apply()
+    db.audit("splits_applied", _actor(request), details=json.dumps(out), ip=_client_ip(request))
+    return out
 
 
 class ClientNames(BaseModel):

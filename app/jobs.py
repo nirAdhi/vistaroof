@@ -90,38 +90,26 @@ def joined_words(text: str | None) -> set[str]:
     return site_words(text) | pairs
 
 
-def close_word(word: str, words: set[str], ratio: float = 0.8) -> bool:
-    """Whether the word, or a spelling at least 80 % like it ("Mochas" for "Mochta", "Castelknock" for
-    "Castleknock"), is among the words. Short words (under five letters) must match exactly: "park" is not "park"
-    misspelt, it is another word."""
-    if word in words:
-        return True
-    if len(word) < 5:
-        return False
-    from difflib import SequenceMatcher
-    return any(len(w) >= 5 and abs(len(w) - len(word)) <= 2 and SequenceMatcher(None, word, w).ratio() >= ratio for w in words)
-
-
-def _by_site_name(text: str | None, jobs: dict[str, dict[str, Any]], fuzzy: bool = False) -> str | None:
-    """The one job whose description the text names: every telling word of the description is in the text (or the
-    text's own words are all in the description, two or more of them). None unless exactly one job fits. With
-    ``fuzzy`` the text's words may be run together ("Park west" for "Parkwest") or spelt a little wrong (at least
-    80 % alike), still for exactly one job."""
-    words = joined_words(text) if fuzzy else site_words(text)
+def _by_site_name(text: str | None, jobs: dict[str, dict[str, Any]], joined: bool = False) -> str | None:
+    """The one job whose description the text names in full: every telling word of the description is in the text
+    (or the text's own words are all in the description, two or more of them), or every word of one of the job's
+    approved aliases (Admin → Data, "Job → site aliases") is. None unless exactly one job fits. With ``joined`` the
+    text's words may be run together or apart ("Park west" for "Parkwest"); a misspelling never names a job."""
+    plain = site_words(text)
+    words = joined_words(text) if joined else plain
     if not words:
         return None
     hits = []
     for key, j in jobs.items():
         jw = j.get("words") or set()
-        if not jw:
-            continue
-        if jw <= words or (len(words) >= 2 and words <= jw) or (fuzzy and all(close_word(w, words) for w in jw)):
+        if (jw and (jw <= words or (len(plain) >= 2 and plain <= jw))) or any(al and al <= words for al in j.get("aliases") or []):
             hits.append(key)
     if len(hits) != 1:
         return None
     key = hits[0]
     elsewhere = place_words(jobs, key)
-    if all(w in elsewhere for w in jobs[key].get("words") or set()):
+    jw = jobs[key].get("words") or set()
+    if jw and all(w in elsewhere for w in jw) and not any(al and al <= words for al in jobs[key].get("aliases") or []):
         return None  # "Navan" alone, when another job's address is in Navan too: the word names neither job
     return key
 
@@ -191,21 +179,19 @@ def site_hits(text: str | None, jobs: dict[str, dict[str, Any]] | None) -> list[
     return partial if len(partial) == 1 else []  # a partial match names a job only when it can name no other
 
 
-def unique_words(job_dir: dict[str, dict[str, Any]]) -> dict[str, str]:
-    """{word: job key} for the words (five letters or more) that belong to one job's description alone: "riverside"
-    names its job on its own; "barracks", on two jobs, names neither, nor does a word of one job's name that is in
-    another job's address or client's name ("Navan" when another job's site is in Navan)."""
-    owners: dict[str, set[str]] = {}
-    for key, j in job_dir.items():
-        for w in (j.get("words") or set()) | (j.get("place") or set()):
-            if len(w) >= 5 and w.isalpha():
-                owners.setdefault(w, set()).add(key)
-    return {w: next(iter(ks)) for w, ks in owners.items() if len(ks) == 1 and w in (job_dir[next(iter(ks))].get("words") or set())}
+def _strip_words(line: str, exclude: set[str] | frozenset[str] | None) -> str:
+    """The line without the words that never name a job (the supplier's own name, the company's own name and
+    address): "Andrei Example day work Andrew Park" loses the supplier's "Andrei Example" before matching."""
+    if not exclude:
+        return line
+    return " ".join(t for t in line.split() if re.sub(r"[^a-z0-9]", "", t.lower()) not in exclude)
 
 
-def job_of_line(line: str, job_dir: dict[str, dict[str, Any]], uniq: dict[str, str] | None = None) -> str | None:
-    """The job one line of an invoice names: its job number, its site code, its site's name as the sheet spells it,
-    or a word that is one job's alone. None when it names none or more than one."""
+def job_of_line(line: str, job_dir: dict[str, dict[str, Any]], exclude: set[str] | frozenset[str] | None = None) -> str | None:
+    """The job one line of an invoice names: its job number (C-number), its site code, its site's full name as the
+    sheet spells it, or one of its approved aliases in full. A single word of a site's name, a word spelt a little
+    wrong, a product description, the supplier's name and the company's own address (``exclude``) name nothing.
+    None when the line names none or more than one."""
     if not line or not job_dir:
         return None
     ref = ref_from(line)
@@ -215,36 +201,75 @@ def job_of_line(line: str, job_dir: dict[str, dict[str, Any]], uniq: dict[str, s
     for c in site_codes(line):
         if c in by_code:
             return by_code[c]
-    key = by_site_name(line, job_dir, fuzzy=True)
+    clean = _strip_words(line, exclude)
+    key = by_site_name(clean, job_dir, joined=True)
     if key:
-        return None if other_clients_client(line, job_dir, key) else key
-    uniq = uniq if uniq is not None else unique_words(job_dir)
+        return None if other_clients_client(clean, job_dir, key) or other_jobs_word(clean, job_dir, key) else key
+    return None
+
+
+def other_jobs_word(line: str, job_dir: dict[str, dict[str, Any]], key: str) -> bool:
+    """Whether the line also carries a telling word (five letters or more) of another job's name that is not in the
+    job found, its aliases or its place words ("Park west Taurus 2 men" when Taurus is another job): a word alone
+    never names a job, but it is enough doubt to name none."""
     words = joined_words(line)
-    hits = {k for w, k in uniq.items() if close_word(w, words)}  # "Park west" for "Parkwest", "Mochas" for "Mochta"
-    if len(hits) != 1:
-        return None
-    key = next(iter(hits))
-    return None if other_clients_client(line, job_dir, key) else key
+    mine = (job_dir[key].get("words") or set()) | (job_dir[key].get("place") or set()) | set().union(*(job_dir[key].get("aliases") or [set()]))
+    for k, j in job_dir.items():
+        if k != key and any(len(w) >= 5 and w in words and w not in mine for w in j.get("words") or set()):
+            return True
+    return False
 
 
-def line_split(text: str | None, total: float | None, net: float | None, job_dir: dict[str, dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+def own_words() -> set[str]:
+    """The words of the company's own name and registered address (Admin → Company): on every invoice to it, never
+    a site's name."""
+    from . import settings
+    return site_words(settings.get("company_name", "")) | site_words(settings.get("company_address", ""))
+
+
+def excluded_words(counterparty: str | None) -> frozenset[str]:
+    """The words a line may carry that never name a job: the supplier's or subcontractor's own name and the
+    company's own name and address."""
+    return frozenset(site_words(counterparty) | own_words())
+
+
+def doc_job_keys(text: str | None, job_dir: dict[str, dict[str, Any]]) -> list[str]:
+    """The jobs the document's own reference lines name by job number ("Your ref: C245", "Job No 118-2"): a bare
+    number counts only on a line that reads like a reference. In order, one each."""
+    out: list[str] = []
+    for line in (text or "").splitlines():
+        reffy = bool(_REF_LINE.search(line))
+        for m in JOB_REF.finditer(line):
+            if not reffy and not m.group(0).lower().startswith("job"):
+                continue
+            key = normalise(m.group(1) + (f".{m.group(2)}" if m.group(2) else ""))
+            if key and key in job_dir and key not in out:
+                out.append(key)
+    return out
+
+
+def line_split(text: str | None, total: float | None, net: float | None, job_dir: dict[str, dict[str, Any]] | None,
+               exclude: set[str] | frozenset[str] | None = None, category: str | None = None) -> list[dict[str, Any]] | None:
     """``line_split_why`` without the reason."""
-    return line_split_why(text, total, net, job_dir)[0]
+    return line_split_why(text, total, net, job_dir, exclude, category)[0]
 
 
 def _eur(v: float) -> str:
     return f"{v:,.2f}"
 
 
-def line_split_why(text: str | None, total: float | None, net: float | None, job_dir: dict[str, dict[str, Any]] | None) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """``line_split`` and, when no split is made, why in one sentence (stored as the document's ``split_note``, shown
-    as "Split?"): no text, no jobs on the sheet yet, no figure, no line naming a job, one job only (named, with its
-    sum), or the jobs' parts not fitting the net or the total. A subcontractor's invoice whose lines name several jobs split by job. A line naming a job and ending with an
+def line_split_why(text: str | None, total: float | None, net: float | None, job_dir: dict[str, dict[str, Any]] | None,
+                   exclude: set[str] | frozenset[str] | None = None, category: str | None = None) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """A subcontractor's invoice whose lines name several jobs, split by job; and when no split is made, why in one
+    sentence (stored as the document's ``split_note``, shown as "Split?"). A line names a job by its C-number, its
+    site code, its site's full name or an approved alias (``job_of_line``); a line naming a job and ending with an
     amount ("Day work Riverside 2 men ... 2,600.00") is that job's; a line naming a job with no amount opens that
-    job's section, and the amount lines below it, up to the next such line, are its ("Riverside" / "Day work 2 men
-    2,600.00" / "Travel 120.00"). An amount is a figure with cents or a whole number of 100 or more ("Invoice 14",
-    "8 hrs" are none). Only when two jobs or more are named and their parts come to at least half of the
-    invoice's net or total and no more than it; what is left goes to the invoice's own job as a remainder part.
+    job's section, and the amount lines below it, up to the next such line, are its. An amount is a figure with cents
+    or a whole number of 100 or more with no leading zero; the invoice's own total, VAT, reference, customer and bank
+    lines carry none. Never split: a materials invoice (its lines are products), or an invoice whose own reference
+    lines carry a job number (the number beats any name on its lines: the invoice is that job's whole). Only when two
+    jobs or more are named and their parts, alone or with the lines naming no job, come to the invoice's net (or,
+    failing a net, its total) to the euro; the lines naming no job go to the invoice's own job as "other lines".
     [{"site", "amount", "job"}], else None. The "Site:" sections of ``textract.site_sections`` come first."""
     from . import textract  # lazy: textract is the lower layer
     figures = [float(x) for x in (net, total) if x is not None and float(x) > 0]
@@ -254,31 +279,42 @@ def line_split_why(text: str | None, total: float | None, net: float | None, job
         return None, "no jobs on the sheet yet to match the lines against"
     if not figures:
         return None, "no net or total on the document to fit the parts to"
-    uniq = unique_words(job_dir)
+    if category in MATERIALS:
+        return None, "a materials invoice: its lines are products, not sites; the job comes from the invoice's reference"
+    own = doc_job_keys(text, job_dir)
+    codes = {j.get("code") for j in job_dir.values() if j.get("code")}
     skipped_amounts = 0
     unnamed = 0.0
     sums: dict[str, float] = {}
     order: list[str] = []
+    by_number: set[str] = set()
     section: str | None = None
-    for line in [ln for ln in _paired_lines(text.splitlines(), job_dir, uniq) if not _not_a_job_line(ln)]:
+    for line in [ln for ln in _paired_lines(text.splitlines(), job_dir, exclude) if not _not_a_job_line(ln)]:
         v = textract.line_amount(line)
         if v is not None and (abs(v) < 1 or (not re.search(r"[.,]\d{1,2}\s*(?:€|£|eur)?\s*\|*\s*$|\d[.,]\d{3}", line.rstrip(" |"), re.I) and abs(v) < 100)):
             v = None
-        key = job_of_line(line, job_dir, uniq)
+        key = job_of_line(line, job_dir, exclude)
+        numbered = key is not None and (ref_from(line) == key or any(c in codes for c in site_codes(line)))
         if v is None:
             if key is not None and len(site_words(line)) <= 6:
                 section = key  # a site's name on its own line: the amounts below are its
+                if numbered:
+                    by_number.add(key)
             continue
         key = key or section
         if key is None:
             skipped_amounts += 1  # an amount on a line naming no job, under no job's section
             unnamed += v
             continue
+        if numbered:
+            by_number.add(key)
         if key not in sums:
             sums[key] = 0.0
             order.append(key)
         sums[key] += v
     found = "; ".join(f"{job_dir[k]['name']} {_eur(sums[k])}" for k in order)
+    if own and not by_number:
+        return None, f"the invoice's own reference carries job {', '.join('C' + k for k in own)}: a job number beats any name on its lines, so it is that job's whole" + (f" (the lines named {found})" if found else "")
     if not order:
         return None, f"no line names a job the sheet knows ({skipped_amounts} amount line(s), none under a job)"
     if len(order) < 2:
@@ -286,14 +322,15 @@ def line_split_why(text: str | None, total: float | None, net: float | None, job
     if any(sums[k] <= 0 for k in order):
         return None, f"a job's lines add to nothing: {found}"
     named = round(sum(sums.values()), 2)
-    figure = next((f for f in figures if 0.5 * f <= named <= f + 1), None)  # the net when the lines are net amounts, the total when the reader gave only that
+    figure = next((f for f in figures if abs(named - f) <= 1), None)  # the parts alone make the net (or, failing a net, the total)
+    whole = figure is not None
     if figure is None and unnamed > 0:
-        figure = next((f for f in figures if abs(named + unnamed - f) <= 1), None)  # the named parts and the lines naming no job make the figure together: split, the rest as "other lines"
+        figure = next((f for f in figures if abs(named + unnamed - f) <= 1), None)  # the named parts and the lines naming no job make it together: the rest as "other lines"
     if figure is None:
-        return None, f"the parts ({found}) come to {_eur(named)}, which fits neither net nor total ({', '.join(_eur(f) for f in figures)}): half to all of the figure" + (f"; with the {_eur(unnamed)} of lines naming no job, {_eur(round(named + unnamed, 2))}" if unnamed else "")
+        return None, f"the parts ({found}) come to {_eur(named)}, not the net ({', '.join(_eur(f) for f in figures)})" + (f"; nor with the {_eur(unnamed)} of lines naming no job, {_eur(round(named + unnamed, 2))}" if unnamed else "") + ": a split must account for the whole invoice"
     out = [{"site": job_dir[k]["name"], "amount": round(sums[k], 2), "job": k} for k in order]
     rest = round(figure - named, 2)
-    if rest > 1:
+    if not whole and rest > 1:
         out.append({"site": "other lines", "amount": rest})
     return out, None
 
@@ -302,11 +339,15 @@ _SKIP_LINE = re.compile(r"\s*(?:sub\s*-?\s*)?total\b|\s*(?:invoice|inv|page|date
 _BANK_LINE = re.compile(r"\b(?:iban|bic|swift|sort\s*code|acc(?:ount)?\.?\s*(?:no|nr|number)|a/c|tel|phone|mobile|mob|fax|vat\s*(?:no|nr|number|reg\w*)|pps|tax\s*(?:ref|reg\w*)|e-?mail)\b|\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b", re.I)  # the last: an IBAN written bare ("IE29AIBK93115212345678")
 
 
+_REF_WORDS = re.compile(r"\b(?:customer|cust|client|your\s+ref|our\s+ref|docket|delivery\s*(?:no|nr|number|docket)|order\s*(?:no|nr|number|#)|po\s*(?:no|nr|number|#)|quote|quotation|a/?c\s*(?:no|nr|number)|pps)\b", re.I)  # a customer number, an order number: a figure that is no amount
+
+
 def _not_a_job_line(line: str) -> bool:
-    """The invoice's own total, subtotal and VAT lines, its headings, parties, references, bank details and phone
-    numbers: never a job's amounts (an IBAN or an account number ends in digits like an amount does)."""
+    """The invoice's own total, subtotal and VAT lines, its headings, parties, references, customer and order
+    numbers, bank details and phone numbers: never a job's amounts (an IBAN, an account number or a customer number
+    ends in digits like an amount does)."""
     from . import textract
-    return bool(textract._TOTAL_LABEL.search(line) or textract._NET_LABEL.search(line) or re.search(r"\bvat\b", line, re.I) or _SKIP_LINE.match(line) or _BANK_LINE.search(line) or _FOOT_LINE.search(line))
+    return bool(textract._TOTAL_LABEL.search(line) or textract._NET_LABEL.search(line) or re.search(r"\bvat\b", line, re.I) or _SKIP_LINE.match(line) or _BANK_LINE.search(line) or _FOOT_LINE.search(line) or _REF_WORDS.search(line))
 
 
 _FOOT_LINE = re.compile(r"\b(?:gross\s+pay|total\s+payable|amount\s+payable|balance|invoice\s+total)\b", re.I)  # a subcontractor sheet's own total line
@@ -320,7 +361,7 @@ _HEADER_WORDS = {"invoice", "description", "descriptions", "qty", "quantity", "u
 _FOOT_TEXT = re.compile(r"\b(?:thank|thanks|regards|payment|payments|due|terms|please|signed|signature|yours|sincerely|bank|cheque|transfer|paid|within|days|contact|queries|query|question|questions|e&oe|errors|omissions)\b", re.I)
 
 
-def _paired_lines(lines: list[str], job_dir: dict[str, dict[str, Any]], uniq: dict[str, str]) -> list[str]:
+def _paired_lines(lines: list[str], job_dir: dict[str, dict[str, Any]], exclude: set[str] | frozenset[str] | None = None) -> list[str]:
     """A PDF whose text comes out column by column — the amounts first ("8.986,00€ 8.986,00€", "650,00€ 2.600,00€"),
     the descriptions after ("… x 4nr dormers", "… High Roof PVC"), even past the sheet's own Gross Pay line and its
     closing words — read as rows again: each amount-only line is paired with a description that follows, by the
@@ -364,7 +405,7 @@ def _paired_lines(lines: list[str], job_dir: dict[str, dict[str, Any]], uniq: di
             left = [j for j in descs if j not in pairing.values()]
             free = sum(1 for a in amount_only if a not in pairing)
             if len(left) > free:  # more descriptions than amounts: the ones naming a job over stray lines
-                named = [j for j in left if job_of_line(lines[j], job_dir, uniq)]
+                named = [j for j in left if job_of_line(lines[j], job_dir, exclude)]
                 left = named or left
             if left:
                 pairing[i] = left[0]
@@ -381,6 +422,33 @@ def _paired_lines(lines: list[str], job_dir: dict[str, dict[str, Any]], uniq: di
 
 
 PLACE_KEY = "job_places"  # settings: JSON {"260": "Navan", ...} — words that are a job's place too, set by hand on the Admin page
+ALIAS_KEY = "job_aliases"  # settings: JSON {"321": "St Fintas Lodge; Fintas Lodge", ...} — other spellings of a job's site, approved by hand, each a whole phrase
+
+
+def alias_map() -> dict[str, str]:
+    """The site aliases the admin approved: {job key: "St Fintas Lodge; Fintas Lodge"}, phrases apart by
+    semicolons. A line names the job when every word of one phrase is on it; a word alone never does."""
+    import json
+    from . import settings
+    try:
+        data = json.loads(settings.get(ALIAS_KEY, "") or "{}")
+    except ValueError:
+        data = {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(data, dict) else {}
+
+
+def save_alias_map(aliases: dict[str, str]) -> dict[str, str]:
+    """Store the aliases, the jobs keyed as the directory keys them."""
+    import json
+    from . import settings
+    out: dict[str, str] = {}
+    for k, v in aliases.items():
+        key = ref_from(k) or k.strip()
+        phrases = [" ".join(p.split()) for p in v.split(";") if p.strip()]
+        if key and phrases:
+            out[key] = "; ".join(phrases)
+    settings.set_many({ALIAS_KEY: json.dumps(out)})
+    return out
 
 
 def place_map() -> dict[str, str]:
@@ -634,7 +702,7 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     lists are kept. The first build that meets a client stores its display name (``remember_client_names``)."""
     global _dir_memo
     from . import settings
-    places = settings.get(PLACE_KEY, "")
+    places = settings.get(PLACE_KEY, "") + "\x00" + settings.get(ALIAS_KEY, "")
     names = settings.get(CLIENT_NAMES_KEY, "")
     _load_client_names(names)
     for m in _dir_memo:
@@ -647,12 +715,12 @@ def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return built
 
 
-_site_memo: list[tuple[Any, dict[tuple[str | None, bool], str | None]]] = []  # per directory object: {(text, fuzzy): the job}
+_site_memo: list[tuple[Any, dict[tuple[str | None, bool], str | None]]] = []  # per directory object: {(text, joined): the job}
 SITE_MEMO_DIRS = 4
 SITE_MEMO_TEXTS = 60000
 
 
-def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]], fuzzy: bool = False) -> str | None:
+def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]], joined: bool = False) -> str | None:
     """``_by_site_name`` once per (directory object, text): a directory is built once per document list and the
     same file names, folders and reader's sites are matched against it by every page."""
     global _site_memo
@@ -663,12 +731,12 @@ def by_site_name(text: str | None, jobs: dict[str, dict[str, Any]], fuzzy: bool 
     else:
         table = {}
         _site_memo = _site_memo[-(SITE_MEMO_DIRS - 1):] + [(jobs, table)]
-    key = (text, fuzzy)
+    key = (text, joined)
     try:
         return table[key]
     except KeyError:
         pass
-    value = _by_site_name(text, jobs, fuzzy)
+    value = _by_site_name(text, jobs, joined)
     if len(table) >= SITE_MEMO_TEXTS:
         table.clear()
     table[key] = value
@@ -735,7 +803,25 @@ def _directory_build(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for key, words in place_map().items():  # the admin's place words: "Navan" for a job the sheet does not put in Navan
         if key in jobs:
             jobs[key]["place"] |= site_words(words) - jobs[key]["words"]
+    for key, phrases in alias_map().items():  # the admin's approved aliases: whole phrases that name the job
+        if key in jobs:
+            jobs[key]["aliases"] = alias_sets(phrases)
     return jobs
+
+
+def alias_sets(phrases: str) -> list[set[str]]:
+    """Each alias phrase as the word sets that name the job: its telling words, and the words run together ("Park
+    west" names "Parkwest" too). A line names the job when one set is wholly on it."""
+    out: list[set[str]] = []
+    for p in phrases.split(";"):
+        words = site_words(p)
+        if not words:
+            continue
+        out.append(words)
+        toks = [w for w in re.findall(r"[a-z0-9]+", p.lower()) if w not in _STOP]
+        if len(toks) >= 2 and len("".join(toks)) >= 5:
+            out.append({"".join(toks)})
+    return out
 
 
 def link(docs: list[dict[str, Any]], jobs: dict[str, dict[str, Any]] | None = None) -> dict[int, str | None]:

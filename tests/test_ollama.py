@@ -1034,10 +1034,11 @@ def test_ninth_pass_no_guessed_totals_day_first_dates_site_not_supplier_line_spl
     guarded = extract.supplier_guard(extract.derive({"doc_type": "supplier_invoice", "direction": "money_out", "counterparty": "Embassy Annex", "subtotal": 100.0, "total": 123.0, "flags": []}), "Fixings Co Ltd\nInvoice\n", job_dir=jd)
     assert guarded["counterparty"] == "Fixings Co Ltd" and "supplier_from_text" in guarded["flags"]  # the letterhead names the supplier instead
     # one invoice over several jobs, split by its lines
-    text = ("Invoice 14\nDay work Riverside 2 men | 2,600.00\nEmbassy Annex Town roof repairs | 680.00 |  | \nDay work Cherry Grove 3 men 1,200.00\nTravel 120.00\nTotal 4,600.00\nVAT to be accounted for by the principal contractor")
+    text = ("Invoice 14\nDay work Riverside Park 2 men | 2,600.00\nEmbassy Annex Town roof repairs | 680.00 |  | \nDay work Cherry Grove Blk 3 3 men 1,200.00\nTravel 120.00\nTotal 4,600.00\nVAT to be accounted for by the principal contractor")
     split = jobs.line_split(text, 4600.0, 4600.0, jd)
     assert split == [{"site": "Riverside Park", "amount": 2600.0, "job": "c2"}, {"site": "Embassy Annex Town", "amount": 680.0, "job": "c1"}, {"site": "Cherry Grove Blk 3", "amount": 1200.0, "job": "c3"}, {"site": "other lines", "amount": 120.0}]
-    assert jobs.line_split(text, 9000.0, 9000.0, jd) is None and jobs.line_split("Day work Riverside | 2,600.00\nTotal 2,600.00", 2600.0, 2600.0, jd) is None  # the lines must add up; one job is no split
+    assert jobs.line_split(text, 9000.0, 9000.0, jd) is None and jobs.line_split("Day work Riverside Park | 2,600.00\nTotal 2,600.00", 2600.0, 2600.0, jd) is None  # the lines must add up; one job is no split
+    assert jobs.job_of_line("Day work Riverside 2 men 2,600.00", jd) is None  # a single word of a site's name never names the job
     # a category set by hand on one of a supplier's invoices settles all of them; the odd one out follows the rest
     docs = [{"id": i, "treatment": "expense", "counterparty": "Membrane Co", "category": "materials_roofing", "flags": [], "name": f"m{i}.pdf"} for i in range(5)]
     docs.append({"id": 9, "treatment": "expense", "counterparty": "Membrane Co", "category": "waste_disposal", "flags": [], "name": "m9.pdf"})
@@ -1051,7 +1052,7 @@ def test_tenth_pass_section_subtotal_is_not_the_net_sections_split_majority_cate
     from app import analytics, categorise, db, jobs
     # a "Subtotal" under one site's section is not the invoice's net: the difference to the total is no VAT rate
     inv = {"treatment": "expense", "total": 11480.0, "subtotal": 11480.0, "vat_amount": 0.0, "net_amount": 11480.0, "flags": []}
-    text = "Riverside\nDay work 2 men 2,980.00\nSubtotal 2,980.00\nHarbour Quay\nDay work 8,500.00\nSubtotal 8,500.00\nInvoice Total 11,480.00\n"
+    text = "Riverside Park\nDay work 2 men 2,980.00\nSubtotal 2,980.00\nHarbour Quay\nDay work 8,500.00\nSubtotal 8,500.00\nInvoice Total 11,480.00\n"
     kept = extract.apply_text_total(inv, text)
     assert kept["subtotal"] == 11480.0 and "net_from_text" not in kept["flags"]
     vat = extract.apply_text_total({"treatment": "expense", "total": 1230.0, "subtotal": 1230.0, "vat_amount": 0.0, "net_amount": 1230.0, "flags": []}, "Goods\nSubtotal 1,000.00\nVAT 23% 230.00\nInvoice Total 1,230.00\n")
@@ -1089,10 +1090,10 @@ def test_eleventh_pass_split_reason_duplicates_across_folders_and_a_hand_set_dup
     assert jobs.line_split_why("Day work 2,600.00", 2600.0, 2600.0, {})[1].startswith("no jobs on the sheet")
     assert jobs.line_split_why("Day work 2,600.00", None, None, jd)[1].startswith("no net or total")
     assert jobs.line_split_why("Day work 2,600.00\nTravel 120.00", 2720.0, 2720.0, jd)[1] == "no line names a job the sheet knows (2 amount line(s), none under a job)"
-    assert jobs.line_split_why("Day work Riverside 2,600.00\nTravel 120.00", 2720.0, 2720.0, jd)[1] == "one job named only: Riverside Park 2,600.00 (1 amount line(s) under no job)"
-    text = "Day work Riverside 2,600.00\nEmbassy Annex Town 680.00\nTotal 9,000.00"
+    assert jobs.line_split_why("Day work Riverside Park 2,600.00\nTravel 120.00", 2720.0, 2720.0, jd)[1] == "one job named only: Riverside Park 2,600.00 (1 amount line(s) under no job)"
+    text = "Day work Riverside Park 2,600.00\nEmbassy Annex Town 680.00\nTotal 9,000.00"
     parts, why = jobs.line_split_why(text, 9000.0, 9000.0, jd)
-    assert parts is None and why == "the parts (Riverside Park 2,600.00; Embassy Annex Town 680.00) come to 3,280.00, which fits neither net nor total (9,000.00, 9,000.00): half to all of the figure"
+    assert parts is None and why == "the parts (Riverside Park 2,600.00; Embassy Annex Town 680.00) come to 3,280.00, not the net (9,000.00, 9,000.00): a split must account for the whole invoice"
     parts, why = jobs.line_split_why(text, 3280.0, 3280.0, jd)
     assert why is None and [p["amount"] for p in parts] == [2600.0, 680.0]
     # the reason is kept with the document, cleared when a split is made
@@ -1129,10 +1130,10 @@ def test_eleventh_pass_split_reason_duplicates_across_folders_and_a_hand_set_dup
 def test_a_subcontractor_sheet_splits_by_line_with_joined_names_a_client_veto_and_the_lines_naming_no_job():
     from app import jobs
     jd = {"c267": {"key": "c267", "name": "James Street (job 267)", "words": {"james"}, "code": None, "client": "Oakfield Developments"},
-          "c277": {"key": "c277", "name": "Riverwest ABC (job 277)", "words": {"riverwest", "abc"}, "code": None, "client": "Oakfield Developments"},
+          "c277": {"key": "c277", "name": "Riverwest ABC (job 277)", "words": {"riverwest", "abc"}, "aliases": jobs.alias_sets("River west"), "code": None, "client": "Oakfield Developments"},
           "c266": {"key": "c266", "name": "Embassy Annex (job 266)", "words": {"embassy", "annex"}, "code": None, "client": "Pinecroft Builders"},
           "c249": {"key": "c249", "name": "Taurus Units (job 249)", "words": {"taurus", "units"}, "code": None, "client": "Quiet Air"}}
-    # a sheet read row by row: "River west" names Riverwest, the three jobs' lines make the Gross Pay together
+    # a sheet read row by row: "River west" (an approved alias) names Riverwest, the three jobs' lines make the Gross Pay together
     text = "Invoice 14\nSt James Torch One 3090\nRiver west - Hot Melt Roof 7826\nEmbassy Annex - 2men 440\nEmbassy Annex - 1man 240\nGross Pay 11596"
     parts, why = jobs.line_split_why(text, 11596.0, 11596.0, jd)
     assert why is None and parts == [{"site": "James Street (job 267)", "amount": 3090.0, "job": "c267"}, {"site": "Riverwest ABC (job 277)", "amount": 7826.0, "job": "c277"},
@@ -1140,17 +1141,18 @@ def test_a_subcontractor_sheet_splits_by_line_with_joined_names_a_client_veto_an
     # the site word with another client's name or another job's word beside it names neither job
     assert jobs.job_of_line("River west - Hot Melt Roof 7826", jd) == "c277"
     assert jobs.job_of_line("River west Quiet Air 2 men 480", jd) is None and jobs.job_of_line("River west Taurus 2 men 480", jd) is None
+    assert jobs.job_of_line("Riverwest - Hot Melt Roof 7826", jd) == "c277" and jobs.job_of_line("Rivrwest - Hot Melt Roof 7826", jd) is None  # the alias run together; a misspelling never
     # the named parts and the lines naming no job make the net together: split, the rest as other lines
     text = "Day work St James 2 men 2,600.00\nEmbassy Annex Town 680.00\nVan 5,720.00\nTotal 9,000.00"
     parts, why = jobs.line_split_why(text, 9000.0, 9000.0, jd)
     assert why is None and parts == [{"site": "James Street (job 267)", "amount": 2600.0, "job": "c267"}, {"site": "Embassy Annex (job 266)", "amount": 680.0, "job": "c266"}, {"site": "other lines", "amount": 5720.0}]
     parts, why = jobs.line_split_why(text, 12000.0, 12000.0, jd)
-    assert parts is None and why.endswith("fits neither net nor total (12,000.00, 12,000.00): half to all of the figure; with the 5,720.00 of lines naming no job, 9,000.00")
+    assert parts is None and why.endswith("not the net (12,000.00, 12,000.00); nor with the 5,720.00 of lines naming no job, 9,000.00: a split must account for the whole invoice")
 
 
-def test_a_pdf_read_amounts_first_is_paired_back_into_rows_and_a_site_spelt_a_little_wrong_still_names_its_job():
+def test_a_pdf_read_amounts_first_is_paired_back_into_rows_and_an_approved_alias_names_its_job():
     from app import jobs, textract
-    jd = {"c274": {"key": "c274", "name": "St Fintan's Lodge (job 274)", "words": {"fintan", "lodge"}, "code": None, "client": "Oakfield Developments"},
+    jd = {"c274": {"key": "c274", "name": "St Fintan's Lodge (job 274)", "words": {"fintan", "lodge"}, "aliases": jobs.alias_sets("St Fintas Lodge"), "code": None, "client": "Oakfield Developments"},
           "c278": {"key": "c278", "name": "Millfield Navan (job 278)", "words": {"millfield", "navan"}, "code": None, "client": "Pinecroft Builders"}}
     assert textract.line_amount("650,00€ 2.600,00€") == 2600.0 and textract.line_amount("8.986,00€ 8.986,00€") == 8986.0 and textract.line_amount("Travel 120.00 EUR") == 120.0
     assert textract.line_amount("Account no 20134671") is None and textract.line_amount("Date 12.05.2026") is None  # digits that are no amount
@@ -1161,19 +1163,19 @@ def test_a_pdf_read_amounts_first_is_paired_back_into_rows_and_a_site_spelt_a_li
     # no quantity to go by: in order
     text = "8.986,00€ 8.986,00€\n2.600,00€ 2.600,00€\nSt. Fintas Lodge - High Roof PVC\nMillfield Navan dormers\n"
     assert [p["job"] for p in jobs.line_split(text, 11586.0, 11586.0, jd)] == ["c274", "c278"]
-    # a site spelt 80 % right names its job on a line, a short word must be exact, and two jobs alike name neither
-    assert jobs.job_of_line("St. Fintas Lodge - High Roof PVC", jd) == "c274" and jobs.job_of_line("Milfield Navan dormers", jd) == "c278"
-    assert jobs.job_of_line("Mill field Navan dormers", jd) == "c278"  # run together
-    assert jobs.close_word("mochta", {"mochas"}) and jobs.close_word("castleknock", {"castelknock"}) and not jobs.close_word("park", {"part"})
+    # an approved alias names its job on a line; a misspelling never does, nor a single word of the name; two jobs alike name neither
+    assert jobs.job_of_line("St. Fintas Lodge - High Roof PVC", jd) == "c274" and jobs.job_of_line("Milfield Navan dormers", jd) is None
+    assert jobs.job_of_line("Mill field Navan dormers", jd) == "c278"  # the name's words apart: still the full name
+    assert jobs.job_of_line("Millfield dormers", jd) is None and jobs.job_of_line("St Fintans Lodge - High Roof PVC", jd) is None
     two = {**jd, "c279": {"key": "c279", "name": "Millfield Trim (job 279)", "words": {"millfield", "trim"}, "code": None, "client": "Pinecroft Builders"}}
-    assert jobs.job_of_line("Milfield dormers", two) is None
+    assert jobs.job_of_line("Millfield Navan dormers", two) == "c278" and jobs.job_of_line("Millfield dormers", two) is None
 
 
 def test_a_pdfs_descriptions_past_the_gross_pay_line_and_its_closing_words_still_pair_with_the_amounts():
     """The amounts first, then the sheet's own total, a date, "Thank you for your business", "Payment due within 7
     days", and only then the descriptions: the pairing reaches them, and the footer lines are no description."""
     from app import jobs
-    jd = {"c274": {"key": "c274", "name": "St Fintan's Lodge (job 274)", "words": {"fintan", "lodge"}, "code": None, "client": "Oakfield Developments"},
+    jd = {"c274": {"key": "c274", "name": "St Fintan's Lodge (job 274)", "words": {"fintan", "lodge"}, "aliases": jobs.alias_sets("St Fintas Lodge"), "code": None, "client": "Oakfield Developments"},
           "c278": {"key": "c278", "name": "Millfield Navan (job 278)", "words": {"millfield", "navan"}, "code": None, "client": "Pinecroft Builders"}}
     text = ("Invoice 12\nDate 12.07.2026\n8.986,00€ 8.986,00€\n650,00€ 2.600,00€\nGross Pay 11.586,00€\nThank You for your Business\n"
             "Payment due within 7 days\n12.07.2026\nMillfield Navan x 4nr dormers\nSt. Fintas Lodge - High Roof PVC\nIBAN IE12 BANK 9000 0000 2013 4671\n")
@@ -1194,7 +1196,7 @@ def test_a_place_word_shared_by_two_jobs_names_or_addresses_names_neither():
           "c260": {"key": "c260", "name": "Boyne Weir (job 260)", "words": {"boyne", "weir"}, "place": {"navan"}, "code": None, "client": "Pinecroft Builders"}}
     assert jobs.job_of_line("Day work Navan 2 men 480.00", jd) is None
     assert jobs.job_of_line("Clonmore Navan 2 men 480.00", jd) == "c221" and jobs.job_of_line("Boyne weir 1 man 240.00", jd) == "c260"
-    assert "navan" not in jobs.unique_words(jd) and jobs.unique_words(jd)["clonmore"] == "c221"
+    assert jobs.job_of_line("Day work Clonmore 2 men 480.00", jd) is None  # a single word of a name never names the job, however telling
     # a job named for the town alone, the town being another job's address: the word names neither
     one = {**jd, "c221": {**jd["c221"], "name": "Navan (job 221)", "words": {"navan"}}}
     assert jobs.job_of_line("Day work Navan 2 men 480.00", one) is None
@@ -1215,7 +1217,7 @@ def test_a_pdfs_descriptions_scattered_among_header_words_and_a_bare_iban_still_
     closing words, split by the lone words "Invoice" and "Description" and by a bare IBAN, and the first amount's
     description comes last. "x 4nr" pairs the second amount; the one description left pairs with the amount left."""
     from app import jobs
-    jd = {"c274": {"key": "c274", "name": "St Fintan's Lodge (job 274)", "words": {"fintan", "lodge"}, "code": None, "client": "Oakfield Developments"},
+    jd = {"c274": {"key": "c274", "name": "St Fintan's Lodge (job 274)", "words": {"fintan", "lodge"}, "aliases": jobs.alias_sets("St Fintas Lodge"), "code": None, "client": "Oakfield Developments"},
           "c278": {"key": "c278", "name": "Millfield Navan (job 278)", "words": {"millfield", "navan"}, "code": None, "client": "Pinecroft Builders"}}
     text = ("Invoice No:\nDate:08.10.2026\nCompany: Someone\nAddress: 12 Some Road\nSome Estate\nDublin 15\nPhone No: 0871234567\nGmail someone@example.com\n"
             "VAT No: 1234567AB\nBank Acc No:\nInvoice To: Own Roofing LTD.\nUnit Price Subtotal\n8.986,00€             8.986,00€\n650,00€                2.600,00€\n"

@@ -443,7 +443,7 @@ def inbox(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The invoices waiting for a decision, each with one plain question and the jobs it may belong to (the ones its
     words name first, then the supplier's usual jobs with this client, then the client's live jobs; four at most).
     Built once per document list (``analytics._memo``): Home and the inbox page share it. Read, never changed."""
-    return analytics._memo("inbox", docs, (settings.get(jobs.PLACE_KEY, ""), settings.get("unit_jobs", "")), lambda: _inbox_build(docs))
+    return analytics._memo("inbox", docs, (settings.get(jobs.PLACE_KEY, ""), settings.get("unit_jobs", ""), settings.get(jobs.ALIAS_KEY, "")), lambda: _inbox_build(docs))
 
 
 def waiting_amounts(docs: list[dict[str, Any]]) -> dict[int, float]:

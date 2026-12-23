@@ -357,7 +357,7 @@ def _money(mine: list[dict[str, Any]], date_from: str | None, date_to: str | Non
 def _docs_by_job(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
     """(job directory, {job name: its documents}) with every cost put on its job and duplicates dropped. Memoised per
     document list (see ``_memo``); callers read the result, never change it."""
-    return _memo("by_job", docs, (settings.get(jobs.PLACE_KEY, ""), settings.get("unit_jobs", "")), lambda: _docs_by_job_build(docs))
+    return _memo("by_job", docs, (settings.get(jobs.PLACE_KEY, ""), settings.get("unit_jobs", ""), settings.get(jobs.ALIAS_KEY, "")), lambda: _docs_by_job_build(docs))
 
 
 def _docs_by_job_build(docs: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
@@ -930,7 +930,7 @@ def _summary_docs(docs: list[dict[str, Any]], vat: str) -> tuple[list[dict[str, 
 
 
 def compute(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, today: date | None = None, vat: str = "excl") -> dict[str, Any]:
-    docs, job_dir = _memo("summary_docs", docs, (vat, settings.get(jobs.PLACE_KEY, ""), settings.get("unit_jobs", ""), settings.get("read_from_year", "")), lambda: _summary_docs(docs, vat))
+    docs, job_dir = _memo("summary_docs", docs, (vat, settings.get(jobs.PLACE_KEY, ""), settings.get("unit_jobs", ""), settings.get(jobs.ALIAS_KEY, ""), settings.get("read_from_year", "")), lambda: _summary_docs(docs, vat))
     today = today or date.today()
     today_s = today.isoformat()
 

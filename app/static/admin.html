@@ -265,6 +265,16 @@
           <label>Place words <textarea name="places" rows="4" placeholder="C260 = Navan&#10;C221 = Navan, Meath"></textarea></label>
           <div class="actions"><button class="btn primary" type="submit">Save the place words</button><span class="small" id="placeMapStatus"></span></div>
         </form>
+        <h4 style="margin:14px 0 4px">Job → site aliases</h4>
+        <p class="muted small">Other spellings of a job's site that a subcontractor's sheet uses. A line names a job only by its C-number, its site code, the site's full name as the sheet spells it, or one of these phrases in full: a single word, a misspelling, a product description, the supplier's name or the company's own address never does. One job per line, phrases apart by semicolons: <code>C321 = St Fintas Lodge; Fintas Lodge</code>.</p>
+        <form id="aliasMapForm" class="form">
+          <label>Aliases <textarea name="aliases" rows="4" placeholder="C321 = St Fintas Lodge; Fintas Lodge"></textarea></label>
+          <div class="actions"><button class="btn primary" type="submit">Save the aliases</button><span class="small" id="aliasMapStatus"></span></div>
+        </form>
+        <h4 style="margin:14px 0 4px">Split review</h4>
+        <p class="muted small">The stored splits the rules now would make differently, with each job's cost before and after. Nothing changes until "Apply" is pressed; documents edited by hand keep their split.</p>
+        <div class="actions"><button class="btn" type="button" id="splitReviewBtn">Check the stored splits</button><button class="btn primary" type="button" id="splitApplyBtn" hidden>Apply the changes</button><span class="small" id="splitReviewStatus"></span></div>
+        <div id="splitReview"></div>
         <h4 style="margin:14px 0 4px">Client → display name</h4>
         <p class="muted small">A client spelt differently on different sheets is one client. Its name is fixed the first time the app meets it (the fullest spelling, a note after a dash dropped) and shown the same way on Home, Jobs and the ledger from then on. To show another name, one client per line, <code>any spelling = Name to show</code>; delete a line to let the app choose again.</p>
         <form id="clientNamesForm" class="form">

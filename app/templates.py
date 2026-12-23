@@ -264,17 +264,11 @@ def job_candidates(ref: str | None, job_dir: dict[str, dict[str, Any]]) -> tuple
     for c in jobs.site_codes(ref):
         if c in by_code:
             return by_code[c], [by_code[c]], "site code"
-    words = jobs.site_words(ref)
-    hits = [k for k, j in job_dir.items() if (j.get("words") or set()) and ((j["words"] <= words) or (len(words) >= 2 and words <= j["words"]))]
+    words, plain = jobs.joined_words(ref), jobs.site_words(ref)
+    hits = [k for k, j in job_dir.items() if ((j.get("words") or set()) and ((j["words"] <= words) or (len(plain) >= 2 and plain <= j["words"])))
+            or any(al and al <= words for al in j.get("aliases") or [])]  # the full site name or an approved alias: a single word of a name never
     if len(hits) == 1:
         return hits[0], hits, "site name"
-    if not hits:  # a word that is one job's alone
-        uniq = jobs.unique_words(job_dir)
-        owners = {uniq[w] for w in words if w in uniq}
-        if len(owners) == 1:
-            k = next(iter(owners))
-            return k, [k], "site name"
-        hits = sorted(owners)
     return None, hits, "ambiguous" if len(hits) > 1 else "none"
 
 

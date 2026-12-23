@@ -469,8 +469,46 @@
       $('#unitMapForm [name="client"]').value = t.unit_map.client || "";
       $('#unitMapForm [name="units"]').value = Object.entries(t.unit_map.units || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
       $('#placeMapForm [name="places"]').value = Object.entries(t.place_map || {}).map(([k, v]) => `C${k} = ${v}`).join("\n");
+      $('#aliasMapForm [name="aliases"]').value = Object.entries(t.alias_map || {}).map(([k, v]) => `C${k} = ${v}`).join("\n");
       $('#clientNamesForm [name="names"]').value = Object.entries(t.client_names || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
     }).catch((e) => { $("#templatesStatus").innerHTML = `<span class="missing">${esc(e.message)}</span>`; });
+    $("#aliasMapForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const aliases = {};
+      String(new FormData(e.target).get("aliases") || "").split(/\r?\n/).forEach((ln) => { const m = ln.match(/^\s*([^=]+?)\s*=\s*(.+?)\s*$/); if (m) aliases[m[1]] = m[2]; });
+      try {
+        const r = await api("/api/admin/site-aliases", { method: "PUT", body: JSON.stringify({ aliases }) });
+        const n = Object.keys(r.aliases).length;
+        $("#aliasMapStatus").textContent = `Saved aliases for ${n} job${n === 1 ? "" : "s"}. Check the stored splits to see what they change.`;
+      } catch (err) { $("#aliasMapStatus").textContent = err.message; }
+    });
+    const money = (v) => (v == null ? "" : Number(v).toLocaleString("en-IE", { style: "currency", currency: "EUR" }));
+    const partsText = (p) => (p && p.length ? p.map((x) => `${x.site}: ${money(x.amount)}`).join(" · ") : "no split (the whole invoice on its own job)");
+    const jobsText = (o) => Object.entries(o || {}).map(([k, v]) => `${k.replace(/ \(job .*\)$/, "")} ${money(v)}`).join(" · ") || "—";
+    $("#splitReviewBtn").addEventListener("click", async () => {
+      $("#splitReviewStatus").textContent = "Checking every stored document…";
+      try {
+        const r = await api("/api/admin/split-review");
+        const applicable = r.changes.filter((c) => c.applicable).length;
+        $("#splitReviewStatus").textContent = r.count ? `${r.count} document${r.count === 1 ? "" : "s"} would change (${applicable} can be applied here).` : "No stored split would change under the rules now.";
+        $("#splitApplyBtn").hidden = !applicable;
+        $("#splitReview").innerHTML = r.count ? `
+          <h4 style="margin:10px 0 4px">Job costs</h4>
+          <table class="table"><thead><tr><th>Job</th><th class="num">Cost now</th><th class="num">Cost after</th><th class="num">Change</th></tr></thead>
+          <tbody>${r.jobs.map((j) => `<tr><td>${esc(j.job)}</td><td class="num">${money(j.cost_before)}</td><td class="num">${money(j.cost_after)}</td><td class="num">${money(j.delta)}</td></tr>`).join("")}</tbody></table>
+          <h4 style="margin:10px 0 4px">Documents</h4>
+          <table class="table"><thead><tr><th>Document</th><th class="num">Net</th><th>Before</th><th>After</th><th>Jobs before → after</th></tr></thead>
+          <tbody>${r.changes.map((c) => `<tr><td>#${c.id} ${esc(c.name || "")}<br><span class="muted small">${esc(c.supplier || "")}</span></td><td class="num">${money(c.net)}</td><td>${esc(partsText(c.before))}</td><td>${esc(partsText(c.after))}${c.why ? `<br><span class="muted small">${esc(c.why)}</span>` : ""}</td><td class="small">${esc(jobsText(c.jobs_before))}<br>→ ${esc(jobsText(c.jobs_after))}</td></tr>`).join("")}</tbody></table>` : "";
+      } catch (err) { $("#splitReviewStatus").textContent = err.message; }
+    });
+    $("#splitApplyBtn").addEventListener("click", async () => {
+      if (!confirm("Write the splits listed above? Documents edited by hand are left as they are.")) return;
+      try {
+        const r = await api("/api/admin/split-review/apply", { method: "POST" });
+        $("#splitReviewStatus").textContent = `Applied ${r.applied} of ${r.listed}.`;
+        $("#splitApplyBtn").hidden = true; $("#splitReview").innerHTML = "";
+      } catch (err) { $("#splitReviewStatus").textContent = err.message; }
+    });
     $("#placeMapForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const places = {};

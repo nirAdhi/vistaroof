@@ -304,8 +304,8 @@ def line_amount(line: str) -> float | None:
     empty cells " |  | " stripped first), None when the line ends with none."""
     tail = _TRAILING_CURRENCY.sub("", re.sub(r"(?:\s*\|\s*)+$", "", (line or "").rstrip()))
     a = _LINE_AMOUNT.search(tail)
-    if a and re.fullmatch(r"-?\d{7,}", a.group(1)):
-        return None  # an account number, a phone number, a reference: seven digits or more with no separator is no amount
+    if a and (re.fullmatch(r"-?\d{7,}", a.group(1)) or re.fullmatch(r"-?0\d+", a.group(1))):
+        return None  # an account number, a phone number, a customer number ("005258"): seven digits or more with no separator, or a leading zero, is no amount
     return _amount(a.group(1)) if a else None
 
 

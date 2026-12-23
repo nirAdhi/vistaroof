@@ -442,6 +442,96 @@ def _drain_rerun() -> None:
         start([k for k in pending], force=any(pending.values()), trigger="queued")
 
 
+def split_of(row: dict[str, Any], text: str | None, jd: dict[str, dict[str, Any]]) -> tuple[list[dict[str, Any]] | None, str | None]:
+    """The sites one invoice covers, by the rules now: its "Site:" sections fitting the net (else the total), else its
+    lines (jobs.line_split_why: a C-number, a site code, the full site name or an approved alias on the line; the
+    supplier's name and the company's own address never; a materials invoice never; an invoice whose reference carries
+    a job number never), with the reason when none is made."""
+    split = textract.site_sections(text or "", row.get("net_amount") or row.get("total"))
+    if split:
+        return split, None
+    return jobs.line_split_why(text, row.get("total"), row.get("net_amount"), jd, exclude=jobs.excluded_words(row.get("counterparty")), category=row.get("category"))
+
+
+def _same_split(a: Any, b: Any) -> bool:
+    def norm(x: Any) -> list[tuple[str, float]]:
+        return sorted((str(p.get("site") or ""), round(float(p.get("amount") or 0), 2)) for p in (x or []))
+    return norm(a) == norm(b)
+
+
+def split_review(docs: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Every stored split the rules now would make differently, with the job costs before and after: read-only, for
+    a person to approve before ``split_apply`` writes them. A hand-edited document keeps its split and is not listed.
+    A document whose text is not stored cannot be judged here and is listed with a note, never applied."""
+    from . import analytics
+    docs = db.all_done_documents() if docs is None else docs
+    jd = jobs.directory(docs)
+    names = {j["name"] for j in jd.values()}
+    linked = jobs.link(docs, jd)
+    changes: list[dict[str, Any]] = []
+    delta: dict[str, float] = {}
+    for row in docs:
+        if row.get("model") in jobs.SHEET_MODELS or row.get("treatment") not in ("expense", "revenue") or row.get("overridden") or row.get("duplicate_of"):
+            continue
+        raw = row.get("site_split")
+        try:
+            old = json.loads(raw) if isinstance(raw, str) and raw else (raw or [])
+        except ValueError:
+            old = []
+        text = db.get_text(row["id"])
+        own = linked.get(row["id"]) or row.get("project") or jobs.NO_PROJECT
+        if own not in names:
+            own = jobs.bucket_key(row.get("client")) or jobs.NO_PROJECT
+        sign = row.get("sign") or 1
+        net = round(float(row.get("net_amount") or 0) * sign, 2)
+        if text is None:
+            if old:
+                changes.append({"id": row["id"], "name": row.get("name"), "supplier": row.get("counterparty"), "net": net, "own_job": own, "before": old, "after": None,
+                                "why": "the file's text is not stored: it is judged again at the next sync", "jobs_before": {}, "jobs_after": {}, "applicable": False})
+            continue
+        new, why = split_of(row, text, jd)
+        new = new or []
+        if _same_split(old, new):
+            continue
+
+        def by_job(split: list[dict[str, Any]]) -> dict[str, float]:
+            parts = analytics._site_parts({**row, "overridden": 0, "site_split": split}, jd)
+            out: dict[str, float] = {}
+            if not parts:
+                out[own] = net
+            for p in parts:
+                k = p.get("_job") or own
+                out[k] = round(out.get(k, 0.0) + float(p.get("net_amount") or 0) * sign, 2)
+            return out
+
+        before, after = by_job(old), by_job(new)
+        for k in set(before) | set(after):
+            delta[k] = round(delta.get(k, 0.0) + after.get(k, 0.0) - before.get(k, 0.0), 2)
+        changes.append({"id": row["id"], "name": row.get("name"), "supplier": row.get("counterparty"), "net": net, "own_job": own, "before": old, "after": new or None,
+                        "why": why, "jobs_before": before, "jobs_after": after, "applicable": True})
+    cost = {pj["name"]: float(pj.get("paid_out_to_date") or 0) for c in analytics.clients(docs, None, None) for pj in c["jobs"]}
+    job_rows = [{"job": k, "cost_before": round(cost.get(k, 0.0), 2), "cost_after": round(cost.get(k, 0.0) + v, 2), "delta": v}
+                for k, v in sorted(delta.items(), key=lambda kv: -abs(kv[1])) if abs(v) >= 0.005]
+    changes.sort(key=lambda c: (-abs(c["net"]), c["id"]))
+    return {"count": len(changes), "changes": changes, "jobs": job_rows}
+
+
+def split_apply() -> dict[str, Any]:
+    """Write the splits ``split_review`` lists (the ones with a stored text), as approved: the document's references
+    stay, the split and its reason change. Hand-edited documents are never touched."""
+    review = split_review()
+    by_id = {d["id"]: d for d in db.all_done_documents()}
+    done = 0
+    for c in review["changes"]:
+        row = by_id.get(c["id"])
+        if not c.get("applicable") or row is None or row.get("overridden"):
+            continue
+        db.set_text_refs(c["id"], row.get("text_refs") or "", c["after"] or None, SCAN_VERSION, c.get("why"))
+        done += 1
+    dedupe.refresh(); jobs.refresh()
+    return {"applied": done, "listed": review["count"]}
+
+
 SCAN_VERSION = 21  # bump when the text scan learns something new, so files scanned before get the new pass (11: a lost decimal, a net of 0, a tiny total, credit notes by file name on any money document, a totals box dumped column by column; 15: a figure over a million; 16: the split over the repaired net, with its reason; 17: supplier templates)
 
 
@@ -547,9 +637,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
                     templated += 1
             split, split_note = None, None
             if row.get("treatment") in ("revenue", "expense"):
-                split = textract.site_sections(text, row.get("total"))
-                if not split:
-                    split, split_note = jobs.line_split_why(text, row.get("total"), row.get("net_amount"), jd)  # why no split was made is kept with the document ("Split?")
+                split, split_note = split_of(row, text, jd)  # why no split was made is kept with the document ("Split?")
             if row.get("treatment") == "expense" and not row.get("overridden"):
                 guessed = extract.category_from_text({"treatment": "expense", "category": row.get("category"), "counterparty": row.get("counterparty"), "summary": row.get("summary"), "flags": flags}, text)
                 if "category_from_text" in (guessed.get("flags") or []):

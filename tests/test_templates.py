@@ -215,12 +215,12 @@ def test_the_admins_place_words_make_a_town_shared_by_two_jobs_name_neither(admi
     from app import db, jobs
     docs = [{"id": 1, "model": "jobtable", "project": "Clonmore Navan (job 221)", "counterparty": "Oakfield Developments", "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": "C221", "sheet": "Retention"}},
             {"id": 2, "model": "jobtable", "project": "Boyne Weir (job 260)", "counterparty": "Pinecroft Builders", "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": "C260", "sheet": "Retention"}}]
-    assert jobs.job_of_line("Day work Navan 2 men 480.00", jobs.directory(docs)) == "221"
+    assert jobs.job_of_line("Day work Navan 2 men 480.00", jobs.directory(docs)) is None and jobs.job_of_line("Day work Clonmore Navan 2 men 480.00", jobs.directory(docs)) == "221"
     r = admin.put("/api/admin/place-words", json={"places": {"C260": " Navan ", "job 999": "Nowhere", "": "x", "C221": ""}})
     assert r.status_code == 200 and r.json()["places"] == {"260": "Navan", "999": "Nowhere"}
     assert admin.get("/api/admin/templates").json()["place_map"] == {"260": "Navan", "999": "Nowhere"}
     jd = jobs.directory(docs)
-    assert jd["260"]["place"] == {"navan", "pinecroft", "builders"} and "navan" not in jobs.unique_words(jd)
+    assert jd["260"]["place"] == {"navan", "pinecroft", "builders"}
     assert jobs.job_of_line("Day work Navan 2 men 480.00", jd) is None
     assert jobs.job_of_line("Clonmore Navan 2 men 480.00", jd) == "221" and jobs.job_of_line("Boyne Weir Navan Blk D 240.00", jd) == "260"
     jobs.cached_directory()
