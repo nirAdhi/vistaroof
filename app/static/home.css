@@ -167,7 +167,6 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
 .dots { display: inline-flex; gap: 10px; font-size: 13px; color: var(--soft); }
 .dots span { display: inline-flex; align-items: center; gap: 5px; }
 .client-block { display: flex; flex-direction: column; gap: 12px; }
-.client-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 15px; }
 .finished-inline > summary { list-style: none; cursor: pointer; font-size: 14px; color: var(--soft); min-height: 44px; display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; }
 .finished-inline > summary::-webkit-details-marker { display: none; }
 .finished-inline[open] > summary .arrow { transform: rotate(90deg); }
@@ -198,6 +197,8 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
   .search { flex: 1 1 100%; }
   .tile .big { font-size: 28px; }
   .bars { grid-template-columns: 1fr; }
+  .client-row > summary, .client-row.one { flex-wrap: wrap; }
+  .client-row .sum { justify-content: flex-start; }
   .overlay { padding: 6px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

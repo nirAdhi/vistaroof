@@ -18,6 +18,7 @@ def test_pages_are_cached_until_the_ledger_changes_and_the_figures_endpoint_list
     _record("C238", "Elm Court (job 238)", "Harbour Homes", 2026, 100000, 25)
     inv = _invoice("inv1.pdf", "Membrane Supplies", 70000, "2026-02-10", "Oak Drive 1.01 (job 270)")
     cache.clear()
+    admin.get("/api/clients")  # the first page of a fresh ledger stores the clients' display names: a settings change that drops the cache once
     before = dict(cache.stats)
     a = admin.get("/api/clients").json()
     b = admin.get("/api/clients").json()

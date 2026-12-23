@@ -1185,7 +1185,7 @@ def admin_templates() -> dict[str, Any]:
     return {"path": str(templates.PATH), "errors": errors,
             "templates": [{"id": t["id"], "supplier": t.get("supplier"), "documents": counts.get(t["id"], 0), "unit_map": bool(t.get("unit_map")),
                            "rules": [k for k in ("job_ref", "amounts", "credit", "category", "overhead", "own_invoice", "purchase_order_if", "needs_review_if") if t.get(k)]} for t in loaded],
-            "unit_map": templates.unit_map(), "place_map": jobs.place_map()}
+            "unit_map": templates.unit_map(), "place_map": jobs.place_map(), "client_names": jobs.client_names()}
 
 
 class PlaceMap(BaseModel):
@@ -1199,6 +1199,17 @@ def admin_place_map(body: PlaceMap) -> dict[str, Any]:
     pass again at the next sync; a hand-edited row is left."""
     places = jobs.save_place_map(body.places)
     return {"places": places, "rescan": db.mark_all_scan_stale()}
+
+
+class ClientNames(BaseModel):
+    names: dict[str, str] = Field(default_factory=dict)  # {"Alphaserv Ltd": "Alphaserve"}
+
+
+@app.put("/api/admin/client-names", dependencies=[Depends(require_admin)])
+def admin_client_names(body: ClientNames) -> dict[str, Any]:
+    """The display name per client (Home, Jobs, the ledger): the stored map replaced by the form's lines, any
+    spelling of the client on the left, the name to show on the right. Names only: no figure changes."""
+    return {"names": jobs.save_client_names(body.names)}
 
 
 @app.put("/api/admin/unit-map", dependencies=[Depends(require_admin)])

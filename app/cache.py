@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from . import db, settings
 
-SETTINGS_KEYS = ("read_from_year", "job_places", "unit_jobs", "status_gap_amber", "status_gap_red", "status_margin_amber",
+SETTINGS_KEYS = ("read_from_year", "job_places", "client_names", "unit_jobs", "status_gap_amber", "status_gap_red", "status_margin_amber",
                  "status_margin_red", "owner_first_name", "skip_folder_words", "company_name")
 _lock = threading.Lock()
 _store: dict[tuple, Any] = {}

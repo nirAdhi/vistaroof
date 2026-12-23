@@ -469,6 +469,7 @@
       $('#unitMapForm [name="client"]').value = t.unit_map.client || "";
       $('#unitMapForm [name="units"]').value = Object.entries(t.unit_map.units || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
       $('#placeMapForm [name="places"]').value = Object.entries(t.place_map || {}).map(([k, v]) => `C${k} = ${v}`).join("\n");
+      $('#clientNamesForm [name="names"]').value = Object.entries(t.client_names || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
     }).catch((e) => { $("#templatesStatus").innerHTML = `<span class="missing">${esc(e.message)}</span>`; });
     $("#placeMapForm").addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -479,6 +480,17 @@
         const n = Object.keys(r.places).length;
         $("#placeMapStatus").textContent = `Saved place words for ${n} job${n === 1 ? "" : "s"}; ${r.rescan} document${r.rescan === 1 ? "" : "s"} will go through the text pass at the next sync.`;
       } catch (err) { $("#placeMapStatus").textContent = err.message; }
+    });
+    $("#clientNamesForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const names = {};
+      String(new FormData(e.target).get("names") || "").split(/\r?\n/).forEach((ln) => { const m = ln.match(/^\s*([^=]+?)\s*=\s*(.+?)\s*$/); if (m) names[m[1]] = m[2]; });
+      try {
+        const r = await api("/api/admin/client-names", { method: "PUT", body: JSON.stringify({ names }) });
+        const n = Object.keys(r.names).length;
+        $("#clientNamesStatus").textContent = `Saved the display name of ${n} client${n === 1 ? "" : "s"}.`;
+        $('#clientNamesForm [name="names"]').value = Object.entries(r.names).map(([k, v]) => `${k} = ${v}`).join("\n");
+      } catch (err) { $("#clientNamesStatus").textContent = err.message; }
     });
     $("#unitMapForm").addEventListener("submit", async (e) => {
       e.preventDefault();

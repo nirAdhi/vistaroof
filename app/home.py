@@ -9,7 +9,7 @@ the forecast margin; the thresholds live in the settings (Admin → Dashboard) s
 * green ("On track"): gap no more than ``status_gap_amber`` points and forecast margin at least ``status_margin_amber`` %
 * amber ("Watch"): gap above that but no more than ``status_gap_red``, or margin between ``status_margin_red`` and ``status_margin_amber``
 * red ("Over budget"): gap above ``status_gap_red``, or margin below ``status_margin_red``, or cost to date above the cost budget
-* no cost budget known (the sheet gives no budget margin): "No budget set", grey
+* no cost budget known (the sheet gives no quoted margin): "No budget set", grey
 
 A job is **live** when it sits on the latest year's turnover sheet and is not fully billed, or had a supplier invoice in
 the last three months. The **inbox** lists the invoices that wait for a decision: those in a client's "not yet on a job"
@@ -58,7 +58,7 @@ def status_of(job: dict[str, Any], th: dict[str, int] | None = None) -> dict[str
     margin = job.get("forecast_margin_pct")
     out: dict[str, Any] = {"status": "none", "label": LABELS["none"], "spent_pct": None, "done_pct": _r(done), "gap": None, "margin": _r(margin), "overrun": None, "sentence": ""}
     if not budget:
-        out["sentence"] = "No cost budget is set for this job (the sheet gives no budget margin), so spending cannot be judged against one."
+        out["sentence"] = "No cost budget is set for this job (the sheet gives no quoted margin), so spending cannot be judged against one."
         return out
     budget = float(budget)
     spent = cost / budget * 100

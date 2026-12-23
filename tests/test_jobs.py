@@ -18,6 +18,27 @@ from fake_ollama import FakeOllama, install_fake_ollama
 BILL = CANNED["default"]
 
 
+def test_a_client_keeps_one_display_name(fresh_db):
+    """A client spelt two ways on the sheets gets one name, chosen by the rule the first time the directory meets it
+    (the fullest spelling, a note after a dash dropped), stored, and kept whatever order the sheets come in later
+    and across a restart; Admin → Data replaces it by hand."""
+    jobs._CLIENT_NAMES.clear(); jobs._client_names_text = None
+    sheet = lambda i, no, client: {"id": i, "model": "jobtable", "project": f"Roof {no} (job {no})", "counterparty": client, "counterparty_role": "customer", "doc_type": "other", "raw": {"job_no": f"C{no}", "sheet": "Retention"}}
+    docs = [sheet(1, 301, "Alphaserv"), sheet(2, 302, "Alphaserve Ltd"), sheet(3, 303, "Westpark - windows"), sheet(4, 304, "Westpark"), sheet(5, 305, "Deltas"), sheet(6, 306, "Delta Bros")]
+    jobs.directory(docs)
+    assert jobs.client_names() == {"alphaserv": "Alphaserve Ltd", "westpark": "Westpark", "delta": "Delta Bros"}
+    assert jobs.canon_client("Alphaserv") == "Alphaserve Ltd" and jobs.canon_client("Westpark - windows") == "Westpark" and jobs.canon_client("Deltas") == "Delta Bros"
+    jobs._CLIENT_NAMES.clear(); jobs._client_names_text = None  # a restart, then the sheets in the other order
+    assert jobs.canon_client("Alphaserv") == "Alphaserve Ltd"
+    jobs.directory(list(reversed(docs)))
+    assert jobs.canon_client("Alphaserv") == "Alphaserve Ltd" and jobs.canon_client("Delta Bros") == "Delta Bros"
+    jobs.directory([sheet(7, 307, "Alphaserve Construction Limited")])  # a fuller spelling later does not move a stored name
+    assert jobs.canon_client("Alphaserve Construction Limited") == "Alphaserve Ltd"
+    assert jobs.save_client_names({"Alphaserv Ltd": "Alpha Services", "westpark": "Westpark", "Delta Bros": "Delta Bros"}) == {"alphaserv": "Alpha Services", "westpark": "Westpark", "delta": "Delta Bros"}
+    assert jobs.canon_client("Alphaserve Ltd") == "Alpha Services" and jobs.canon_client("Alphaserv") == "Alpha Services"
+    jobs.save_client_names({}); jobs._CLIENT_NAMES.clear(); jobs._client_names_text = None  # nothing stored for the next test
+
+
 def test_job_numbers_are_found_in_text_names_and_folders():
     assert jobs.ref_from("C274") == "274" and jobs.ref_from("c 274 Cherrywood") == "274" and jobs.ref_from("Job No. 274") == "274"
     assert jobs.ref_from("Cherrywood T3 (job 274)") == "274" and jobs.ref_from("Job: C102.A") == "102.A" and jobs.ref_from("Allenwood (job 118-2)") == "118.2"

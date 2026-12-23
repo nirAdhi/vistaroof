@@ -81,6 +81,12 @@
   const pill = (j, lg) => `<span class="pill ${j.status} ${lg ? "lg" : ""}">${esc(j.label)}</span>`;
   const bar = (v, tone, lg) => `<div class="bar ${lg ? "lg" : ""}"><i class="${tone}" style="width:${Math.max(0, Math.min(100, v || 0))}%"></i></div>`;
   const jobHref = (j) => `/job/${encodeURIComponent(j.code || j.ref || j.full_name)}`;
+  // the margin on a card: the forecast when there is one; else the quoted margin from the sheet, except on an over-budget job (it would read as reassurance), which shows the overrun instead
+  const marginText = (j) => j.margin != null ? `Forecast margin <b class="${j.status === "red" ? "neg" : ""}">${pct(j.margin)}</b>`
+    : j.status === "red" ? (j.overrun ? `Over budget by <b class="neg">${eur(j.overrun)}</b>` : "")
+    : j.quoted_margin != null ? `Quoted margin <b>${pct(j.quoted_margin)}</b>` : "";
+  // "€768,674 of €1,397,435 · 55%": the cost against the cost budget
+  const costText = (cost, budget, without) => `<b>${eur(cost)}</b>${budget ? ` of ${eur(budget)} · ${pct(cost / budget * 100)}` : ""}${without ? `<span class="mute"> · ${without === 1 ? "one job" : `${without} jobs`} without a budget</span>` : ""}`;
   function jobCard(j) {
     return `<a class="card job-card" href="${jobHref(j)}" data-link>
       <div class="head"><div><div class="name">${esc(j.name)}</div><div class="meta">${esc([j.client, j.code].filter(Boolean).join(" · "))}</div></div>${pill(j)}</div>
@@ -88,7 +94,7 @@
         <div class="bar-block"><div class="bar-line"><span>Budget spent</span><b>${pct(j.spent_pct)}</b></div>${bar(j.spent_pct, j.status)}</div>
         <div class="bar-block"><div class="bar-line"><span>Work done</span><b>${pct(j.done_pct)}</b></div>${bar(j.done_pct, "")}</div>
       </div>
-      <div class="job-foot"><span>Cost so far <b>${eur(j.cost)}</b>${j.budget ? ` of ${eur(j.budget)}` : " · no cost budget"}</span><span>${j.margin == null && j.quoted_margin != null ? "Budget margin" : "Forecast margin"} <b class="${j.status === "red" ? "neg" : ""}">${j.margin != null ? pct(j.margin) : j.quoted_margin != null ? pct(j.quoted_margin) : "—"}</b></span></div>
+      <div class="job-foot"><span>Cost so far <b>${eur(j.cost)}</b>${j.budget ? ` of ${eur(j.budget)}` : " · no cost budget"}</span><span>${marginText(j)}</span></div>
     </a>`;
   }
   // the live jobs by client: the worst status first, then the biggest cost; a client with one live job is a link to that job
@@ -96,24 +102,35 @@
   const clientName = (c) => c || "No client";
   function byClient(live, finished) {
     const groups = new Map();
-    const add = (name) => { if (!groups.has(name)) groups.set(name, { client: name, jobs: [], finished: [], cost: 0, worst: 3 }); return groups.get(name); };
-    for (const j of live) { const g = add(clientName(j.client)); g.jobs.push(j); g.cost += j.cost || 0; g.worst = Math.min(g.worst, RANK[j.status] ?? 3); }
+    const add = (name) => { if (!groups.has(name)) groups.set(name, { client: name, jobs: [], finished: [], cost: 0, budget: 0, budgeted: 0, worst: 3 }); return groups.get(name); };
+    for (const j of live) { const g = add(clientName(j.client)); g.jobs.push(j); g.cost += j.cost || 0; g.budget += j.budget || 0; g.budgeted += j.budget ? 1 : 0; g.worst = Math.min(g.worst, RANK[j.status] ?? 3); }
     for (const j of (finished || [])) add(clientName(j.client)).finished.push(j);
     return [...groups.values()].sort((a, b) => (b.jobs.length > 0) - (a.jobs.length > 0) || a.worst - b.worst || b.cost - a.cost || a.client.localeCompare(b.client));
   }
   const dots = (jobs) => ["red", "amber", "green"].map((s) => { const n = jobs.filter((j) => j.status === s).length; return n ? `<span><i class="dot ${s}"></i>${n}</span>` : ""; }).join("");
   const arrow = `<svg class="arrow" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  function clientRow(g) {
+  // a client's row: one live job → a link to the job; else a collapsed row that opens to the job cards (and, on the Jobs page, the client's finished jobs behind a small arrow)
+  function clientRow(g, o = {}) {
+    const n = g.finished.length;
+    const finished = o.finished && n ? `<details class="finished-inline"><summary>${arrow}${n} finished job${n === 1 ? "" : "s"}</summary><div class="card list">${g.finished.map(finishedItem).join("")}</div></details>` : "";
     if (g.jobs.length === 1) {  // one live job: the job's name on the row, the row opens the job
       const j = g.jobs[0];
-      return `<a class="card client-row one" href="${jobHref(j)}" data-link>
+      const row = `<a class="card client-row one" href="${jobHref(j)}" data-link>
         <span class="who"><b>${esc(g.client)}</b><span class="small">${esc(j.name)}${j.code ? ` · ${esc(j.code)}` : ""}</span></span>
-        <span class="sum">${pill(j)}<span class="small">Cost so far <b>${eur(j.cost)}</b></span>${arrow}</span></a>`;
+        <span class="sum">${pill(j)}<span class="small">Cost so far ${costText(j.cost, j.budget, 0)}</span>${arrow}</span></a>`;
+      return finished ? `<div class="client-block">${row}${finished}</div>` : row;
     }
-    return `<details class="card client-row">
+    if (!g.jobs.length) {  // finished jobs only
+      return `<details class="card client-row" ${o.open ? "open" : ""}>
+        <summary><span class="who"><b>${esc(g.client)}</b><span class="small">no live job</span></span>
+          <span class="sum"><span class="small">${n} finished job${n === 1 ? "" : "s"}</span>${arrow}</span></summary>
+        <div class="client-jobs"><div class="card list">${g.finished.map(finishedItem).join("")}</div></div>
+      </details>`;
+    }
+    return `<details class="card client-row" ${o.open ? "open" : ""}>
       <summary><span class="who"><b>${esc(g.client)}</b><span class="small">${g.jobs.length} live jobs</span></span>
-        <span class="sum"><span class="dots">${dots(g.jobs)}</span><span class="small">Cost so far <b>${eur(g.cost)}</b></span>${arrow}</span></summary>
-      <div class="client-jobs">${g.jobs.map(jobCard).join("")}</div>
+        <span class="sum"><span class="dots">${dots(g.jobs)}</span><span class="small">Cost so far ${costText(g.cost, g.budget, g.jobs.length - g.budgeted)}</span>${arrow}</span></summary>
+      <div class="client-jobs">${g.jobs.map(jobCard).join("")}${finished}</div>
     </details>`;
   }
   const finishedItem = (j) => `<a class="item" href="${jobHref(j)}" data-link><span><b>${esc(j.name)}</b> <span class="small">${esc([j.client, j.code].filter(Boolean).join(" · "))}</span></span><span>Cost ${eur(j.cost)}${j.contract ? ` · contract ${eur(j.contract)}` : ""}</span></a>`;
@@ -235,14 +252,6 @@
 
   // Jobs: by client (the default, remembered) or every job in one list
   function jobsView() { try { return localStorage.getItem("home.jobsView") === "all" ? "all" : "client"; } catch (_) { return "client"; } }
-  function clientBlock(g) {
-    const finished = g.finished.length ? `<details class="finished-inline"><summary>${arrow}${g.finished.length} finished job${g.finished.length === 1 ? "" : "s"}</summary><div class="card list">${g.finished.map(finishedItem).join("")}</div></details>` : "";
-    if (!g.jobs.length) return `<section class="client-block"><div class="client-head"><b>${esc(g.client)}</b><span class="small mute">no live job</span></div>${finished}</section>`;
-    if (g.jobs.length === 1) return `<section class="client-block">${clientRow(g)}${finished}</section>`;  // the client's row is the job's link
-    return `<section class="client-block">
-      <div class="client-head"><span><b>${esc(g.client)}</b> <span class="small">${g.jobs.length} live jobs</span></span><span class="dots">${dots(g.jobs)}</span></div>
-      ${g.jobs.map(jobCard).join("")}${finished}</section>`;
-  }
   async function renderJobs(params) {
     const h = state.home || await loadHome();
     const risk = params.get("risk") === "1";
@@ -252,15 +261,29 @@
     $("#app").innerHTML = `
       <div class="head"><div><h1>Jobs</h1><p class="soft" style="margin:6px 0 0">${h.jobs.length} live, ${h.finished.length} finished. Figures to date.</p></div>
         <div class="seg" role="group" aria-label="Group jobs"><button type="button" class="${view === "client" ? "active" : ""}" data-view="client">By client</button><button type="button" class="${view === "all" ? "active" : ""}" data-view="all">All jobs</button></div></div>
-      <div class="chips"><button type="button" class="chip ${risk ? "" : "active"}" data-chip="all">All live jobs</button><button type="button" class="chip ${risk ? "active" : ""}" data-chip="risk">Watch and over budget</button></div>
+      <div class="chips"><button type="button" class="chip ${risk ? "" : "active"}" data-chip="all">All live jobs</button><button type="button" class="chip ${risk ? "active" : ""}" data-chip="risk">Watch and over budget</button>${view === "client" && groups.some((g) => g.jobs.length !== 1) ? `<button type="button" class="chip" data-toggle-all style="margin-left:auto">${risk ? "Close all" : "Open all"}</button>` : ""}</div>
       ${view === "client"
-        ? `<section class="main-col">${groups.length ? groups.map(clientBlock).join("") : `<div class="card empty">${risk ? "No job is at risk." : "No jobs."}</div>`}</section>`
+        ? `<section class="main-col">${groups.length ? groups.map((g) => clientRow(g, { finished: true, open: risk })).join("") : `<div class="card empty">${risk ? "No job is at risk." : "No jobs."}</div>`}</section>`
         : `<section class="main-col">${live.length ? live.map(jobCard).join("") : `<div class="card empty">${risk ? "No job is at risk." : "No live jobs."}</div>`}</section>
       ${h.finished.length && !risk ? `<section><h2 style="margin-bottom:10px">Finished jobs</h2><div class="card list">${h.finished.map(finishedItem).join("")}</div></section>` : ""}`}`;
     $$("[data-chip]").forEach((c) => c.addEventListener("click", () => go(c.dataset.chip === "risk" ? "/jobs?risk=1" : "/jobs")));
     $$("[data-view]").forEach((b) => b.addEventListener("click", () => { try { localStorage.setItem("home.jobsView", b.dataset.view); } catch (_) { /* ignore */ } renderJobs(params); }));
+    const toggle = $("[data-toggle-all]");
+    if (toggle) {
+      const rows = () => $$("details.client-row");
+      const label = () => { toggle.textContent = rows().every((d) => d.open) ? "Close all" : "Open all"; };
+      toggle.addEventListener("click", () => { const open = !rows().every((d) => d.open); rows().forEach((d) => { d.open = open; }); label(); });
+      rows().forEach((d) => d.addEventListener("toggle", label));
+      label();
+    }
   }
 
+  // the job page's fourth figure: the forecast margin (with the quoted margin under it, unless the job is over budget); with no forecast, the quoted margin, or on an over-budget job the overrun
+  const marginFig = (j) => j.margin != null
+    ? `<span class="label">Forecast margin</span><span class="big">${pct(j.margin)}</span>${j.quoted_margin != null && j.status !== "red" ? `<span class="small soft">quoted margin ${pct(j.quoted_margin)}</span>` : ""}`
+    : j.status === "red" ? `<span class="label">Forecast margin</span><span class="big">—</span><span class="small soft">${j.overrun ? `over budget by ${eur(j.overrun)}` : "no forecast yet"}</span>`
+    : j.quoted_margin != null ? `<span class="label">Quoted margin</span><span class="big">${pct(j.quoted_margin)}</span><span class="small soft">no forecast yet: the sheet's margin</span>`
+    : `<span class="label">Forecast margin</span><span class="big">—</span>`;
   async function renderJob(ref) {
     let j;
     try { j = await api(`/api/home/job?ref=${encodeURIComponent(ref)}`); } catch (e) { $("#app").innerHTML = `<a class="back" href="/" data-link>← Back to home</a><div class="card empty">${esc(e.message)}</div>`; return; }
@@ -275,7 +298,7 @@
         <div class="card fig"><span class="label">Contract value</span><span class="big">${eur(j.contract)}</span></div>
         <a class="card fig" href="/invoices?job=${encodeURIComponent(j.full_name)}&title=${encodeURIComponent(j.name)}" data-link style="color:inherit"><span class="label">Cost so far</span><span class="big">${eur(j.cost)}</span><span class="small soft">${j.invoice_count} invoice${j.invoice_count === 1 ? "" : "s"}${j.budget ? ` · budget ${eur(j.budget)}` : ""}</span></a>
         <div class="card fig"><span class="label">Billed to client</span><span class="big">${eur(j.billed)}</span></div>
-        <div class="card fig ${j.status === "red" ? "red" : ""}"><span class="label">${j.margin == null && j.quoted_margin != null ? "Budget margin" : "Forecast margin"}</span><span class="big">${j.margin != null ? pct(j.margin) : j.quoted_margin != null ? pct(j.quoted_margin) : "—"}</span>${j.margin != null && j.quoted_margin != null ? `<span class="small soft">budget margin ${pct(j.quoted_margin)}</span>` : j.margin == null && j.quoted_margin != null ? `<span class="small soft">no forecast yet: the sheet's margin</span>` : ""}</div>
+        <div class="card fig ${j.status === "red" ? "red" : ""}">${marginFig(j)}</div>
       </section>
       <section class="card" style="display:flex;flex-direction:column;gap:16px">
         <h2 style="font-size:18px">Spend against progress</h2>

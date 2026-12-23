@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from typing import Any
 
 from . import config, db, jobsheet, jobtable  # noqa: F401  (jobtable.MODEL, db.SHEET_SEP)
@@ -452,10 +453,10 @@ def refs_in_text(text: str | None, limit: int = 12, jobs: dict[str, dict[str, An
 _LEGAL = re.compile(r"\b(?:limited|ltd\.?|plc|llc|inc\.?|gmbh|b\.?v\.?|s\.?a\.?|co\.?|company)\b\.?", re.I)
 
 
-def canon_client(name: str | None) -> str | None:
-    """One name for a client's variants on the sheets: "Alphaserve" / "Alphaserv Ltd", "Beta" / "Beta
+def _client_key(name: str | None) -> str | None:
+    """One key for a client's spellings on the sheets: "Alphaserve" / "Alphaserv Ltd", "Beta" / "Beta
     Construction", "Gamma Bros" / "Gammas" — legal suffixes, "Construction", "Group", punctuation and case
-    dropped, a trailing s forgiven, and the name as first written kept for display."""
+    dropped, a trailing s forgiven."""
     n = (name or "").strip()
     if not n:
         return None
@@ -465,11 +466,103 @@ def canon_client(name: str | None) -> str | None:
     if not words:
         return n
     base = words[-1] if len(words) >= 2 and len(words[0]) <= 2 else words[0]  # "J Smith" / "Jackie Smith": the surname; else the first word
-    base = re.sub(r"[es]+$", "", base) if len(base) > 5 else base  # "Alphaserve" / "Alphaserv", "Gammas" / "Gamma"
-    return _CLIENT_NAMES.setdefault(base, n)
+    return re.sub(r"[es]+$", "", base) if len(base) > 5 else base  # "Alphaserve" / "Alphaserv", "Gammas" / "Gamma"
 
 
-_CLIENT_NAMES: dict[str, str] = {}  # canonical key → the name as first written (display)
+_TAIL = re.compile(r"\s+[-–—]\s+.*$|\s*\([^)]*\)\s*$")  # "Westpark - windows", "Westpark (phase 2)": a note after the name
+
+
+def client_display(variants) -> str:
+    """The one name to show for a client from its spellings: a note after a dash or in brackets dropped, then the
+    longest spelling (the fuller "Delta Bros" over "Deltas", "Alphaserve Ltd" over "Alphaserv"), ties alphabetical."""
+    names = [v.strip() for v in variants if v and v.strip()]
+    cands = [_TAIL.sub("", v).strip() or v for v in names]
+    return sorted(cands, key=lambda c: (-len(c), c.lower()))[0] if cands else ""
+
+
+def canon_client(name: str | None) -> str | None:
+    """One display name for a client's spellings. The name is fixed per client: stored the first time the job
+    directory sees the client (``client_display`` of the spellings on its sheets) and never changed by a sync or a
+    restart after that; Admin → Data → "Client → display name" changes it by hand."""
+    base = _client_key(name)
+    if base is None:
+        return None
+    if _client_names_text is None:  # first use in this process: the stored names
+        from . import settings
+        _load_client_names(settings.get(CLIENT_NAMES_KEY, ""))
+    return _CLIENT_NAMES.setdefault(base, client_display([name]))
+
+
+CLIENT_NAMES_KEY = "client_names"  # settings: JSON {client key: display name}
+_CLIENT_NAMES: dict[str, str] = {}  # client key → display name: the stored names, plus any seen only in this process
+_client_names_text: str | None = None  # the settings text the dict was loaded from
+_names_lock = threading.Lock()
+
+
+def _parse_names(text: str) -> dict[str, str]:
+    import json
+    try:
+        data = json.loads(text or "{}")
+    except ValueError:
+        data = {}
+    return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str) and v} if isinstance(data, dict) else {}
+
+
+def _load_client_names(text: str) -> None:
+    """Take the stored names when the setting changed (a hand edit, a client stored, another process)."""
+    global _client_names_text
+    if text == _client_names_text:
+        return
+    with _names_lock:
+        _CLIENT_NAMES.clear()
+        _CLIENT_NAMES.update(_parse_names(text))
+        _client_names_text = text
+
+
+def client_names() -> dict[str, str]:
+    """The stored display names {client key: name}."""
+    from . import settings
+    return _parse_names(settings.get(CLIENT_NAMES_KEY, ""))
+
+
+def _store_client_names(names: dict[str, str]) -> None:
+    import json
+    from . import settings
+    global _client_names_text
+    text = json.dumps(names, sort_keys=True, ensure_ascii=False)
+    settings.set_many({CLIENT_NAMES_KEY: text})
+    with _names_lock:
+        _CLIENT_NAMES.clear()
+        _CLIENT_NAMES.update(names)
+        _client_names_text = text
+
+
+def remember_client_names(job_dir: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """Fix the display name of every client the directory knows that has none stored yet, from the spellings its
+    jobs carry; a stored name is never changed here. Returns the names stored this time."""
+    spellings: dict[str, set[str]] = {}
+    for j in job_dir.values():
+        key = _client_key(j.get("client"))
+        if key:
+            spellings.setdefault(key, set()).add(j["client"].strip())
+    stored = client_names()
+    new = {k: client_display(v) for k, v in spellings.items() if k not in stored}
+    if new:
+        _store_client_names({**stored, **new})
+    return new
+
+
+def save_client_names(names: dict[str, str]) -> dict[str, str]:
+    """Admin → Data: {a spelling of the client: the name to show}, replacing the stored map (a client left out
+    gets the rule's name again at the next directory build)."""
+    out: dict[str, str] = {}
+    for k, v in names.items():
+        key = _client_key(k)
+        shown = " ".join(v.split())
+        if key and shown:
+            out[key] = shown
+    _store_client_names(out)
+    return out
 
 
 def canon_supplier(name: str | None) -> str:
@@ -531,21 +624,26 @@ def superseded(docs: list[dict[str, Any]]) -> set[int]:
     return {i for i, sheet, copy in rows if newest[sheet][2:] != copy[2:]}
 
 
-_dir_memo: list[tuple[Any, str, dict[str, dict[str, Any]]]] = []
+_dir_memo: list[tuple[Any, tuple[str, str], dict[str, dict[str, Any]]]] = []
 DIR_ENTRIES = 6
 
 
 def directory(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """``_directory_build`` once per document list object (and the place words set by hand): every page of one
-    request, and every request on the same cached list, shares the one directory. The last few lists are kept."""
+    """``_directory_build`` once per document list object (and the place words and client names set by hand):
+    every page of one request, and every request on the same cached list, shares the one directory. The last few
+    lists are kept. The first build that meets a client stores its display name (``remember_client_names``)."""
     global _dir_memo
     from . import settings
     places = settings.get(PLACE_KEY, "")
+    names = settings.get(CLIENT_NAMES_KEY, "")
+    _load_client_names(names)
     for m in _dir_memo:
-        if m[0] is docs and m[1] == places:
+        if m[0] is docs and m[1] == (places, names):
             return m[2]
     built = _directory_build(docs)
-    _dir_memo = [m for m in _dir_memo if m[0] is not docs][-(DIR_ENTRIES - 1):] + [(docs, places, built)]
+    if remember_client_names(built):  # a client seen for the first time: its display name is now stored
+        names = settings.get(CLIENT_NAMES_KEY, "")
+    _dir_memo = [m for m in _dir_memo if m[0] is not docs][-(DIR_ENTRIES - 1):] + [(docs, (places, names), built)]
     return built
 
 

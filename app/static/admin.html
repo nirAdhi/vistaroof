@@ -265,6 +265,12 @@
           <label>Place words <textarea name="places" rows="4" placeholder="C260 = Navan&#10;C221 = Navan, Meath"></textarea></label>
           <div class="actions"><button class="btn primary" type="submit">Save the place words</button><span class="small" id="placeMapStatus"></span></div>
         </form>
+        <h4 style="margin:14px 0 4px">Client → display name</h4>
+        <p class="muted small">A client spelt differently on different sheets is one client. Its name is fixed the first time the app meets it (the fullest spelling, a note after a dash dropped) and shown the same way on Home, Jobs and the ledger from then on. To show another name, one client per line, <code>any spelling = Name to show</code>; delete a line to let the app choose again.</p>
+        <form id="clientNamesForm" class="form">
+          <label>Display names <textarea name="names" rows="4" placeholder="Alphaserv Ltd = Alphaserve&#10;Deltas = Delta Bros"></textarea></label>
+          <div class="actions"><button class="btn primary" type="submit">Save the names</button><span class="small" id="clientNamesStatus"></span></div>
+        </form>
       </div>
       <div class="card" style="margin-bottom:14px" id="backupCard">
         <h3>Backups</h3>
