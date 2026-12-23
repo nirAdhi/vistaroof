@@ -586,12 +586,15 @@ def home_invoices(request: Request, date_from: str | None = Query(None, alias="f
 
 @app.get("/api/home/inbox")
 def home_inbox(role: str = Depends(require_login)) -> dict[str, Any]:
-    """The "needs your decision" inbox: every invoice waiting for a job, with the jobs it may belong to."""
+    """The "needs your decision" inbox: every invoice waiting for a job, with the jobs it may belong to; the ones with
+    no job reference at all in their own group ("Waiting for <the owner>"), no job suggested."""
     def build() -> dict[str, Any]:
         docs = db.cached_done_documents()
         items = home.inbox(docs)
         live, finished = home._cards(docs, None, date.today(), home.thresholds())
-        return {"items": items, "count": len(items), "jobs": home.picker_jobs(live, finished, date.today())}
+        waiting = [i for i in items if i["kind"] == "waiting"]  # no job reference: their own group, with a count and a total, counted nowhere until a person sets the job
+        return {"items": items, "count": len(items), "jobs": home.picker_jobs(live, finished, date.today()),
+                "waiting": {"count": len(waiting), "total": round(sum(i["amount"] or 0 for i in waiting), 2)}}
     return _cached("home_inbox", (date.today().isoformat(),), build, role)
 
 

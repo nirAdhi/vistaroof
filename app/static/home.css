@@ -118,6 +118,7 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
 .job-foot .neg { color: var(--red-fg); }
 
 /* inbox */
+.ask-list { display: flex; flex-direction: column; gap: 14px; }
 .ask-card { display: flex; flex-direction: column; gap: 10px; padding: 16px; }
 .ask-card .ask-head { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 600; }
 .ask-card p { margin: 0; font-size: 14px; color: var(--soft); line-height: 1.45; }

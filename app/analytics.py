@@ -491,8 +491,8 @@ def _site_parts(d: dict[str, Any], job_dir: dict[str, dict[str, Any]]) -> list[d
     per site with that site's amount — the whole figure counted once, each job charged its share. The site names
     the job by its description or site code; a part naming no job stays with the invoice's own job."""
     raw = d.get("site_split")
-    if not raw or d.get("treatment") not in ("revenue", "expense"):
-        return []
+    if not raw or d.get("treatment") not in ("revenue", "expense") or (d.get("overridden") and d.get("project")):
+        return []  # a job set by hand is never changed by the app: the whole invoice stays on it, split or not
     try:
         split = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:

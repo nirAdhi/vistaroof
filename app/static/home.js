@@ -177,14 +177,14 @@
           const done = $(".done-line", card); done.hidden = false;
           done.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1E8E5A" stroke-width="2.5" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg><span>${esc(text)}</span><button type="button" class="link-btn" data-undo>Undo</button>`
             + (item && item.reusable_code && body.project && state.me && state.me.role === "admin" ? ` <button type="button" class="link-btn" data-reuse>Use this for all invoices with \u201c${esc(item.reusable_code)}\u201d</button>` : "");
-          onDone && onDone(-1);
+          onDone && onDone(-1, item);
           $("[data-undo]", done).addEventListener("click", async () => {
             await api(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify({ project: prev.project || null, client: prev.client || null, category: prev.category || null }) });
-            done.hidden = true; $(".choices", card).hidden = false; onDone && onDone(1); toast("Put back");
+            done.hidden = true; $(".choices", card).hidden = false; onDone && onDone(1, item); toast("Put back");
           });
           const reuse = $("[data-reuse]", done);
           reuse && reuse.addEventListener("click", async () => { const r = await api("/api/home/unit-map", { method: "POST", body: JSON.stringify({ code: item.reusable_code, job: body.project }) }); toast(`Every invoice with \u201c${item.reusable_code}\u201d goes to this job from the next sync (${r.rescan} to check again)`); reuse.remove(); });
-          toast(text, async () => { await api(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify({ project: prev.project || null, client: prev.client || null, category: prev.category || null }) }); done.hidden = true; $(".choices", card).hidden = false; onDone && onDone(1); });
+          toast(text, async () => { await api(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify({ project: prev.project || null, client: prev.client || null, category: prev.category || null }) }); done.hidden = true; $(".choices", card).hidden = false; onDone && onDone(1, item); });
         } catch (e) { toast(e.message); }
       };
       $$("[data-pick]", card).forEach((b) => b.addEventListener("click", () => answer({ project: b.dataset.pick }, `Linked to ${b.textContent.trim()}`)));
@@ -335,10 +335,20 @@
     state.inboxItems = r.items; state.pickerJobs = r.jobs || state.pickerJobs || [];
     if (!state.home) await loadHome();
     $("#navCount").hidden = !r.count; $("#navCount").textContent = r.count;
+    const asks = r.items.filter((i) => i.kind !== "waiting"), waiting = r.items.filter((i) => i.kind === "waiting");
+    const who = state.home && state.home.first_name ? `Waiting for ${state.home.first_name}` : "Waiting for you";
+    const w = { count: waiting.length, total: waiting.reduce((s, i) => s + (i.amount || 0), 0) };
+    const waitHead = () => `${who} <span class="small">${w.count} invoice${w.count === 1 ? "" : "s"} · ${eur(w.total, true)}</span>`;
     $("#app").innerHTML = `
       <div class="head"><div><h1>Needs your decision</h1><p class="soft" style="margin:6px 0 0">${r.count ? `${r.count} invoice${r.count === 1 ? "" : "s"} waiting for a job. Tap a job to link the invoice; Undo puts it back.` : "Nothing waiting: every invoice is on a job."}</p></div></div>
-      <section class="main-col" id="inboxList">${r.items.map(askCard).join("")}</section>`;
-    bindAsk($("#app"), (delta) => { r.count += delta; $("#navCount").textContent = r.count; $("#navCount").hidden = !r.count; });
+      <section class="ask-list" id="inboxList">${asks.map(askCard).join("")}</section>
+      ${waiting.length ? `<h2 id="waitHead" style="margin:24px 0 6px">${waitHead()}</h2>
+      <p class="soft" style="margin:0 0 12px">These invoices name no job, so no job is suggested. They count nowhere until you set the job here, or file them as overheads.</p>
+      <section class="ask-list" id="waitList">${waiting.map(askCard).join("")}</section>` : ""}`;
+    bindAsk($("#app"), (delta, item) => {
+      r.count += delta; $("#navCount").textContent = r.count; $("#navCount").hidden = !r.count;
+      if (item && item.kind === "waiting") { w.count += delta; w.total += delta * (item.amount || 0); const hd = $("#waitHead"); if (hd) hd.innerHTML = waitHead(); }
+    });
   }
 
   // the invoices behind a figure: the server's one query (the ledger's rules), so the list adds up to the figure it came from

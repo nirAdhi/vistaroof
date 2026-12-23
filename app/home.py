@@ -324,13 +324,15 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
 
 
 def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, job: str | None = None, supplier: str | None = None,
-             group: str | None = None, overheads_only: bool = False) -> dict[str, Any]:
+             group: str | None = None, overheads_only: bool = False, waiting: bool = False) -> dict[str, Any]:
     """Every supplier invoice that counts as a cost within the dates, by the ledger's own rules (``analytics._money``:
     a duplicate by number dropped, a statement or a flagged figure counting nothing, a credit note the other way, an
     invoice over several sites as its parts, the net as the ledger takes it), across every job, every client's "not yet
     on a job" bucket and the costs on no job. The one list behind the "Spent this month" tile, the figures on Home and
     a job's page, and the /invoices page: a total shown anywhere is the sum of the rows listed for it. Narrowed by the
-    job's full name, the supplier, an overhead group, or to overheads only."""
+    job's full name, the supplier, an overhead group, or to overheads only. An invoice that names no job and no client
+    (the costs on no job) waits for a person to set the job and counts nowhere until then: left out unless ``waiting``
+    asks for those alone."""
     prepared = analytics.with_vat(docs, "excl")
     job_dir, per_job = analytics._docs_by_job(prepared)
     names = {j["name"] for j in job_dir.values()}
@@ -339,10 +341,14 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
     for name, mine in per_job.items():
         if job is not None and name != job:
             continue
+        if waiting and name != jobs.NO_PROJECT:
+            continue
         _totals, _months, rows = analytics._money(mine, date_from, date_to)
         for r in rows:
             if r["group"] not in analytics.COST_GROUPS:
                 continue
+            if name == jobs.NO_PROJECT and (r.get("category") != "overhead") != waiting:
+                continue  # on no job: an overhead is filed and counts; anything else waits for a person and counts nowhere
             if overheads_only and r.get("category") != "overhead":
                 continue
             if group is not None and r.get("overhead_group") != group:
@@ -372,6 +378,7 @@ def invoices_explain(docs: list[dict[str, Any]], date_from: str | None, date_to:
     counted: dict[int, float] = defaultdict(float)
     for r in invoices(docs, date_from, date_to)["rows"]:
         counted[r["id"]] += r["amount"] or 0
+    waiting_ids = {r["id"] for r in invoices(docs, date_from, date_to, waiting=True)["rows"]}
     by_id = {d["id"]: d for d in prepared}
     marked = {d["id"]: d for d in analytics._drop_same_numbers(prepared) if d.get("duplicate_of")}
     old_rows = jobs.superseded(prepared)
@@ -386,7 +393,9 @@ def invoices_explain(docs: list[dict[str, Any]], date_from: str | None, date_to:
             continue
         p = by_id.get(d["id"]) or {}
         flags = set(p.get("flags") or [])
-        if d["id"] in marked:
+        if d["id"] in waiting_ids:
+            why = "names no job and no client: waiting for a person to set the job, counted nowhere until then"
+        elif d["id"] in marked:
             why = f"the same {'number' if 'duplicate_number' in (marked[d['id']].get('flags') or []) else 'file'} as document #{marked[d['id']]['duplicate_of']}: counted once"
         elif d["id"] in old_rows:
             why = "a row of an older copy of the workbook"
@@ -437,9 +446,19 @@ def inbox(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return analytics._memo("inbox", docs, (settings.get(jobs.PLACE_KEY, ""), settings.get("unit_jobs", "")), lambda: _inbox_build(docs))
 
 
+def waiting_amounts(docs: list[dict[str, Any]]) -> dict[int, float]:
+    """{document id: the amount the ledger would count} for the invoices that name no job and no client: the costs on
+    no job, which wait for a person to set the job and count nowhere until then. Overheads are filed, not waiting."""
+    out: dict[int, float] = defaultdict(float)
+    for r in invoices(docs, None, None, waiting=True)["rows"]:
+        out[r["id"]] += r["amount"] or 0
+    return dict(out)
+
+
 def _inbox_build(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     job_dir = jobs.directory(docs)
     by_name = {j["name"]: j for j in job_dir.values()}
+    waiting = waiting_amounts(docs)
     years_of = {k: max((int(y) for y in (j.get("sheets") or {})), default=0) for k, j in job_dir.items()}
     pool_order: dict[int, list[dict[str, Any]]] = {}  # a client's jobs sorted newest sheet first, once per pool
     lines = db.line_items_for([d["id"] for d in docs if d.get("treatment") == "expense" and (d.get("client") or "job_ambiguous" in (d.get("flags") or []) or d.get("split_note"))])
@@ -467,13 +486,15 @@ def _inbox_build(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             kind = "ambiguous"
         elif d.get("split_note") and str(d["split_note"]).startswith("the parts (") and not d.get("site_split") and not d.get("overridden"):
             kind = "split"
+        elif d["id"] in waiting:
+            kind = "waiting"  # no job reference at all: no job is suggested or guessed; a person sets it
         if kind is None:
             continue
         supplier = d.get("counterparty") or "A supplier"
         amount = d.get("net_amount")
         when = d.get("issue_date") or (d.get("modified_at") or "")[:10] or None
         pool = by_client.get(client, {}) if kind == "bucket" and client else job_dir
-        named = _candidates(d, job_dir, pool)
+        named = _candidates(d, job_dir, pool) if kind != "waiting" else []
         usual = sorted(placed.get((jobs.canon_supplier(supplier), client), {}).items(), key=lambda kv: -kv[1]) if kind == "bucket" else []
         options = list(named)
         for job, _n in usual:
@@ -495,6 +516,9 @@ def _inbox_build(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         head = f"{supplier} {'credit note' if d.get('doc_type') == 'credit_note' else 'invoice'}" + (f" {number}" if number else "") + (f", {_day(when)}" if _day(when) else "") + "."
         if kind == "bucket":
             question = f"{head} Which of {client}'s jobs is it for?"
+        elif kind == "waiting":
+            question = f"{head} It names no job. Which job is it for?"
+            amount = _r(waiting[d["id"]])
         elif kind == "ambiguous":
             question = f"{head} Its reference fits more than one job. Which is it?"
         else:
@@ -508,7 +532,7 @@ def _inbox_build(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
                       "question": question, "ref": refs or None, "what": what_for(d, lines.get(d["id"], [])), "options": [{"job": n, "name": _short_name(n), "code": code_of(by_name.get(n, {"name": n}))} for n in options],
                       "suggested": options[0] if named else None, "reusable_code": code, "web_link": d.get("web_link"),
                       "previous": {"project": d.get("project"), "client": d.get("client"), "category": d.get("category")}})
-    order = {"bucket": 0, "ambiguous": 1, "split": 2}
+    order = {"bucket": 0, "ambiguous": 1, "split": 2, "waiting": 3}
     items.sort(key=lambda i: (order[i["kind"]], -(i["amount"] or 0)))
     return items
 
