@@ -276,7 +276,7 @@ def test_live_or_finished_by_the_latest_sheet_and_the_recent_invoices_with_the_b
     _record("C285", "Oak Drive (job 285)", "Harbour Homes", y + 1, 200000, 25)  # nothing billed, invoices older than three months: live, started
     _billed("Oak Drive (job 285)", f"{y + 1}-03", 200000)
     _invoice("C285 a.pdf", "Membrane Supplies", 9000, old, "Oak Drive (job 285)")
-    _record("C214", "Mill Lane (job 214)", "Riverside Developments", y + 1, 100000, 25)  # 98% billed, the rest on next year's sheet, no recent invoice: finished
+    _record("C214", "Mill Lane (job 214)", "Riverside Developments", y, 100000, 25)  # 98% billed, not carried to next year's sheet, no recent invoice: finished
     _billed("Mill Lane (job 214)", f"{y - 1}-06", 98000)
     _billed("Mill Lane (job 214)", f"{y + 1}-01", 2000)
     _invoice("C214 a.pdf", "Membrane Supplies", 60000, f"{y - 1}-05-10", "Mill Lane (job 214)")
@@ -285,23 +285,36 @@ def test_live_or_finished_by_the_latest_sheet_and_the_recent_invoices_with_the_b
     _invoice("C155 a.pdf", "Membrane Supplies", 30000, f"{y - 1}-03-10", "Old Yard (job 155)")
     _record("C290", "Harbour View (job 290)", "Harbour Homes", y + 1, 120000, 25)  # a third billed, nothing projected for the rest: live as before
     _billed("Harbour View (job 290)", f"{y - 1}-09", 40000)
+    _record("C259", "Quay Side (job 259)", "Harbour Homes", y + 1, 160000, 25)  # part billed, next year's cells fill the rest, no recent invoice: live
+    _billed("Quay Side (job 259)", f"{y - 1}-10", 100000)
+    _billed("Quay Side (job 259)", f"{y + 1}-02", 60000)
+    _invoice("C259 a.pdf", "Membrane Supplies", 50000, old, "Quay Side (job 259)")
+    _record("C223", "Pier Road (job 223)", "Riverside Developments", y - 1, 90000, 25)  # fully billed, only a credit note in the last three months: finished
+    _billed("Pier Road (job 223)", f"{y - 1}-08", 90000)
+    _invoice("C223 a.pdf", "Membrane Supplies", 40000, f"{y - 1}-07-10", "Pier Road (job 223)")
+    _invoice("C223 cn.pdf", "Membrane Supplies", 300, date.today().isoformat(), "Pier Road (job 223)", doc_type="credit_note", sign=-1)
     jobs.refresh()
     h = admin.get("/api/home").json()
     live = {j["code"]: j for j in h["jobs"]}
     finished = {j["code"]: j for j in h["finished"]}
-    assert set(live) == {"C282", "C285", "C290"} and set(finished) == {"C214", "C155"}
+    assert set(live) == {"C282", "C285", "C290", "C259"} and set(finished) == {"C214", "C155", "C223"}
     assert live["C282"]["status"] == "not_started" and live["C285"]["status"] == "green" and live["C285"]["cost"] == 9000
     assert "cannot be measured" in live["C285"]["sentence"]
-    assert (live["C282"]["wih"], live["C285"]["wih"], live["C290"]["wih"]) == (150000, 200000, 80000)
-    assert h["tiles"]["work_in_hand"] == 150000 + 200000 + 80000 and h["tiles"]["live_jobs"] == 3  # the finished ones count nothing
+    assert (live["C282"]["wih"], live["C285"]["wih"], live["C290"]["wih"], live["C259"]["wih"]) == (150000, 200000, 80000, 60000)
+    assert h["tiles"]["work_in_hand"] == 150000 + 200000 + 80000 + 60000 and h["tiles"]["live_jobs"] == 4  # the finished ones count nothing
+    assert finished["C223"]["cost"] == 39700  # the credit note counts in the cost, not as a recent invoice
     changes = admin.get("/api/admin/rule-changes").json()["jobs"]
     by = {r["code"]: r for r in changes}
-    assert set(by) == {"C282", "C285", "C290"}  # C214 and C155 are finished under both rules, with the same label
+    assert set(by) == {"C282", "C285", "C290", "C259", "C223"}  # C214 and C155 are finished under both rules, with the same label
+    assert (by["C259"]["before"]["live"], by["C259"]["after"]["live"]) == (False, True)  # projections filled the contract: finished before, live now
+    assert (by["C223"]["before"], by["C223"]["after"]) == ({"live": False, "status": "On track"}, {"live": False, "status": "Costs incomplete"})  # finished both ways: only the label moves
     assert (by["C282"]["before"], by["C282"]["after"]) == ({"live": False, "status": "On track"}, {"live": True, "status": "Not started"})
     assert (by["C285"]["before"], by["C285"]["after"]) == ({"live": False, "status": "On track"}, {"live": True, "status": "On track"})
     assert (by["C285"]["billed"], by["C285"]["cost"], by["C285"]["invoices"], by["C285"]["last_invoice_month"]) == (0.0, 9000, 1, old[:7])
     assert (by["C290"]["before"], by["C290"]["after"]) == ({"live": True, "status": "On track"}, {"live": True, "status": "Costs incomplete"})
     assert by["C290"]["sheet_cells_short_of_contract"] == 80000
-    assert home.is_live({"sheet_year": y + 1, "wih": 0.0, "billed_to_client": 0.0, "months": []}, y + 1, f"{y}-09")
-    assert not home.is_live({"sheet_year": y + 1, "wih": 0.0, "billed_to_client": 98000.0, "months": []}, y + 1, f"{y}-09")
-    assert not home.is_live({"sheet_year": y - 1, "wih": 5000.0, "billed_to_client": 45000.0, "months": []}, y + 1, f"{y}-09")
+    assert home.is_live({"sheet_year": y + 1, "contract": 100000, "billed_to_client": 0.0}, y + 1, f"{y}-09")
+    assert home.is_live({"sheet_year": y + 1, "contract": 100000, "billed_to_client": 98000.0}, y + 1, f"{y}-09")  # on the latest sheet, short by more than a euro
+    assert not home.is_live({"sheet_year": y + 1, "contract": 100000, "billed_to_client": 99999.5}, y + 1, f"{y}-09")  # within a euro: billed out
+    assert not home.is_live({"sheet_year": y - 1, "contract": 50000, "billed_to_client": 45000.0}, y + 1, f"{y}-09")  # off the latest sheet, no recent invoice
+    assert home.is_live({"sheet_year": y - 1, "contract": 50000, "billed_to_client": 50000.0, "last_invoice_month": f"{y}-10"}, y + 1, f"{y}-09")

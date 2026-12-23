@@ -598,6 +598,7 @@ def clients(docs: list[dict[str, Any]], date_from: str | None, date_to: str | No
                                 **_budget_cost(j.get("contract_full") or contract, quoted, all_time["expenses"], billed["revenue"]), "paid_out_to_date": all_time["expenses"],
                                 "contract_full": j.get("contract_full") or contract,  # the whole job's contract, the budget columns' basis
                                 "docs_to_date": sum(1 for r in all_rows if r["group"] in COST_GROUPS),  # supplier invoices on the job whatever their year
+                                "last_invoice_month": max((r["date"][:7] for r in all_rows if r["group"] in COST_GROUPS and r["date"] and r.get("doc_type") != "credit_note" and (r.get("net_amount") or 0) > 0), default=None),  # a real invoice, never a credit note
                                 "unread_count": unread_by_job.get(name, 0),  # files naming the job that the reader has not read
                                 **totals, "months": months, "docs": sum(1 for r in rows if r["group"] in COST_GROUPS),  # supplier invoices
                                 "sales_docs": sum(1 for r in rows if r["group"] in ("invoice", "quotes")),  # the invoices Cormac sent, and quotes: listed, not costs

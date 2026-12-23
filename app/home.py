@@ -111,20 +111,22 @@ def _short_name(name: str) -> str:
 
 
 def is_live(job: dict[str, Any], latest_year: int, since_month: str, before: bool = False) -> bool:
-    """Live, so on Home and in the work in hand: a supplier invoice in the last three months, or on the latest year's
-    sheet and either nothing billed to the client yet (a job still to start, or started on costs before its first
-    valuation) or the sheet's cells (the months billed and the months projected) short of the contract. A job absent
-    from the latest sheet with no recent invoice is finished, however short of the contract its billing stopped: the
-    owner carries a job over to next year's sheet when work is left, and a few per cent of retention is not a live job.
-    "Billed" is the sheet's months before this one: this month's cell and later ones are projections, so a job whose
-    first valuation is this month still reads as not yet billed until next month. ``before=True`` is the rule up to
-    2026-12-23 (no "nothing billed yet" clause), kept for the before/after report only."""
+    """Live, so on Home and in the work in hand: on the latest year's sheet with what has been billed to the client
+    (the sheet's months before this one, by more than one euro) short of the contract, or a supplier invoice in the
+    last three months (a credit note is not one). The sheet's cells from this month on are projections and never
+    count as billing: a job with nothing billed yet is live however full its projections, and a job absent from the
+    latest sheet with no recent invoice is finished however short of the contract its billing stopped. ``before=True``
+    is the rule up to 2026-12-23 (live when the sheet's cells, projections included, were short of the contract, or any
+    cost row in the last three months), kept for the before/after report only."""
     on_latest = bool(latest_year) and job.get("sheet_year") == latest_year
-    wih = job.get("wih")
-    short_of_contract = wih is None or float(wih) > 0
-    not_yet_billed = float(job.get("billed_to_client") or 0) == 0 and not before
-    recent = any(m["month"] >= since_month and (m.get("costs") or 0) > 0 for m in job.get("months") or [])
-    return (on_latest and (short_of_contract or not_yet_billed)) or recent
+    if before:
+        wih = job.get("wih")
+        recent = any(m["month"] >= since_month and (m.get("costs") or 0) > 0 for m in job.get("months") or [])
+        return (on_latest and (wih is None or float(wih) > 0)) or recent
+    contract = job.get("contract_full") or job.get("contract")
+    unbilled = not contract or float(job.get("billed_to_client") or 0) < float(contract) - 1.0
+    recent = (job.get("last_invoice_month") or "") >= since_month
+    return (on_latest and unbilled) or recent
 
 
 def job_card(pj: dict[str, Any], client: str | None, th: dict[str, int]) -> dict[str, Any]:
@@ -187,10 +189,9 @@ def live_rule_changes(docs: list[dict[str, Any]], unread: list[dict[str, Any]] |
             now = {"live": is_live(pj, latest_year, since), "status": status_of(pj, th)["label"]}
             if was == now:
                 continue
-            last_invoice = max((m["month"] for m in pj.get("months") or [] if (m.get("costs") or 0) > 0), default=None)
             out.append({"job": pj["name"], "code": code_of(pj), "client": None if c["name"] == jobs.NO_CLIENT else c["name"], "sheet_year": pj.get("sheet_year"),
                         "contract": pj.get("contract_full") or pj.get("contract"), "billed": pj.get("billed_to_client"), "sheet_cells_short_of_contract": pj.get("wih"),
-                        "cost": _r(pj.get("paid_out_to_date") or 0), "invoices": pj.get("docs_to_date", 0), "last_invoice_month": last_invoice,
+                        "cost": _r(pj.get("paid_out_to_date") or 0), "invoices": pj.get("docs_to_date", 0), "last_invoice_month": pj.get("last_invoice_month"),
                         "before": {"live": was["live"], "status": was["status"]}, "after": {"live": now["live"], "status": now["status"]}})
     out.sort(key=lambda r: (r["client"] or "", r["job"]))
     return out
