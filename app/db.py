@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import contextvars
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -118,6 +119,16 @@ CREATE TABLE IF NOT EXISTS document_text (          -- the text of a read file, 
     text TEXT,
     saved_at TEXT
 );
+CREATE TABLE IF NOT EXISTS audit_log (              -- who did what: sign-ins, account changes, deletions, hand links of invoices to jobs
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at TEXT NOT NULL,
+    actor TEXT,                                     -- the signed-in name or email, "admin" for the built-in password, "anonymous" before sign-in
+    action TEXT NOT NULL,                           -- login, login_failed, lockout, logout, user_created, user_updated, user_password_reset, user_deleted, document_linked, source_deleted, ...
+    target TEXT,                                    -- what it was done to (an email, a document id, a source name)
+    details TEXT,                                   -- a short plain note or JSON
+    ip TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log (at);
 CREATE TABLE IF NOT EXISTS runtime (                -- what one process tells another: the sync's progress, the worker's heartbeat
     key TEXT PRIMARY KEY,
     value TEXT,
@@ -1388,6 +1399,33 @@ def update_run(run_id: int, **fields: Any) -> None:
     sets = ", ".join(f"{k}=?" for k in fields)
     with connect() as conn:
         conn.execute(f"UPDATE sync_runs SET {sets} WHERE id=?", (*fields.values(), run_id))  # nosec B608 - names whitelisted, values bound
+
+
+def close_open_runs(message: str) -> int:
+    """At start-up (and when the worker is told to stop): a run row still 'running' was never finished by the process
+    that started it, which has gone (a deploy, a crash, the host restarting). Marked 'interrupted' with the reason,
+    so the Sync log never shows an old run as running. Returns the count."""
+    with connect() as conn:
+        return conn.execute("UPDATE sync_runs SET status='interrupted', finished_at=?, message=? WHERE status='running'", (now_iso(), message[:300])).rowcount
+
+
+def audit(action: str, actor: str | None, target: str | None = None, details: str | None = None, ip: str | None = None) -> None:
+    """One line in the audit log. Never raises: a failure to log must not fail the request."""
+    try:
+        with connect() as conn:
+            conn.execute("INSERT INTO audit_log (at, actor, action, target, details, ip) VALUES (?, ?, ?, ?, ?, ?)",
+                         (now_iso(), (actor or "anonymous")[:200], action[:60], (target or None) and str(target)[:300], (details or None) and str(details)[:500], (ip or None) and str(ip)[:80]))
+    except Exception:  # pragma: no cover - defensive
+        logging.getLogger(__name__).exception("audit line not written")
+
+
+def audit_rows(limit: int = 200, action: str | None = None) -> list[dict[str, Any]]:
+    with connect() as conn:
+        if action:
+            rows = conn.execute("SELECT * FROM audit_log WHERE action=? ORDER BY id DESC LIMIT ?", (action, limit)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
 
 
 def last_runs(limit: int = 10) -> list[dict[str, Any]]:

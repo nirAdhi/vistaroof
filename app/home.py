@@ -10,9 +10,13 @@ the forecast margin; the thresholds live in the settings (Admin → Dashboard) s
 * amber ("Watch"): gap above that but no more than ``status_gap_red``, or margin between ``status_margin_red`` and ``status_margin_amber``
 * red ("Over budget"): gap above ``status_gap_red``, or margin below ``status_margin_red``, or cost to date above the cost budget
 * no cost budget known (the sheet gives no quoted margin): "No budget set", grey
+* "Costs incomplete" (the ledger's ``costs_look_incomplete``: far more billed than spent, over 30 points) in place of
+  "On track": the supplier invoices are probably missing or not matched, so the job cannot be called on track
+* "Not started": nothing billed to the client and no supplier invoice yet
 
-A job is **live** when it sits on the latest year's turnover sheet and is not fully billed, or had a supplier invoice in
-the last three months. The **inbox** lists the invoices that wait for a decision: those in a client's "not yet on a job"
+A job is **live** when it sits on the latest year's turnover sheet with billing still to come (what has been billed,
+the sheet's months before this one, is short of the contract; the cells from this month on are projections), or had a
+supplier invoice in the last three months. A job that has not started billing is therefore live, never "finished". The **inbox** lists the invoices that wait for a decision: those in a client's "not yet on a job"
 bucket, those whose job reference fits more than one job ("Job?") and those naming several sites that could not be split
 ("Split?"), each with the jobs it may belong to. Answering is a hand edit of the document (``PATCH /api/documents``),
 which survives every sync.
@@ -27,8 +31,8 @@ from typing import Any
 from . import analytics, db, jobs, overheads, settings
 
 THRESHOLDS = {"status_gap_amber": 5, "status_gap_red": 15, "status_margin_amber": 10, "status_margin_red": 0}
-LABELS = {"green": "On track", "amber": "Watch", "red": "Over budget", "none": "No budget set"}
-ORDER = {"red": 0, "amber": 1, "green": 2, "none": 3}
+LABELS = {"green": "On track", "amber": "Watch", "red": "Over budget", "incomplete": "Costs incomplete", "not_started": "Not started", "none": "No budget set"}
+ORDER = {"red": 0, "amber": 1, "incomplete": 2, "green": 3, "not_started": 4, "none": 5}
 # "Where the money went": the cost categories in four plain buckets
 BUCKETS = (("Materials", ("materials_roofing", "materials_general")), ("Subcontract labour", ("subcontractor", "labour_wages")),
            ("Plant & hire", ("equipment_hire", "equipment_purchase", "scaffolding_access", "tools")), ("Other", ()))
@@ -56,13 +60,23 @@ def status_of(job: dict[str, Any], th: dict[str, int] | None = None) -> dict[str
     cost = float(job.get("paid_out_to_date") or 0)
     done = job.get("pct_complete")
     margin = job.get("forecast_margin_pct")
+    billed = float(job.get("billed_to_client") or 0)
     out: dict[str, Any] = {"status": "none", "label": LABELS["none"], "spent_pct": None, "done_pct": _r(done), "gap": None, "margin": _r(margin), "overrun": None, "sentence": ""}
+    if cost == 0 and billed == 0 and not done:  # nothing billed, nothing spent: the job has not started
+        out.update({"status": "not_started", "label": LABELS["not_started"], "spent_pct": 0.0 if budget else None,
+                    "sentence": "Nothing has been billed to the client and no supplier invoice has come in yet."})
+        return out
     if not budget:
         out["sentence"] = "No cost budget is set for this job (the sheet gives no quoted margin), so spending cannot be judged against one."
         return out
     budget = float(budget)
     spent = cost / budget * 100
     gap = spent - float(done) if done is not None else None
+    if job.get("costs_look_incomplete"):  # the ledger's rule: far more billed than spent, so "on track" would mislead
+        out.update({"status": "incomplete", "label": LABELS["incomplete"], "spent_pct": _r(spent), "gap": _r(gap),
+                    "sentence": f"{round(float(done))}% of the work is billed to the client but only {round(spent)}% of the cost budget is spent: "
+                                "supplier invoices are probably missing or not yet matched to this job, so it cannot be called on track."})
+        return out
     overrun = cost / float(done) * 100 - budget if done and float(done) > 0 else None
     red = (gap is not None and gap > th["status_gap_red"]) or (margin is not None and float(margin) < th["status_margin_red"]) or cost > budget
     amber = (gap is not None and gap > th["status_gap_amber"]) or (margin is not None and float(margin) < th["status_margin_amber"])
@@ -97,9 +111,13 @@ def _short_name(name: str) -> str:
 
 
 def is_live(job: dict[str, Any], latest_year: int, since_month: str) -> bool:
-    """On the latest year's sheet and not fully billed, or a supplier invoice in the last three months."""
+    """On the latest year's sheet with billing still to come, or a supplier invoice in the last three months. "Still to
+    come" is judged on what has been billed to the client (the sheet's months before this one), never on the ledger's
+    work in hand, which takes every month cell on the sheet as turnover: the cells from this month on are projections,
+    and a job with nothing billed yet would otherwise read as fully billed and finished."""
     on_latest = bool(latest_year) and job.get("sheet_year") == latest_year
-    unbilled = job.get("wih") is None or float(job["wih"]) > 0
+    contract = job.get("contract_full") or job.get("contract")
+    unbilled = not contract or float(job.get("billed_to_client") or 0) < float(contract) - 0.5
     recent = any(m["month"] >= since_month and (m.get("costs") or 0) > 0 for m in job.get("months") or [])
     return (on_latest and unbilled) or recent
 
@@ -108,9 +126,18 @@ def job_card(pj: dict[str, Any], client: str | None, th: dict[str, int]) -> dict
     s = status_of(pj, th)
     return {"name": _short_name(pj["name"]), "full_name": pj["name"], "ref": jobs.ref_from(pj["name"]), "code": code_of(pj),
             "client": None if client == jobs.NO_CLIENT else client, "contract": pj.get("contract_full"), "cost": _r(pj.get("paid_out_to_date") or 0),
-            "budget": pj.get("budget_cost"), "billed": pj.get("billed_to_client"), "wih": pj.get("wih"), "sheet_year": pj.get("sheet_year"),
+            "budget": pj.get("budget_cost"), "billed": pj.get("billed_to_client"), "wih": _wih(pj), "sheet_year": pj.get("sheet_year"),
             "quoted_margin": pj.get("quoted_margin"), "last_month": _last_month(pj),
             "invoices": pj.get("docs_to_date", 0), "unread": pj.get("unread_count", 0), **s}
+
+
+def _wih(pj: dict[str, Any]) -> float | None:
+    """Work in hand for the tile: the contract less what has been billed to the client (the sheet's months before this
+    one). The ledger's own ``wih`` counts this month's and later cells too, which are projections."""
+    contract = pj.get("contract_full") or pj.get("contract")
+    if not contract:
+        return pj.get("wih")
+    return _r(max(float(contract) - float(pj.get("billed_to_client") or 0), 0.0))
 
 
 def _last_month(pj: dict[str, Any]) -> str | None:
@@ -154,9 +181,8 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
     th = thresholds()
     live, finished = _cards(docs, unread, today, th)
     month_from = today.replace(day=1).isoformat()
-    month_rows = analytics.clients(docs, month_from, today.isoformat())
-    spent = sum(c["expenses"] for c in month_rows)
-    spent_over = sum(g["expenses"] for c in month_rows for pj in c["jobs"] for g in pj.get("overhead_groups") or [])
+    month = invoices(docs, month_from, today.isoformat())  # the same query the tile's list runs: one figure, one list
+    spent, spent_over = month["total"], month["overheads"]
     period_rows = analytics.clients(docs, date_from, date_to)
     groups: dict[str, dict[str, Any]] = {}
     for c in period_rows:
@@ -262,6 +288,96 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
         "suppliers": [{"supplier": x["supplier"], "invoices": x["docs"], "amount": x["expenses"]} for x in detail.get("by_supplier") or []],
         "invoices": invoices, "invoice_count": len(invoices),
     }
+
+
+def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, job: str | None = None, supplier: str | None = None,
+             group: str | None = None, overheads_only: bool = False) -> dict[str, Any]:
+    """Every supplier invoice that counts as a cost within the dates, by the ledger's own rules (``analytics._money``:
+    a duplicate by number dropped, a statement or a flagged figure counting nothing, a credit note the other way, an
+    invoice over several sites as its parts, the net as the ledger takes it), across every job, every client's "not yet
+    on a job" bucket and the costs on no job. The one list behind the "Spent this month" tile, the figures on Home and
+    a job's page, and the /invoices page: a total shown anywhere is the sum of the rows listed for it. Narrowed by the
+    job's full name, the supplier, an overhead group, or to overheads only."""
+    prepared = analytics.with_vat(docs, "excl")
+    job_dir, per_job = analytics._docs_by_job(prepared)
+    names = {j["name"] for j in job_dir.values()}
+    want_supplier = jobs.canon_supplier(supplier) if supplier else None
+    picked: list[tuple[str, dict[str, Any]]] = []
+    for name, mine in per_job.items():
+        if job is not None and name != job:
+            continue
+        _totals, _months, rows = analytics._money(mine, date_from, date_to)
+        for r in rows:
+            if r["group"] not in analytics.COST_GROUPS:
+                continue
+            if overheads_only and r.get("category") != "overhead":
+                continue
+            if group is not None and r.get("overhead_group") != group:
+                continue
+            if want_supplier and jobs.canon_supplier(r.get("counterparty") or "") != want_supplier:
+                continue
+            picked.append((name, r))
+    by_id = {d["id"]: d for d in prepared}
+    lines = db.line_items_for(sorted({r["id"] for _n, r in picked}))
+    out = []
+    for name, r in sorted(picked, key=lambda nr: (nr[1].get("date") or "", nr[1]["id"], nr[1].get("part") or 0), reverse=True):
+        on_job = name in names
+        out.append({"id": r["id"], "date": r.get("date"), "supplier": r.get("counterparty") or "(supplier not read)",
+                    "what": what_for(by_id.get(r["id"], {}), lines.get(r["id"], [])), "amount": r.get("net_amount"), "web_link": r.get("web_link"),
+                    "number": r.get("document_number"), "job": _short_name(name) if on_job else None, "job_ref": jobs.ref_from(name) if on_job else None,
+                    "part": r.get("part")})
+    total = sum(r["amount"] or 0 for r in out)
+    over = sum(r.get("net_amount") or 0 for _n, r in picked if r.get("category") == "overhead")
+    return {"rows": out, "count": len(out), "total": _r(total), "overheads": _r(over), "jobs": _r(total - over)}
+
+
+def invoices_explain(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None) -> list[dict[str, Any]]:
+    """For the admin: the documents a plain read of the stored rows (every read expense document dated in the period)
+    would list, that ``invoices`` leaves out or counts with another amount, each with the rule behind it. The proof
+    behind a tile that once disagreed with its list."""
+    prepared = analytics.with_vat(docs, "excl")
+    counted: dict[int, float] = defaultdict(float)
+    for r in invoices(docs, date_from, date_to)["rows"]:
+        counted[r["id"]] += r["amount"] or 0
+    by_id = {d["id"]: d for d in prepared}
+    marked = {d["id"]: d for d in analytics._drop_same_numbers(prepared) if d.get("duplicate_of")}
+    old_rows = jobs.superseded(prepared)
+    raw = db.list_documents({"date_from": date_from, "date_to": date_to, "treatment": "expense", "status": "done", "limit": 10000})
+    out = []
+    for d in raw:
+        if d.get("duplicate_of") or ({"statement_not_invoice", "figure_outlier", "figure_huge"} & set(d.get("flags") or [])):
+            continue  # left out by the old list too
+        old_amount = round(float(d.get("net_amount") or 0) * (d.get("sign") or 1), 2)
+        new_amount = round(counted[d["id"]], 2) if d["id"] in counted else None
+        if new_amount is not None and abs(new_amount - old_amount) <= 0.005:
+            continue
+        p = by_id.get(d["id"]) or {}
+        flags = set(p.get("flags") or [])
+        if d["id"] in marked:
+            why = f"the same {'number' if 'duplicate_number' in (marked[d['id']].get('flags') or []) else 'file'} as document #{marked[d['id']]['duplicate_of']}: counted once"
+        elif d["id"] in old_rows:
+            why = "a row of an older copy of the workbook"
+        elif "statement_not_invoice" in flags:
+            why = "a statement, not an invoice: counts nothing"
+        elif "figure_huge" in flags:
+            why = "a figure over a million: waits to be looked at, counted nowhere"
+        elif "figure_outlier" in flags:
+            why = "a figure ten times the supplier's usual: waits to be looked at, counted nowhere"
+        elif not p:
+            why = "dated before the start year (Admin → Settings): counts nowhere"
+        elif p.get("treatment") != "expense":
+            why = "not a cost by the current rules"
+        elif new_amount is None:
+            why = "not within the period by the ledger's date"
+        elif "net_from_supplier_rate" in flags:
+            why = f"the reader's figure was the gross: the net at the supplier's usual VAT rate is {new_amount:,.2f}"
+        elif (p.get("sign") or 0) < 0 or p.get("doc_type") == "credit_note":
+            why = "a credit note: counted the other way"
+        else:
+            why = "the ledger counts another amount for it"
+        out.append({"id": d["id"], "name": d.get("name"), "supplier": d.get("counterparty"), "number": d.get("document_number"), "date": d.get("issue_date") or (d.get("modified_at") or "")[:10],
+                    "old_amount": old_amount, "new_amount": new_amount, "why": why})
+    return out
 
 
 def _candidates(d: dict[str, Any], job_dir: dict[str, dict[str, Any]], pool: dict[str, dict[str, Any]]) -> list[str]:

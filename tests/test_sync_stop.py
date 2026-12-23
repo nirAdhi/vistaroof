@@ -39,6 +39,21 @@ def test_api_failure_stops_the_run_instead_of_failing_every_file(admin, fresh_db
     assert admin.get("/api/admin/sources").json()[0]["last_status"] == "ok"
 
 
+def test_a_run_left_running_by_a_dead_worker_is_marked_interrupted(admin, fresh_db):
+    """A run row is finished only by the process that started it; after a deploy or a crash it would say Running for
+    ever. At start-up (and on a stop signal) such rows become 'interrupted', with the reason, and finished rows stay."""
+    from app import db, worker
+
+    orphan = db.start_run("local", None, "Docs", False, "manual")
+    done = db.start_run("local", None, "Docs", False, "watch")
+    db.update_run(done, finished_at=db.now_iso(), status="done")
+    assert db.close_open_runs(worker.INTERRUPTED_CRASH) == 1
+    runs = {r["id"]: r for r in admin.get("/api/admin/runs").json()}
+    assert runs[orphan]["status"] == "interrupted" and runs[orphan]["finished_at"] and runs[orphan]["message"].startswith("Interrupted: the worker stopped without finishing")
+    assert runs[done]["status"] == "done" and runs[done]["message"] is None
+    assert db.close_open_runs(worker.INTERRUPTED_RESTART) == 0
+
+
 def test_stop_running_sync(admin, fresh_db, fake_claude, tmp_path, monkeypatch):
     folder = tmp_path / "Docs"
     folder.mkdir()

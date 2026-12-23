@@ -577,8 +577,18 @@
     $$("#passwordForm input, #passwordForm button").forEach((el) => { el.disabled = !!s.admin_from_env; });
     $("#passwordEnvNote").style.display = s.admin_from_env ? "" : "none";
     renderUsers(users);
+    loadAudit();
   }
   /** User accounts table with per-row actions (reset password, role, enable/disable, remove). */
+  async function loadAudit() {
+    const el = $("#auditTable"); if (!el) return;
+    try {
+      const rows = await api("/api/admin/audit?limit=200");
+      el.innerHTML = rows.length
+        ? `<div class="table-scroll"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Target</th><th>Details</th><th>From</th></tr></thead><tbody>${rows.map((r) => `<tr><td>${when(r.at)}</td><td>${esc(r.actor || "")}</td><td>${esc(label(r.action))}</td><td>${esc(r.target || "")}</td><td class="muted small">${esc(r.details || "")}</td><td class="muted small">${esc(r.ip || "")}</td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="empty">Nothing logged yet.</div>`;
+    } catch (e) { el.innerHTML = `<div class="neg small">${esc(e.message)}</div>`; }
+  }
   function renderUsers(users) {
     const me = state.me || {};
     if (!users.length) { $("#usersTable").innerHTML = `<div class="empty">No accounts yet. Add the owner and anyone else who should see the ledger.</div>`; return; }

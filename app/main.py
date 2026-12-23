@@ -132,6 +132,9 @@ async def _lifespan(_app: FastAPI):
         stuck = db.reset_stuck_processing()  # a restart mid-sync leaves rows 'processing'; they are simply read again
         if stuck:
             log.info("%d document(s) were left 'processing' by the last shutdown; back to pending", stuck)
+        orphans = db.close_open_runs("Interrupted: the app was restarted while this run was going; the next sync carries on from where it was")
+        if orphans:
+            log.warning("%d sync run(s) were still 'running' from before the restart; marked interrupted", orphans)
         requeued = db.requeue_temporary_errors()  # files once failed on a busy reader (5xx, rate limit) are due another try
         if requeued:
             log.info("%d document(s) in error from a busy reader are back to pending and due a retry", requeued)
@@ -191,13 +194,14 @@ class SecurityMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             origin = request.headers.get("origin") or request.headers.get("referer")
-            if origin:
-                host = urlparse(origin).netloc.lower()
-                allowed = {request.headers.get("host", "").lower()}
-                if config.PUBLIC_BASE_URL:
-                    allowed.add(urlparse(config.PUBLIC_BASE_URL).netloc.lower())
-                if host not in allowed:
-                    return JSONResponse({"detail": "cross-site request blocked"}, status_code=403)
+            if not origin:  # a browser sends an Origin with every state-changing request (and, same-origin, a Referer); a request with neither is not the app's own page
+                return JSONResponse({"detail": "cross-site request blocked: no Origin or Referer header"}, status_code=403)
+            host = urlparse(origin).netloc.lower()
+            allowed = {request.headers.get("host", "").lower()}
+            if config.PUBLIC_BASE_URL:
+                allowed.add(urlparse(config.PUBLIC_BASE_URL).netloc.lower())
+            if host not in allowed:
+                return JSONResponse({"detail": "cross-site request blocked"}, status_code=403)
         response = await call_next(request)
         h = response.headers
         h["X-Content-Type-Options"] = "nosniff"
@@ -236,11 +240,38 @@ async def _unhandled(request: Request, exc: Exception):
 
 _attempts: dict[str, deque] = defaultdict(deque)
 RATE_LIMIT, RATE_WINDOW = 10, 15 * 60
+_failures: dict[str, deque] = defaultdict(deque)  # wrong passwords per account (an email, or the built-in admin)
+LOCK_LIMIT, LOCK_WINDOW = 5, 15 * 60  # five wrong passwords in 15 minutes lock the account for the rest of the window
+
+
+def _client_ip(request: Request) -> str:
+    """The caller's address: Cloudflare's own header when the request came through Cloudflare (it cannot be set by
+    the browser on that path), else what the server (or uvicorn's proxy headers) saw."""
+    return request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "unknown")
+
+
+def _actor(request: Request) -> str:
+    """Who is signed in, for the audit log: the account's email, the built-in admin's name, else "anonymous"."""
+    ident = current_identity(request)
+    return (ident.email or ident.name or "admin") if ident else "anonymous"
+
+
+def _account_key(email: str | None) -> str:
+    return (email or "").strip().lower() or "<admin>"
+
+
+def _lock_left(key: str, now: float | None = None) -> int:
+    """Seconds the account stays locked (0 when it is not): LOCK_LIMIT failures within LOCK_WINDOW."""
+    now = now or time.time()
+    q = _failures[key]
+    while q and q[0] < now - LOCK_WINDOW:
+        q.popleft()
+    return int(q[0] + LOCK_WINDOW - now) + 1 if len(q) >= LOCK_LIMIT else 0
 
 
 def _rate_limited(request: Request) -> bool:
     """True if this client IP has made too many login attempts in the window."""
-    ip = request.client.host if request.client else "unknown"
+    ip = _client_ip(request)
     now = time.time()
     q = _attempts[ip]
     while q and q[0] < now - RATE_WINDOW:
@@ -382,13 +413,27 @@ class Login(BaseModel):
 
 
 def _login(body: Login, request: Request) -> settings.Identity:
-    """Shared by both login boxes: rate limit, slow down, check, uniform 401."""
+    """Shared by both login boxes: the per-address rate limit, the per-account lockout, a slow-down, the check, a
+    uniform 401. Every outcome goes to the audit log."""
+    key = _account_key(body.email)
+    ip = _client_ip(request)
     if _rate_limited(request):
+        db.audit("login_rate_limited", key, details="too many attempts from this address", ip=ip)
         raise HTTPException(429, "too many attempts, try again in 15 minutes")
+    left = _lock_left(key)
+    if left:
+        db.audit("login_locked", key, details=f"locked for another {left} s", ip=ip)
+        raise HTTPException(429, f"too many wrong passwords for this account: try again in {max(1, (left + 59) // 60)} minute{'s' if left > 60 else ''}")
     time.sleep(0.3)  # blunt brute-force damper on top of the rate limit
     ident = settings.authenticate(body.email, body.password)
     if ident is None:
+        _failures[key].append(time.time())
+        db.audit("login_failed", key, ip=ip)
+        if _lock_left(key):
+            db.audit("lockout", key, details=f"{LOCK_LIMIT} wrong passwords in {LOCK_WINDOW // 60} minutes", ip=ip)
         raise HTTPException(401, "wrong email or password")
+    _failures.pop(key, None)
+    db.audit("login", ident.email or ident.name or "admin", details=f"role {ident.role}", ip=ip)
     return ident
 
 
@@ -408,7 +453,8 @@ def auth_login(body: Login, request: Request, response: Response) -> dict[str, A
 
 
 @app.post("/api/auth/logout")
-def auth_logout(response: Response) -> dict[str, Any]:
+def auth_logout(request: Request, response: Response) -> dict[str, Any]:
+    db.audit("logout", _actor(request), ip=_client_ip(request))
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
 
@@ -436,6 +482,7 @@ def auth_change_own_password(body: PasswordChange, request: Request, response: R
         raise HTTPException(400, f"new password must be at least {settings.MIN_PASSWORD_LENGTH} characters")
     db.update_user(ident.uid, password_hash=settings.hash_password(body.new))
     db.bump_user_token(ident.uid)  # logs out the other browsers...
+    db.audit("password_changed", _actor(request), target=ident.email, ip=_client_ip(request))
     _set_session(response, request, settings.identity_for_user(db.get_user(ident.uid, with_hash=True)))  # ...but keeps this one
     return {"ok": True}
 
@@ -518,6 +565,23 @@ def home_job_report(ref: str = Query(..., min_length=1, max_length=300), role: s
     data = pdfreport.job_report(out, company=settings.get("company_name") or None)
     safe = "".join(ch if ch.isalnum() or ch in "._- " else "_" for ch in f"{out.get('code') or ''} {out['name']} report".strip())[:100]
     return Response(content=data, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{safe}.pdf"'})
+
+
+@app.get("/api/home/invoices")
+def home_invoices(request: Request, date_from: str | None = Query(None, alias="from", max_length=10), date_to: str | None = Query(None, alias="to", max_length=10),
+                  job: str | None = Query(None, max_length=300), supplier: str | None = Query(None, max_length=200), group: str | None = Query(None, max_length=60),
+                  overheads: bool = False, explain: bool = False, role: str = Depends(require_login)) -> dict[str, Any]:
+    """The invoices behind a figure of the client view, by the one query the figures themselves use (home.invoices):
+    the rows, their count and their total, which is the figure. ``explain`` (admin only) adds the documents a plain
+    read of the stored rows would list that this query leaves out or counts differently, with the rule behind each."""
+    key = (date_from, date_to, job, supplier, group, overheads, explain and role == "admin")
+    def build() -> dict[str, Any]:
+        docs = db.cached_done_documents()
+        out = home.invoices(docs, date_from or None, date_to or None, job=job or None, supplier=supplier or None, group=group or None, overheads_only=overheads)
+        if explain and role == "admin" and not (job or supplier or group or overheads):
+            out["left_out"] = home.invoices_explain(docs, date_from or None, date_to or None)
+        return out
+    return _cached("home_invoices", key, build, role)
 
 
 @app.get("/api/home/inbox")
@@ -746,7 +810,7 @@ def _patch_one(row: dict[str, Any], changes: dict[str, Any]) -> None:
 
 
 @app.patch("/api/documents/bulk", dependencies=[Depends(require_login)])
-def patch_documents(patch: BulkPatch) -> dict[str, Any]:
+def patch_documents(patch: BulkPatch, request: Request) -> dict[str, Any]:
     """Several read documents moved at once: onto a job (``project``), into a client's bucket (``client`` with
     ``project`` null), or out of a job (``project`` null). Each is stored with overridden=1, as a single edit is."""
     changes = patch.model_dump(exclude_unset=True)
@@ -761,11 +825,12 @@ def patch_documents(patch: BulkPatch) -> dict[str, Any]:
         _patch_one(row, changes)
         done += 1
     dedupe.refresh(); jobs.refresh()
+    db.audit("documents_linked", _actor(request), target=",".join(str(i) for i in ids[:50]), details=json.dumps({"changed": done, **changes}), ip=_client_ip(request))
     return {"changed": done}
 
 
 @app.post("/api/documents/to-bucket", dependencies=[Depends(require_admin)])
-def move_to_bucket(req: ToBucket) -> dict[str, Any]:
+def move_to_bucket(req: ToBucket, request: Request) -> dict[str, Any]:
     """The invoices parked on a catch-all job by hand, moved into their client's "not yet on a job" bucket: those on
     ``project`` whose supplier matches ``suppliers``. ``dry_run`` (the default) only lists them. Other hand-edited links
     are not touched; the moved rows stay hand-edited."""
@@ -781,12 +846,13 @@ def move_to_bucket(req: ToBucket) -> dict[str, Any]:
         for r in rows:
             _patch_one(r, {"client": client, "project": None})
         dedupe.refresh(); jobs.refresh()
+        db.audit("documents_linked", _actor(request), target=",".join(str(r["id"]) for r in rows[:50]), details=json.dumps({"to_bucket": client, "from": req.project, "moved": len(rows)}), ip=_client_ip(request))
     return {"client": client, "moved" if not req.dry_run else "would_move": len(rows), "net": round(sum(float(r.get("net_amount") or 0) for r in rows), 2),
             "documents": [{"id": r["id"], "name": r["name"], "counterparty": r.get("counterparty"), "net_amount": r.get("net_amount")} for r in rows]}
 
 
 @app.patch("/api/documents/{doc_id}", dependencies=[Depends(require_login)])
-def patch_document(doc_id: int, patch: DocumentPatch) -> dict[str, Any]:
+def patch_document(doc_id: int, patch: DocumentPatch, request: Request) -> dict[str, Any]:
     """Hand correction of a read document, or the figures of a skipped / failed file entered by hand
     (handwritten receipt, unreadable scan). Stored with overridden=1 so syncs never overwrite it."""
     row = db.get_document(doc_id)
@@ -828,6 +894,9 @@ def patch_document(doc_id: int, patch: DocumentPatch) -> dict[str, Any]:
         group, _why = overheads.group_for(after.get("counterparty"), overheads.reader_category(after.get("raw")) or was, overheads.words(), after.get("name"), after.get("summary"))
         db.set_overhead_group(doc_id, group, "rules")
     dedupe.refresh(); jobs.refresh()  # a corrected amount or date may make or break a match with a job-sheet invoice
+    moved = {k: changes[k] for k in ("project", "client", "category") if k in changes and changes[k] != row.get(k)}
+    if moved:  # a hand link of an invoice to a job (or into a client's bucket, or filed as an overhead)
+        db.audit("document_linked", _actor(request), target=str(doc_id), details=json.dumps({"from": {k: row.get(k) for k in moved}, "to": moved}), ip=_client_ip(request))
     return db.get_document(doc_id) or {}
 
 
@@ -974,6 +1043,7 @@ def admin_setup(body: Password, request: Request, response: Response) -> dict[st
         raise HTTPException(400, f"password must be at least {settings.MIN_PASSWORD_LENGTH} characters")
     settings.set_password(body.password, "admin")
     _set_session(response, request, settings.Identity.builtin_admin())
+    db.audit("admin_setup", "admin", details="the admin password was created", ip=_client_ip(request))
     return {"ok": True}
 
 
@@ -988,7 +1058,8 @@ def admin_login(body: Login, request: Request, response: Response) -> dict[str, 
 
 
 @app.post("/api/admin/logout")
-def admin_logout(response: Response) -> dict[str, Any]:
+def admin_logout(request: Request, response: Response) -> dict[str, Any]:
+    db.audit("logout", _actor(request), ip=_client_ip(request))
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
 
@@ -1005,6 +1076,7 @@ def admin_change_password(body: PasswordChange, request: Request, response: Resp
     settings.set_password(body.new, "admin")
     settings.rotate_session_secret()  # log every other browser out
     _set_session(response, request, current_identity(request))  # type: ignore[arg-type]
+    db.audit("admin_password_changed", _actor(request), details="every other browser signed out", ip=_client_ip(request))
     return {"ok": True}
 
 
@@ -1048,7 +1120,7 @@ def admin_list_users() -> dict[str, Any]:
 
 
 @app.post("/api/admin/users", dependencies=[Depends(require_admin)])
-def admin_create_user(body: UserCreate) -> dict[str, Any]:
+def admin_create_user(body: UserCreate, request: Request) -> dict[str, Any]:
     """Create an account. The admin tells the person their email and the initial password; they can
     change the password themselves from the dashboard afterwards."""
     _check_user_fields(email=body.email, role=body.role, password=body.password)
@@ -1057,6 +1129,7 @@ def admin_create_user(body: UserCreate) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     log.info("user account created: %s (%s)", body.email.strip().lower(), body.role)
+    db.audit("user_created", _actor(request), target=body.email.strip().lower(), details=f"role {body.role}", ip=_client_ip(request))
     return {"ok": True, "user": db.get_user(uid)}
 
 
@@ -1078,16 +1151,19 @@ def admin_update_user(user_id: int, body: UserPatch, request: Request) -> dict[s
     db.update_user(user_id, **fields)
     if fields.get("active") is False or fields.get("role"):
         db.bump_user_token(user_id)  # take effect in every browser immediately
-    return {"ok": True, "user": db.get_user(user_id)}
+    after = db.get_user(user_id)
+    db.audit("user_updated", _actor(request), target=(after or {}).get("email") or str(user_id), details=json.dumps(fields), ip=_client_ip(request))
+    return {"ok": True, "user": after}
 
 
 @app.post("/api/admin/users/{user_id}/password", dependencies=[Depends(require_admin)])
-def admin_reset_user_password(user_id: int, body: Password) -> dict[str, Any]:
+def admin_reset_user_password(user_id: int, body: Password, request: Request) -> dict[str, Any]:
     """Set a new password for someone who forgot theirs; logs them out everywhere."""
-    _get_user_or_404(user_id)
+    user = _get_user_or_404(user_id)
     _check_user_fields(password=body.password)
     db.update_user(user_id, password_hash=settings.hash_password(body.password))
     db.bump_user_token(user_id)
+    db.audit("user_password_reset", _actor(request), target=(user or {}).get("email") or str(user_id), ip=_client_ip(request))
     return {"ok": True}
 
 
@@ -1097,7 +1173,9 @@ def admin_delete_user(user_id: int, request: Request) -> dict[str, Any]:
     me = current_identity(request)
     if me and me.uid == user_id:
         raise HTTPException(400, "you cannot delete the account you are signed in with")
+    gone = db.get_user(user_id)
     db.delete_user(user_id)
+    db.audit("user_deleted", _actor(request), target=(gone or {}).get("email") or str(user_id), ip=_client_ip(request))
     return {"ok": True}
 
 
@@ -1372,8 +1450,9 @@ def admin_set_google_client(body: GoogleClient) -> dict[str, Any]:
 
 
 @app.delete("/api/admin/google-client", dependencies=[Depends(require_admin)])
-def admin_remove_google_client() -> dict[str, Any]:
+def admin_remove_google_client(request: Request) -> dict[str, Any]:
     settings.set_value("google_client_config", "")
+    db.audit("google_client_removed", _actor(request), ip=_client_ip(request))
     return settings.public()
 
 
@@ -1401,8 +1480,9 @@ def admin_set_ms_client(body: MicrosoftClient) -> dict[str, Any]:
 
 
 @app.delete("/api/admin/ms-client", dependencies=[Depends(require_admin)])
-def admin_remove_ms_client() -> dict[str, Any]:
+def admin_remove_ms_client(request: Request) -> dict[str, Any]:
     settings.set_value("ms_client_config", "")
+    db.audit("ms_client_removed", _actor(request), ip=_client_ip(request))
     return settings.public()
 
 
@@ -1551,12 +1631,15 @@ def admin_patch_source(source_id: int, body: SourcePatch) -> dict[str, Any]:
 
 
 @app.delete("/api/admin/sources/{source_id}", dependencies=[Depends(require_admin)])
-def admin_delete_source(source_id: int) -> dict[str, Any]:
-    if db.get_source(source_id) is None:
+def admin_delete_source(source_id: int, request: Request) -> dict[str, Any]:
+    src = db.get_source(source_id)
+    if src is None:
         raise HTTPException(404, "source not found")
     if sync.status()["running"]:
         raise HTTPException(409, "a sync is running: press Stop (or wait for it to finish) before removing a source")
-    return {"ok": True, "documents_removed": db.delete_source(source_id)}
+    removed = db.delete_source(source_id)
+    db.audit("source_deleted", _actor(request), target=src.get("name") or str(source_id), details=f"{removed} documents removed", ip=_client_ip(request))
+    return {"ok": True, "documents_removed": removed}
 
 
 @app.get("/api/admin/figures", dependencies=[Depends(require_admin)])
@@ -1769,6 +1852,12 @@ def admin_runs(limit: int = Query(50, ge=1, le=500)) -> list[dict[str, Any]]:
     return db.last_runs(limit)
 
 
+@app.get("/api/admin/audit", dependencies=[Depends(require_admin)])
+def admin_audit(limit: int = Query(200, ge=1, le=2000), action: str | None = Query(None, max_length=60, pattern=r"^[a-z_]+$")) -> list[dict[str, Any]]:
+    """The audit log, newest first: sign-ins (and failed ones, lockouts), account changes, deletions, hand links of invoices to jobs."""
+    return db.audit_rows(limit, action)
+
+
 @app.get("/api/admin/backup", dependencies=[Depends(require_admin)])
 def admin_backup():
     """Download a consistent copy of the database (secrets inside stay encrypted when APP_SECRET_KEY is set)."""
@@ -1834,21 +1923,23 @@ def admin_backup_download(name: str = Query(..., max_length=80)):
 
 
 @app.delete("/api/admin/backups/{name}", dependencies=[Depends(require_admin)])
-def admin_backup_delete(name: str) -> dict[str, Any]:
+def admin_backup_delete(name: str, request: Request) -> dict[str, Any]:
     try:
         backup.delete(name)
     except ValueError:
         raise HTTPException(400, "not a backup name")
     except FileNotFoundError:
         raise HTTPException(404, "backup not found")
+    db.audit("backup_deleted", _actor(request), target=name, ip=_client_ip(request))
     return {"ok": True, "items": backup.list_backups()}
 
 
 @app.post("/api/admin/clear-documents", dependencies=[Depends(require_admin)])
-def admin_clear_documents() -> dict[str, Any]:
+def admin_clear_documents(request: Request) -> dict[str, Any]:
     if sync.status()["running"]:
         raise HTTPException(409, "wait for the current sync to finish")
     db.clear_all_documents()
+    db.audit("documents_cleared", _actor(request), details="every document row removed (Admin → Data)", ip=_client_ip(request))
     return {"ok": True}
 
 

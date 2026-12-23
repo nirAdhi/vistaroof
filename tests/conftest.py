@@ -33,6 +33,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+_tc_init = TestClient.__init__
+
+
+def _tc_init_with_origin(self, *a, **kw):
+    """A browser sends an Origin header with every state-changing request, and the app insists on one (CSRF): the
+    test clients send the page's own origin unless a test says otherwise."""
+    _tc_init(self, *a, **kw)
+    self.headers.setdefault("Origin", "http://testserver")
+
+
+TestClient.__init__ = _tc_init_with_origin  # type: ignore[method-assign]
+
 from app import db, extract, main, settings, sources, sync  # noqa: E402
 
 settings.set_many({"watch_interval_seconds": "0", "auto_sync_minutes": "0"})  # keep the background watcher quiet during tests
@@ -231,6 +243,7 @@ def client():
 @pytest.fixture(autouse=True)
 def _reset_rate_limit():
     main._attempts.clear()
+    main._failures.clear()
     sync._rerun.clear()
 
 
@@ -241,6 +254,7 @@ def fresh_db():
         conn.execute("DELETE FROM sources")
         conn.execute("DELETE FROM sync_runs")
         conn.execute("DELETE FROM users")
+        conn.execute("DELETE FROM audit_log")
         conn.execute("DELETE FROM settings WHERE key IN ('anthropic_api_key', 'gemini_api_key', 'gemini_model', 'google_client_config', "
                      "'ms_client_config', 'llm_provider', 'llm_fallback', 'backup_dir', 'backup_every_hours', 'backup_keep', "
                      "'smtp_host', 'smtp_port', 'smtp_security', 'smtp_user', 'smtp_password', 'smtp_from', 'alert_to', 'alerts_enabled', 'unit_jobs', 'job_places', 'status_gap_amber', 'status_gap_red', 'status_margin_amber', 'status_margin_red', 'owner_first_name', 'client_names')")

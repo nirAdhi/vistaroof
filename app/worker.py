@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 import sys
 import threading
 import time
@@ -61,6 +62,31 @@ def _relink() -> None:
         log.exception("relink at start-up failed")
 
 
+INTERRUPTED_RESTART = "Interrupted: the app was restarted (a deploy or a stop of the server) while this run was going; the next sync carries on from where it was"
+INTERRUPTED_CRASH = "Interrupted: the worker stopped without finishing this run (the container was killed, it crashed or ran out of memory); the next sync carries on from where it was"
+
+
+def _handle_stop_signals() -> None:
+    """A stop from the web process or the container (SIGTERM) marks the run that is going as interrupted, with the
+    reason, before the worker exits; a run left 'running' at the next start-up is one the worker could not say
+    goodbye for (a crash, a kill), and is marked so then."""
+    def stop(signum, _frame):
+        try:
+            n = db.close_open_runs(INTERRUPTED_RESTART)
+            if n:
+                log.info("stop signal %s: %d running sync run(s) marked interrupted", signum, n)
+        finally:
+            os._exit(0)
+
+    for name in ("SIGTERM", "SIGINT"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            try:
+                signal.signal(sig, stop)
+            except (ValueError, OSError):  # pragma: no cover - not the main thread, or not supported here
+                pass
+
+
 def main() -> int:
     logsetup.setup()
     sync.IS_WORKER = True
@@ -70,9 +96,13 @@ def main() -> int:
     stuck = db.reset_stuck_processing()
     if stuck:
         log.info("%d document(s) were left 'processing' by the last shutdown; back to pending", stuck)
+    orphans = db.close_open_runs(INTERRUPTED_CRASH)
+    if orphans:
+        log.warning("%d sync run(s) were still 'running' from a worker that stopped without finishing them; marked interrupted", orphans)
     requeued = db.requeue_temporary_errors()
     if requeued:
         log.info("%d document(s) in error from a busy reader are back to pending and due a retry", requeued)
+    _handle_stop_signals()
     db.runtime_set(sync.HEARTBEAT_KEY, {"pid": os.getpid(), "started_at": db.now_iso()})
     sync._publish(force=True)  # idle, so the web shows idle rather than the last run's final state
     llm.refresh_in_background()

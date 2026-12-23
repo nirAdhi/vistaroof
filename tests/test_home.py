@@ -57,6 +57,58 @@ def test_the_status_rule_from_the_gap_and_the_forecast_margin():
     assert home.code_of({"job_no": "C270", "name": "X (job 270)"}) == "C270" and home.code_of({"job_no": "270", "name": "X (job 270)"}) == "C270" and home.code_of({"name": "Y (job 118.2)"}) == "C118.2"
 
 
+def test_spent_this_month_counts_by_the_ledger_rules_and_explains_what_it_leaves_out(admin, fresh_db):
+    """The tile and its list are one query: a second copy of an invoice (same supplier and number) counts once, a
+    credit note counts the other way, a statement counts nothing; the admin can see what a plain read of the stored
+    rows would have added, and why it is out."""
+    this_month = date.today().strftime("%Y-%m")
+    kept = _invoice("A-1.pdf", "Membrane Supplies", 1000, f"{this_month}-02", document_number="INV 7701")
+    twin = _invoice("A-1 copy.pdf", "Membrane Supplies Ltd", 1000, f"{this_month}-03", document_number="INV 7701")  # the same number: filed twice
+    _invoice("credit.pdf", "Membrane Supplies", 200, f"{this_month}-04", doc_type="credit_note", sign=-1)
+    _invoice("statement.pdf", "Membrane Supplies", 5000, f"{this_month}-05", flags=["statement_not_invoice"])
+    jobs.refresh()
+    h = admin.get("/api/home").json()
+    inv = admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&explain=1").json()
+    assert h["tiles"]["spent_month"] == 800 == inv["total"] and inv["count"] == 2 and [r["amount"] for r in inv["rows"]] == [-200.0, 1000.0]
+    assert [(x["id"], x["old_amount"], x["new_amount"]) for x in inv["left_out"]] == [(twin, 1000.0, None)] and "same number as document" in inv["left_out"][0]["why"]
+    raw = sum(float(d["net_amount"]) * (d["sign"] or 1) for d in admin.get(f"/api/documents?from={this_month}-01&treatment=expense").json() if "statement_not_invoice" not in d["flags"])
+    assert raw == 1800  # what a plain read of the stored rows says: 1,000 too much
+
+
+def test_a_job_not_yet_billed_is_live_and_not_started_and_a_billed_job_without_costs_is_costs_incomplete(admin, fresh_db):
+    """Next year's sheet carries month cells for a job nothing has been billed on yet: those cells are projections,
+    so the job is live and "Not started", never finished. A fully billed job with no supplier invoice is not "On
+    track" but "Costs incomplete" (the ledger's rule), on the card, the job page and the report."""
+    year = date.today().year
+    _record("C282", "New Rise (job 282)", "Harbour Homes", year + 1, 150000, 25)
+    _billed("New Rise (job 282)", f"{year + 1}-02", 50000)  # the sheet's projections for next year
+    _billed("New Rise (job 282)", f"{year + 1}-03", 100000)
+    _record("C160", "Mill Lane (job 160)", "Harbour Homes", year + 1, 80000, 20)
+    _invoice("C160 inv.pdf", "Membrane Supplies", 1000, f"{year}-{date.today():%m}-01")  # nothing billed, one invoice in
+    _record("C150", "Old Yard (job 150)", "Riverside Developments", year - 1, 50000, 20)
+    _billed("Old Yard (job 150)", f"{year - 1}-03", 50000)  # fully billed, no supplier invoice on it
+    jobs.refresh()
+    h = admin.get("/api/home").json()
+    live = {j["code"]: j for j in h["jobs"]}
+    finished = {j["code"]: j for j in h["finished"]}
+    assert set(live) == {"C282", "C160"} and set(finished) == {"C150"}
+    assert (live["C282"]["status"], live["C282"]["label"], live["C282"]["billed"], live["C282"]["cost"], live["C282"]["wih"]) == ("not_started", "Not started", 0.0, 0, 150000)
+    assert live["C282"]["sentence"] == "Nothing has been billed to the client and no supplier invoice has come in yet."
+    assert live["C160"]["status"] == "green" and "cannot be measured" in live["C160"]["sentence"]
+    assert h["tiles"]["work_in_hand"] == 150000 + 80000 and h["tiles"]["live_jobs"] == 2
+    assert (finished["C150"]["status"], finished["C150"]["label"]) == ("incomplete", "Costs incomplete")
+    page = admin.get("/api/home/job?ref=C150").json()
+    assert page["status"] == "incomplete" and page["sentence"].startswith("100% of the work is billed to the client but only 0% of the cost budget is spent")
+    assert b"Costs incomplete" in admin.get("/api/home/job/report?ref=C150").content
+    assert admin.get("/api/home/job?ref=C282").json()["label"] == "Not started"
+    # the rule itself: incomplete beats green, never red or amber
+    th = dict(home.THRESHOLDS)
+    assert home.status_of({"budget_cost": 100000, "paid_out_to_date": 10000, "pct_complete": 60, "forecast_margin_pct": 25, "costs_look_incomplete": True}, th)["status"] == "incomplete"
+    assert home.status_of({"budget_cost": 100000, "paid_out_to_date": 10000, "pct_complete": 60, "forecast_margin_pct": 25, "costs_look_incomplete": False}, th)["status"] == "green"
+    assert home.status_of({"budget_cost": None, "paid_out_to_date": 0, "pct_complete": None, "forecast_margin_pct": None, "billed_to_client": 0}, th)["status"] == "not_started"
+    assert home.ORDER["red"] < home.ORDER["amber"] < home.ORDER["incomplete"] < home.ORDER["green"] < home.ORDER["not_started"]
+
+
 def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
     year = date.today().year
     this_month = date.today().strftime("%Y-%m")
@@ -87,6 +139,13 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
     assert t["live_jobs"] == 2 and t["work_in_hand"] == 80000 + 100000  # Oak Drive 80,000 still to bill, Elm Court 100,000; Old Yard is finished
     assert t["spent_month"] == 42000 + 1500 + 500 + 9000 and t["spent_month_overheads"] == 500 and t["spent_month_jobs"] == 42000 + 1500 + 9000
     assert t["at_risk"] == 1 and t["decisions"] == 2 and h["inbox_count"] == 2
+    # the tile's list is the tile's own query: the rows add up to the figure, overheads apart
+    month = admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}").json()
+    assert month["total"] == t["spent_month"] and month["overheads"] == t["spent_month_overheads"] and month["jobs"] == t["spent_month_jobs"] and month["count"] == 5
+    assert round(sum(r["amount"] for r in month["rows"]), 2) == t["spent_month"] and [r["job"] for r in month["rows"]].count(None) == 3  # the bucket, the ambiguous one, the overhead
+    assert admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&explain=1").json()["left_out"] == []
+    assert admin.get(f"/api/home/invoices?from={this_month}-01&overheads=1").json()["total"] == 500 and admin.get("/api/home/invoices?group=Vehicles%20%26%20fuel").json()["count"] == 2
+    assert admin.get("/api/home/invoices?supplier=Scaffold%20Hire").json()["total"] == 3500
     cards = {j["code"]: j for j in h["jobs"]}
     oak = cards["C270"]
     assert oak["status"] == "red" and oak["cost"] == 112100 and oak["budget"] == 140000 and oak["done_pct"] == 60.0 and oak["spent_pct"] == 80.07 and oak["client"] == "Harbour Homes"  # 112,000 − 500 credit + 600 part
@@ -97,6 +156,8 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
     # the card, the job page and the ledger (all time) agree to the cent, credit note and split part included
     ledger = admin.get("/api/jobs?name=Oak%20Drive%201.01%20(job%20270)").json()
     assert ledger["all_time"]["expenses"] == 112100 == admin.get("/api/home/job?ref=C270").json()["cost"] == oak["cost"]
+    by_job = admin.get("/api/home/invoices?job=Oak%20Drive%201.01%20(job%20270)").json()  # "Cost so far" opens this list: the same figure
+    assert by_job["total"] == 112100 and by_job["count"] == 5 and [r["amount"] for r in by_job["rows"]][3:] == [-500.0, 600.0]
     assert {pj["name"]: pj["paid_out_to_date"] for c in admin.get("/api/clients").json() for pj in c["jobs"]}["Oak Drive 1.01 (job 270)"] == 112100
     assert h["overheads"]["total"] == 800 and h["overheads"]["groups"] == [{"group": "Vehicles & fuel", "docs": 2, "expenses": 800.0}]
     assert admin.get(f"/api/home?from={this_month}-01").json()["overheads"]["total"] == 500  # the period applies to the overheads

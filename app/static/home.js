@@ -98,7 +98,7 @@
     </a>`;
   }
   // the live jobs by client: the worst status first, then the biggest cost; a client with one live job is a link to that job
-  const RANK = { red: 0, amber: 1, green: 2, none: 3 };
+  const RANK = { red: 0, amber: 1, incomplete: 2, green: 3, not_started: 4, none: 5 };
   const clientName = (c) => c || "No client";
   function byClient(live, finished) {
     const groups = new Map();
@@ -107,7 +107,7 @@
     for (const j of (finished || [])) add(clientName(j.client)).finished.push(j);
     return [...groups.values()].sort((a, b) => (b.jobs.length > 0) - (a.jobs.length > 0) || a.worst - b.worst || b.cost - a.cost || a.client.localeCompare(b.client));
   }
-  const dots = (jobs) => ["red", "amber", "green"].map((s) => { const n = jobs.filter((j) => j.status === s).length; return n ? `<span><i class="dot ${s}"></i>${n}</span>` : ""; }).join("");
+  const dots = (jobs) => ["red", "amber", "incomplete", "green", "not_started"].map((s) => { const n = jobs.filter((j) => j.status === s).length; return n ? `<span><i class="dot ${s}"></i>${n}</span>` : ""; }).join("");
   const arrow = `<svg class="arrow" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   // a client's row: one live job → a link to the job; else a collapsed row that opens to the job cards (and, on the Jobs page, the client's finished jobs behind a small arrow)
   function clientRow(g, o = {}) {
@@ -211,8 +211,6 @@
   }
   $("#overlayClose").addEventListener("click", () => { $("#overlay").hidden = true; $("#overlayFrame").src = "about:blank"; });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#overlay").hidden) $("#overlayClose").click(); });
-  const docRow = (d) => ({ id: d.id, date: d.issue_date || (d.modified_at || "").slice(0, 10), supplier: d.counterparty || "(supplier not read)", what: what(d), amount: d.net_amount == null ? null : d.net_amount * (d.sign || 1), web_link: d.web_link, job: d.project ? d.project.split(" (job ")[0] : null });
-  function what(d) { const s = (d.summary || "").split(/(?<=[.;])\s/)[0]; return s ? (s.length > 110 ? s.slice(0, 110) + "…" : s) : (d.category || "").replace(/_/g, " ") || "—"; }
 
   // ------------------------------------------------------------ pages
   async function loadHome() { const q = periodQuery(); state.home = await api(`/api/home?${q}`); state.pickerJobs = state.home.all_jobs; $("#navCount").hidden = !state.home.inbox_count; $("#navCount").textContent = state.home.inbox_count; return state.home; }
@@ -286,11 +284,11 @@
     : `<span class="label">Forecast margin</span><span class="big">—</span>`;
   async function renderJob(ref) {
     let j;
-    try { j = await api(`/api/home/job?ref=${encodeURIComponent(ref)}`); } catch (e) { $("#app").innerHTML = `<a class="back" href="/" data-link>← Back to home</a><div class="card empty">${esc(e.message)}</div>`; return; }
+    try { j = await api(`/api/home/job?ref=${encodeURIComponent(ref)}`); } catch (e) { $("#app").innerHTML = `${backLink("/", "Back to home")}<div class="card empty">${esc(e.message)}</div>`; return; }
     const biggest = Math.max(...j.where.map((w) => w.amount || 0), 1);
     const latest = j.invoices.slice(0, 10);
     $("#app").innerHTML = `
-      <a class="back" href="/" data-link><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>Back to home</a>
+      ${backLink("/", "Back to home")}
       <div class="head"><div><h1>${esc(j.name)}</h1><p class="soft" style="margin:6px 0 0">${esc([j.client, j.code].filter(Boolean).join(" · "))}</p></div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">${pill(j, true)}<a class="btn primary" href="/api/home/job/report?ref=${encodeURIComponent(ref)}">Download job report</a></div></div>
       ${j.unread ? `<div class="note">${j.unread} file${j.unread === 1 ? "" : "s"} naming this job ${j.unread === 1 ? "is" : "are"} not read yet, so the costs are not complete.</div>` : ""}
@@ -343,24 +341,20 @@
     bindAsk($("#app"), (delta) => { r.count += delta; $("#navCount").textContent = r.count; $("#navCount").hidden = !r.count; });
   }
 
+  // the invoices behind a figure: the server's one query (the ledger's rules), so the list adds up to the figure it came from
   async function renderInvoices(params) {
     const q = new URLSearchParams();
-    ["from", "to"].forEach((k) => { if (params.get(k)) q.set(k, params.get(k)); });
-    q.set("treatment", "expense"); q.set("limit", "3000");
-    if (params.get("job")) q.set("project", params.get("job"));
-    if (params.get("supplier")) q.set("counterparty", params.get("supplier"));
-    if (params.get("group")) q.set("overhead_group", params.get("group"));
-    let rows = (await api(`/api/documents?${q}`)).filter((d) => d.status === "done" && !d.duplicate_of && (d.treatment === "expense"));
-    if (params.get("overheads") === "1") rows = rows.filter((d) => d.category === "overhead");
-    rows = rows.filter((d) => !(d.flags || []).some((f) => f === "statement_not_invoice" || f === "figure_outlier" || f === "figure_huge"));
-    const list = rows.map(docRow);
-    const total = list.reduce((s, r) => s + (r.amount || 0), 0);
+    ["from", "to", "job", "supplier", "group"].forEach((k) => { if (params.get(k)) q.set(k, params.get(k)); });
+    if (params.get("overheads") === "1") q.set("overheads", "1");
+    const r = await api(`/api/home/invoices?${q}`);
     const title = params.get("title") || "Invoices";
     const spanWords = params.get("from") || params.get("to") ? ` from ${day(params.get("from"))} to ${day(params.get("to"))}` : "";
+    const parent = params.get("job") ? [`/job/${encodeURIComponent(params.get("job"))}`, "Back to the job"]
+      : (params.get("overheads") === "1" || params.get("group")) ? ["/overheads", "Back to overheads"] : ["/", "Back to home"];
     $("#app").innerHTML = `
-      <a class="back" href="javascript:history.back()">← Back</a>
-      <div class="head"><div><h1>${esc(title)}</h1><p class="soft" style="margin:6px 0 0">${list.length} invoice${list.length === 1 ? "" : "s"}${spanWords} · ${eur(total, true)}</p></div></div>
-      <section class="card">${invoiceRows(list, { showJob: !params.get("job") })}</section>`;
+      ${backLink(parent[0], parent[1])}
+      <div class="head"><div><h1>${esc(title)}</h1><p class="soft" style="margin:6px 0 0">${r.count} invoice${r.count === 1 ? "" : "s"}${spanWords} · ${eur(r.total, true)}</p></div></div>
+      <section class="card">${invoiceRows(r.rows, { showJob: !params.get("job") })}</section>`;
     bindDocs($("#app"));
   }
 
@@ -379,12 +373,26 @@
   }
 
   // ------------------------------------------------------------ routing
-  function go(path) { history.pushState(null, "", path); route(); }
+  // each history entry remembers the page it was reached from (this tab only); a "Back" link goes back when there is one, else to its parent page
+  const hist = { idx: (history.state && history.state.idx) || 0, from: {} };
+  function go(path) { hist.from[hist.idx + 1] = location.pathname + location.search; hist.idx += 1; history.pushState({ idx: hist.idx }, "", path); route(); }
+  function cameFrom() { return hist.from[hist.idx] || null; }
+  function backWords(path) {
+    const p = path.replace(/\?.*$/, "");
+    return p === "/" ? "Back to home" : p === "/jobs" ? "Back to jobs" : p.startsWith("/job/") ? "Back to the job" : p === "/overheads" ? "Back to overheads"
+      : p === "/inbox" ? "Back to the inbox" : p === "/invoices" ? "Back to the invoices" : p === "/search" ? "Back to search" : "Back";
+  }
+  function backLink(parent, parentLabel) {
+    const from = cameFrom();
+    return `<a class="back" href="${esc(from || parent)}" data-link data-back><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1F5FBF" stroke-width="2" aria-hidden="true"><path d="M15 18l-6-6 6-6"></path></svg>${esc(from ? backWords(from) : parentLabel)}</a>`;
+  }
   document.addEventListener("click", (e) => {
     const a = e.target.closest("a[data-link]"); if (!a || e.metaKey || e.ctrlKey) return;
-    e.preventDefault(); go(a.getAttribute("href"));
+    e.preventDefault();
+    if (a.hasAttribute("data-back") && cameFrom()) { history.back(); return; }  // came from inside the app: back there; opened directly: the parent page
+    go(a.getAttribute("href"));
   });
-  window.addEventListener("popstate", route);
+  window.addEventListener("popstate", () => { hist.idx = (history.state && history.state.idx) || 0; route(); });
   $("#searchForm").addEventListener("submit", (e) => { e.preventDefault(); go(`/search?q=${encodeURIComponent($("#searchBox").value.trim())}`); });
   async function route() {
     const path = location.pathname.replace(/\/+$/, "") || "/";
