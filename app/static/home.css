@@ -105,6 +105,10 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
 .tbl tr:last-child td { border-bottom: 0; }
 .tbl .n { text-align: right; white-space: nowrap; }
 .tbl a { color: var(--ink); display: inline-flex; align-items: center; gap: 6px; min-height: 32px; } .tbl a:hover { color: var(--link); }
+.tbl th.sort { padding: 0; }
+.tbl th.sort button { background: none; border: 0; font: inherit; font-size: 12px; font-weight: 600; color: var(--soft); text-transform: uppercase; letter-spacing: .04em; cursor: pointer; padding: 0 10px 8px 0; min-height: 32px; white-space: nowrap; }
+.tbl th.sort.on button, .tbl th.sort button:hover { color: var(--ink); }
+.tbl tr.rowlink { cursor: pointer; } .tbl tr.rowlink:hover td { background: var(--page); }
 .foot { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; font-size: 13px; color: var(--mute); padding-top: 8px; border-top: 1px solid var(--line); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
@@ -152,6 +156,15 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
 .other-list button { display: block; width: 100%; text-align: left; min-height: 44px; padding: 8px 12px; border: 0; background: none; font: inherit; font-size: 14px; color: var(--ink); cursor: pointer; }
 .other-list button:hover, .other-list button:focus { background: #EEF3FA; outline: none; }
 .done-line { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--green-fg); font-weight: 600; flex-wrap: wrap; }
+.ask-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ask-row .ask-who { display: flex; flex-direction: column; gap: 2px; flex: 1 1 180px; min-width: 0; }
+.ask-row .ask-who b { font-size: 15px; }
+.ask-row .ask-who .small { color: var(--soft); }
+.ask-row .ask-amt { font-size: 15px; white-space: nowrap; }
+.ask-more { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+.confirm-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 14px; padding: 10px 12px; background: var(--amber-bg); color: var(--amber-fg); border-radius: 10px; }
+.decide-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px 18px; font-size: 15px; }
+.see-all { font-weight: 600; font-size: 14px; }
 
 /* figures */
 .figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }

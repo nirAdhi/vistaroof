@@ -81,7 +81,13 @@
   function periodQuery() { const r = periodRange(state.period); const q = new URLSearchParams(); if (r.from) q.set("from", r.from); if (r.to) q.set("to", r.to); return q; }
 
   // ------------------------------------------------------------ pieces
-  const pill = (j, lg) => `<span class="pill ${j.status} ${lg ? "lg" : ""}">${esc(j.label)}</span>`;
+  // the client view shows "Costs incomplete" and "Check costs" as one status, "Costs being checked" (the full ledger keeps the two apart)
+  const checking = (st) => st === "incomplete" || st === "check";
+  const clientLabel = (j) => checking(j.status) ? "Costs being checked" : j.label;
+  const labelOf = (statuses, labels) => statuses.length > 1 ? "Costs being checked" : (labels[statuses[0]] || statuses[0]);
+  const STRIP = [["red"], ["amber"], ["green"], ["incomplete", "check"], ["not_started"], ["none"]];  // the status strip, one count per label
+  const statusCounts = (t) => STRIP.map((ss) => { const n = ss.reduce((acc, k) => acc + (t.by_status[k] || 0), 0); return n ? `<a class="scount" href="/jobs?status=${ss.join(",")}" data-link><i class="dot ${ss[0]}"></i>${esc(labelOf(ss, t.labels))} <b>${n}</b></a>` : ""; }).join("");
+  const pill = (j, lg) => `<span class="pill ${j.status} ${lg ? "lg" : ""}">${esc(clientLabel(j))}</span>`;
   const bar = (v, tone, lg) => `<div class="bar ${lg ? "lg" : ""}"><i class="${tone}" style="width:${Math.max(0, Math.min(100, v || 0))}%"></i></div>`;
   const jobHref = (j) => `/job/${encodeURIComponent(j.code || j.ref || j.full_name)}`;
   // the margin on a card: the forecast when there is one; else the quoted margin from the sheet, except on an over-budget job (it would read as reassurance), which shows the overrun instead
@@ -101,49 +107,58 @@
       <div class="job-foot"><span>Cost so far <b>${eur(j.cost)}</b>${j.budget ? ` of ${eur(j.budget)}` : " · no cost budget"}</span><span>${marginText(j)}</span></div>
     </a>`;
   }
-  // the live jobs by client: the worst status first, then the biggest cost; a client with one live job is a link to that job
-  const RANK = { red: 0, amber: 1, incomplete: 2, check: 3, green: 4, not_started: 5, none: 6 };
+  // the clients, one row each over every job (live and finished): the most billed first; the Jobs page sorts by any heading
   const clientName = (c) => c || "No client";
-  function byClient(live, finished) {
-    const groups = new Map();
-    const add = (name) => { if (!groups.has(name)) groups.set(name, { client: name, jobs: [], finished: [], cost: 0, budget: 0, budgeted: 0, worst: 3 }); return groups.get(name); };
-    for (const j of live) { const g = add(clientName(j.client)); g.jobs.push(j); g.cost += j.cost || 0; g.budget += j.budget || 0; g.budgeted += j.budget ? 1 : 0; g.worst = Math.min(g.worst, RANK[j.status] ?? 3); }
-    for (const j of (finished || [])) add(clientName(j.client)).finished.push(j);
-    return [...groups.values()].sort((a, b) => (b.jobs.length > 0) - (a.jobs.length > 0) || a.worst - b.worst || b.cost - a.cost || a.client.localeCompare(b.client));
+  const CLIENT_COLS = [["client", "Client"], ["live", "Live jobs"], ["all", "All jobs"], ["contract", "Contract value"], ["billed", "Billed to date"], ["left", "Left to bill"]];
+  const DEFAULT_SORT = { key: "billed", dir: -1 };
+  function clientTable(h) {
+    const rows = new Map();
+    const add = (j, live) => {
+      const c = clientName(j.client);
+      if (!rows.has(c)) rows.set(c, { client: c, live: 0, all: 0, contract: 0, billed: 0, left: 0, cost: 0 });
+      const r = rows.get(c);
+      r.all += 1; r.live += live ? 1 : 0; r.contract += j.contract || 0; r.billed += j.billed || 0; r.left += live ? (j.wih || 0) : 0; r.cost += j.cost || 0;
+    };
+    h.jobs.forEach((j) => add(j, true)); (h.finished || []).forEach((j) => add(j, false));
+    return [...rows.values()];
   }
-  const dots = (jobs) => ["red", "amber", "incomplete", "check", "green", "not_started"].map((s) => { const n = jobs.filter((j) => j.status === s).length; return n ? `<span><i class="dot ${s}"></i>${n}</span>` : ""; }).join("");
-  const arrow = `<svg class="arrow" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  // a client's row: one live job → a link to the job; else a collapsed row that opens to the job cards (and, on the Jobs page, the client's finished jobs behind a small arrow)
-  function clientRow(g, o = {}) {
-    const n = g.finished.length;
-    const finished = o.finished && n ? `<details class="finished-inline"><summary>${arrow}${n} finished job${n === 1 ? "" : "s"}</summary><div class="card list">${g.finished.map(finishedItem).join("")}</div></details>` : "";
-    if (g.jobs.length === 1) {  // one live job: the job's name on the row, the row opens the job
-      const j = g.jobs[0];
-      const row = `<a class="card client-row one" href="${jobHref(j)}" data-link>
-        <span class="who"><b>${esc(g.client)}</b><span class="small">${esc(j.name)}${j.code ? ` · ${esc(j.code)}` : ""}</span></span>
-        <span class="sum">${pill(j)}<span class="small">Cost so far ${costText(j.cost, j.budget, 0)}</span>${arrow}</span></a>`;
-      return finished ? `<div class="client-block">${row}${finished}</div>` : row;
-    }
-    if (!g.jobs.length) {  // finished jobs only
-      return `<details class="card client-row" ${o.open ? "open" : ""}>
-        <summary><span class="who"><b>${esc(g.client)}</b><span class="small">no live job</span></span>
-          <span class="sum"><span class="small">${n} finished job${n === 1 ? "" : "s"}</span>${arrow}</span></summary>
-        <div class="client-jobs"><div class="card list">${g.finished.map(finishedItem).join("")}</div></div>
-      </details>`;
-    }
-    return `<details class="card client-row" ${o.open ? "open" : ""}>
-      <summary><span class="who"><b>${esc(g.client)}</b><span class="small">${g.jobs.length} live jobs</span></span>
-        <span class="sum"><span class="dots">${dots(g.jobs)}</span><span class="small">Cost so far ${costText(g.cost, g.budget, g.jobs.length - g.budgeted)}</span>${arrow}</span></summary>
-      <div class="client-jobs">${g.jobs.map(jobCard).join("")}${finished}</div>
-    </details>`;
+  function sortedClients(rows, sort) {
+    const { key, dir } = sort || DEFAULT_SORT;
+    const by = (a, b) => key === "client" ? a.client.localeCompare(b.client) : (a[key] || 0) - (b[key] || 0);
+    return [...rows].sort((a, b) => by(a, b) * dir || b.billed - a.billed || a.client.localeCompare(b.client));
   }
-  const finishedItem = (j) => `<a class="item" href="${jobHref(j)}" data-link><span><b>${esc(j.name)}</b> <span class="small">${esc([j.client, j.code].filter(Boolean).join(" · "))}</span></span><span>Cost ${eur(j.cost)}${j.contract ? ` · contract ${eur(j.contract)}` : ""}</span></a>`;
+  const clientHref = (c) => `/client/${encodeURIComponent(c)}`;
+  function clientTableHtml(rows, { sortable, sort } = {}) {
+    const cur = sort || DEFAULT_SORT;
+    const th = (k, l) => sortable
+      ? `<th class="${k === "client" ? "" : "n"} sort ${k === cur.key ? "on" : ""}" data-sort="${k}"><button type="button" aria-label="Sort by ${esc(l)}">${esc(l)}${k === cur.key ? (cur.dir < 0 ? " \u2193" : " \u2191") : ""}</button></th>`
+      : `<th class="${k === "client" ? "" : "n"}">${esc(l)}</th>`;
+    return `<div class="scroll-x"><table class="tbl"><thead><tr>${CLIENT_COLS.map(([k, l]) => th(k, l)).join("")}</tr></thead>
+      <tbody>${rows.map((r) => `<tr class="rowlink" data-href="${clientHref(r.client)}"><td><a href="${clientHref(r.client)}" data-link><b>${esc(r.client)}</b></a></td><td class="n">${r.live}</td><td class="n">${r.all}</td><td class="n">${eur(r.contract)}</td><td class="n">${eur(r.billed)}</td><td class="n">${eur(r.left)}</td></tr>`).join("") || `<tr><td colspan="6" class="empty">No clients.</td></tr>`}</tbody></table></div>`;
+  }
+  const bindRowLinks = (root) => $$("tr.rowlink", root).forEach((tr) => tr.addEventListener("click", (e) => { if (e.target.closest("a")) return; go(tr.dataset.href); }));
+  // the Jobs page's table: a heading sorts (again: the other way), the rows open the client
+  function bindClientTable(box, rows, limit) {
+    const draw = () => {
+      box.innerHTML = clientTableHtml(sortedClients(rows, state.clientSort).slice(0, limit || rows.length), { sortable: true, sort: state.clientSort });
+      $$("th.sort button", box).forEach((b) => b.addEventListener("click", () => {
+        const k = b.parentElement.dataset.sort, cur = state.clientSort || DEFAULT_SORT;
+        state.clientSort = { key: k, dir: cur.key === k ? -cur.dir : (k === "client" ? 1 : -1) };
+        draw();
+      }));
+      bindRowLinks(box);
+    };
+    draw();
+  }
   function askCard(a) {
     const opts = a.options.map((o) => `<button type="button" class="btn" data-pick="${esc(o.job)}">${esc(o.name)}${o.code ? ` · ${esc(o.code)}` : ""}</button>`).join("");
     return `<div class="card ask-card" data-ask="${a.id}">
-      <div class="ask-head"><span>${esc(a.supplier)}</span><span>${eur(a.amount, true)}</span></div>
-      <p>${esc(a.question)}${a.ref ? ` <span class="mute">Ref: ${esc(a.ref)}.</span>` : ""}${a.what && a.what !== "—" ? ` <span class="mute">${esc(a.what)}.</span>` : ""} <button type="button" class="link-btn small" data-view="${a.id}">See the invoice</button></p>
-      <div class="choices">${opts}<div class="other"><input type="search" data-other placeholder="Other job… type to search" aria-label="Other job" autocomplete="off"><div class="other-list" hidden></div></div><button type="button" class="btn" data-overhead>It's an overhead</button></div>
+      <div class="ask-row"><span class="ask-who"><b>${esc(a.supplier)}</b><span class="small">${day(a.date)}${a.client ? ` · ${esc(a.client)}` : ""}</span></span><b class="ask-amt">${eur(a.amount, true)}</b><button type="button" class="btn" data-choose aria-expanded="false">Choose job</button></div>
+      <div class="ask-more" hidden>
+        <p>${esc(a.question)}${a.ref ? ` <span class="mute">Ref: ${esc(a.ref)}.</span>` : ""}${a.what && a.what !== "—" ? ` <span class="mute">${esc(a.what)}.</span>` : ""} <button type="button" class="link-btn small" data-view="${a.id}">See the invoice</button></p>
+        <div class="choices">${opts}<div class="other"><input type="search" data-other placeholder="Other job… type to search" aria-label="Other job" autocomplete="off"><div class="other-list" hidden></div></div><button type="button" class="btn" data-overhead>It's an overhead</button></div>
+      </div>
+      <div class="confirm-line" hidden></div>
       <div class="done-line" hidden></div>
     </div>`;
   }
@@ -169,31 +184,45 @@
     box.addEventListener("blur", () => setTimeout(() => { list.hidden = true; }, 150));
     list.addEventListener("mousedown", (e) => { const b = e.target.closest("[data-pick-other]"); if (!b) return; e.preventDefault(); list.hidden = true; box.value = ""; onPick(b.dataset.pickOther, b.textContent.replace(/\s+/g, " ").trim()); });
   }
+  const BIG_INVOICE = 5000;  // over this, the job and the amount are confirmed before saving
   function bindAsk(root, onDone) {
     $$("[data-ask]", root).forEach((card) => {
       const id = +card.dataset.ask;
-      const item = (state.inboxItems || []).find((x) => x.id === id) || (state.home && state.home.inbox.find((x) => x.id === id));
+      const item = (state.inboxItems || []).find((x) => x.id === id) || (state.home && (state.home.inbox || []).find((x) => x.id === id));
+      const choose = $("[data-choose]", card), more = $(".ask-more", card), confirmBox = $(".confirm-line", card);
+      const fold = (open) => { more.hidden = !open; choose.setAttribute("aria-expanded", String(open)); choose.textContent = open ? "Close" : "Choose job"; if (!open) confirmBox.hidden = true; };
+      choose.addEventListener("click", () => fold(more.hidden));
+      const putBack = async (prev) => {
+        await api(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify({ project: prev.project || null, client: prev.client || null, category: prev.category || null }) });
+        $(".done-line", card).hidden = true; choose.hidden = false; fold(false); onDone && onDone(1, item);
+      };
       const answer = async (body, text) => {
         const prev = item ? item.previous : {};
         try {
           await api(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify(body) });
-          $(".choices", card).hidden = true;
+          fold(false); choose.hidden = true;
           const done = $(".done-line", card); done.hidden = false;
           done.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1E8E5A" stroke-width="2.5" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg><span>${esc(text)}</span><button type="button" class="link-btn" data-undo>Undo</button>`
             + (item && item.reusable_code && body.project && state.me && state.me.role === "admin" ? ` <button type="button" class="link-btn" data-reuse>Use this for all invoices with \u201c${esc(item.reusable_code)}\u201d</button>` : "");
           onDone && onDone(-1, item);
-          $("[data-undo]", done).addEventListener("click", async () => {
-            await api(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify({ project: prev.project || null, client: prev.client || null, category: prev.category || null }) });
-            done.hidden = true; $(".choices", card).hidden = false; onDone && onDone(1, item); toast("Put back");
-          });
+          $("[data-undo]", done).addEventListener("click", async () => { await putBack(prev); toast("Put back"); });
           const reuse = $("[data-reuse]", done);
           reuse && reuse.addEventListener("click", async () => { const r = await api("/api/home/unit-map", { method: "POST", body: JSON.stringify({ code: item.reusable_code, job: body.project }) }); toast(`Every invoice with \u201c${item.reusable_code}\u201d goes to this job from the next sync (${r.rescan} to check again)`); reuse.remove(); });
-          toast(text, async () => { await api(`/api/documents/${id}`, { method: "PATCH", body: JSON.stringify({ project: prev.project || null, client: prev.client || null, category: prev.category || null }) }); done.hidden = true; $(".choices", card).hidden = false; onDone && onDone(1, item); });
+          toast(text, async () => { await putBack(prev); });
         } catch (e) { toast(e.message); }
       };
-      $$("[data-pick]", card).forEach((b) => b.addEventListener("click", () => answer({ project: b.dataset.pick }, `Linked to ${b.textContent.trim()}`)));
-      bindPicker(card, item ? item.client : null, (job, label) => answer({ project: job }, `Linked to ${label}`));
-      $("[data-overhead]", card).addEventListener("click", () => answer({ category: "overhead", project: null, client: null }, "Filed as an overhead"));
+      // a big invoice: the job and the amount are read back and confirmed before anything is saved
+      const ask = (body, text, what) => {
+        const amount = item ? (item.amount || 0) : 0;
+        if (Math.abs(amount) <= BIG_INVOICE) { answer(body, text); return; }
+        confirmBox.hidden = false;
+        confirmBox.innerHTML = `<span>${esc(item.supplier)}, <b>${eur(amount, true)}</b>: ${esc(what)}?</span><button type="button" class="btn primary sm" data-confirm>Yes, save</button><button type="button" class="btn sm" data-cancel>Cancel</button>`;
+        $("[data-confirm]", confirmBox).addEventListener("click", () => { confirmBox.hidden = true; answer(body, text); });
+        $("[data-cancel]", confirmBox).addEventListener("click", () => { confirmBox.hidden = true; });
+      };
+      $$("[data-pick]", card).forEach((b) => b.addEventListener("click", () => { const label = b.textContent.trim(); ask({ project: b.dataset.pick }, `Linked to ${label}`, `link it to ${label}`); }));
+      bindPicker(card, item ? item.client : null, (job, label) => ask({ project: job }, `Linked to ${label}`, `link it to ${label}`));
+      $("[data-overhead]", card).addEventListener("click", () => ask({ category: "overhead", project: null, client: null }, "Filed as an overhead", "file it as an overhead"));
       $(`[data-view="${id}"]`, card).addEventListener("click", () => openDoc(id, item ? `${item.supplier} · ${eur(item.amount, true)}` : "", item ? item.web_link : null));
     });
   }
@@ -224,7 +253,8 @@
   async function renderHome() {
     const h = await loadHome(); const t = h.tiles; const lb = t.left_to_bill;
     const attention = h.jobs.filter((j) => j.status === "red" || j.status === "amber");  // confirmed problems only: over budget first, then watch (the API's order)
-    const counts = STATUS_ORDER.filter((s) => t.by_status[s]).map((s) => `<a class="scount" href="/jobs?status=${s}" data-link><i class="dot ${s}"></i>${esc(t.labels[s])} <b>${t.by_status[s]}</b></a>`).join("");
+    const clients = sortedClients(clientTable(h));  // the Jobs page's order: the most billed first
+    const decide = (t.not_on_job.total || 0) + (t.not_on_job.bucket_total || 0);
     const app = $("#app");
     app.innerHTML = `
       <div class="head"><div><h1>${greeting()}${h.first_name ? `, ${esc(h.first_name)}` : ""}</h1><p class="soft" style="margin:6px 0 0">Your jobs at a glance, ${today()}</p></div></div>
@@ -235,19 +265,16 @@
         <a class="tile" href="/jobs?view=billing" data-link><span class="label">Left to bill</span><span class="big">${compact(lb.total)}</span><span class="sub">${compact(lb.part_billed)} part billed · ${compact(lb.not_started)} not started billing</span></a>
         <a class="tile ${t.at_risk ? "red" : ""}" href="/jobs?status=red" data-link><span class="label">Jobs at risk</span><span class="big">${t.at_risk}</span><span class="sub">${t.at_risk ? "confirmed over budget" : ["none confirmed", t.check ? `${t.check} job${t.check === 1 ? "" : "s"} with costs to check` : "", t.watch ? `${t.watch} to watch` : ""].filter(Boolean).join(" · ")}</span></a>
       </section>
-      <section class="card status-strip"><span class="strip-title">${h.jobs.length} live job${h.jobs.length === 1 ? "" : "s"}</span>${counts || `<span class="small soft">No live jobs.</span>`}</section>
-          <div class="row"><h2>Needs attention</h2><div class="legend">${STATUS_ORDER.map((s) => `<span><i class="dot ${s}"></i>${esc(t.labels[s])}</span>`).join("")}</div></div>
+      <section class="card status-strip"><span class="strip-title">${h.jobs.length} live job${h.jobs.length === 1 ? "" : "s"}</span>${statusCounts(t) || `<span class="small soft">No live jobs.</span>`}</section>
+          <h2>Needs attention</h2>
           ${attention.length ? attention.map(jobCard).join("") : `<div class="card empty">No confirmed problems.</div>`}
           ${h.top_left_to_bill.length ? `<h2 style="margin-top:8px">Biggest amounts left to bill</h2>
           <section class="card"><div class="scroll-x"><table class="tbl">
             <thead><tr><th>Job</th><th>Client</th><th class="n">Contract</th><th class="n">Billed</th><th class="n">Left to bill</th></tr></thead>
             <tbody>${h.top_left_to_bill.map((j) => `<tr><td><a href="${jobHref(j)}" data-link><b>${esc(j.name)}</b>${j.code ? ` <span class="small">${esc(j.code)}</span>` : ""}</a></td><td>${esc(j.client || "—")}</td><td class="n">${eur(j.contract)}</td><td class="n">${eur(j.billed || 0)}</td><td class="n"><b>${eur(j.wih)}</b></td></tr>`).join("")}</tbody>
           </table></div></section>` : ""}
-          ${h.clients.length ? `<h2 style="margin-top:8px">Clients</h2>
-          <section class="card"><div class="scroll-x"><table class="tbl">
-            <thead><tr><th>Client</th><th class="n">Live jobs</th><th class="n">Contract value</th><th class="n">Left to bill</th><th class="n">Cost so far</th></tr></thead>
-            <tbody>${h.clients.map((c) => `<tr><td><a href="/jobs?client=${encodeURIComponent(c.client)}" data-link><b>${esc(c.client)}</b></a></td><td class="n">${c.live_jobs}</td><td class="n">${eur(c.contract)}</td><td class="n">${eur(c.left_to_bill)}</td><td class="n">${eur(c.cost)}</td></tr>`).join("")}</tbody>
-          </table></div></section>` : ""}
+          ${clients.length ? `<div class="row" style="margin-top:8px"><h2>Clients</h2>${clients.length > 5 ? `<a href="/jobs" data-link class="see-all">See all ${clients.length} clients</a>` : ""}</div>
+          <section class="card" id="clientTbl">${clientTableHtml(clients.slice(0, 5))}</section>` : ""}
           ${h.finished.length ? `<a class="link-btn" href="/jobs" data-link>All jobs, ${h.finished.length} finished included</a>` : ""}
         </section>
         <aside class="side-col">
@@ -260,50 +287,55 @@
         </div>
       </section>
           <h2>Needs your decision <span class="small soft" style="font-weight:400">${esc(periodWords())}</span></h2>
-          ${h.inbox.length ? h.inbox.map(askCard).join("") : `<div class="card empty">Nothing waiting: every invoice is on a job.</div>`}
-          ${h.inbox_count > 3 ? `<a href="/inbox" data-link style="font-weight:600;font-size:14px">See all ${h.inbox_count}</a>` : ""}
+          ${h.inbox_count ? `<div class="card decide-line"><span><b>${h.inbox_count}</b> invoice${h.inbox_count === 1 ? " needs" : "s need"} a job, <b>${compact(decide)}</b></span><a class="btn primary" href="/inbox" data-link>Review</a></div>` : `<div class="card empty">Nothing waiting: every invoice is on a job.</div>`}
         </aside>
       </div>
       <footer class="foot"><span>Last sync: ${esc(stamp(h.last_sync))}</span><span>${esc(h.billing_note)}</span></footer>`;
-    bindPeriod(); bindAsk(app, (delta) => { h.inbox_count += delta; h.tiles.decisions += delta; $("#navCount").textContent = h.inbox_count; $("#navCount").hidden = !h.inbox_count; });
+    bindPeriod(); bindRowLinks(app);
   }
 
-  // Jobs: by client (the default, remembered) or every job in one list
-  function jobsView() { try { return localStorage.getItem("home.jobsView") === "all" ? "all" : "client"; } catch (_) { return "client"; } }
+  // Jobs: one table of the clients, the most billed first, every heading a sort; a client's page lists all of its jobs
   async function renderJobs(params) {
     const h = state.home || await loadHome();
     const status = params.get("status"), client = params.get("client");
     if (params.get("view") === "billing") { renderBilling(h); return; }
-    if (status) {  // one status, from a count on Home: the jobs under that label, nothing else
-      const mine = h.jobs.filter((j) => j.status === status);
+    if (client) { await renderClient(client); return; }
+    if (status) {  // one status, from a count on Home: the jobs under that label, nothing else ("Costs being checked" is two of the ledger's)
+      const wanted = status.split(",");
+      const mine = h.jobs.filter((j) => wanted.includes(j.status));
+      const title = labelOf(wanted, h.tiles.labels);
       $("#app").innerHTML = `${backLink("/", "Back to home")}
-        <div class="head"><div><h1>${esc(h.tiles.labels[status] || "Jobs")}</h1><p class="soft" style="margin:6px 0 0">${mine.length} live job${mine.length === 1 ? "" : "s"}. Figures to date.</p></div></div>
-        <section class="main-col">${mine.length ? mine.map(jobCard).join("") : `<div class="card empty">No live job reads ${esc(h.tiles.labels[status] || status)}.</div>`}</section>`;
+        <div class="head"><div><h1>${esc(title)}</h1><p class="soft" style="margin:6px 0 0">${mine.length} live job${mine.length === 1 ? "" : "s"}. Figures to date.</p></div></div>
+        <section class="main-col">${mine.length ? mine.map(jobCard).join("") : `<div class="card empty">No live job reads ${esc(title)}.</div>`}</section>`;
       return;
     }
-    const risk = params.get("risk") === "1";
-    const view = client ? "client" : jobsView();
-    const live = risk ? h.jobs.filter((j) => j.status === "red" || j.status === "amber") : client ? h.jobs.filter((j) => clientName(j.client) === client) : h.jobs;
-    const groups = byClient(live, risk ? [] : client ? h.finished.filter((j) => clientName(j.client) === client) : h.finished);
-    $("#app").innerHTML = `
-      ${client ? backLink("/", "Back to home") : ""}
-      <div class="head"><div><h1>${client ? esc(client) : "Jobs"}</h1><p class="soft" style="margin:6px 0 0">${client ? `${live.length} live job${live.length === 1 ? "" : "s"}. Figures to date.` : `${h.jobs.length} live, ${h.finished.length} finished. Figures to date.`}</p></div>
-        <div class="seg" role="group" aria-label="Group jobs"><button type="button" class="${view === "client" ? "active" : ""}" data-view="client">By client</button><button type="button" class="${view === "all" ? "active" : ""}" data-view="all">All jobs</button></div></div>
-      <div class="chips"><button type="button" class="chip ${risk ? "" : "active"}" data-chip="all">All live jobs</button><button type="button" class="chip ${risk ? "active" : ""}" data-chip="risk">Watch and over budget</button>${view === "client" && groups.some((g) => g.jobs.length !== 1) ? `<button type="button" class="chip" data-toggle-all style="margin-left:auto">${risk ? "Close all" : "Open all"}</button>` : ""}</div>
-      ${view === "client"
-        ? `<section class="main-col">${groups.length ? groups.map((g) => clientRow(g, { finished: true, open: risk || !!client })).join("") : `<div class="card empty">${risk ? "No job is at risk." : "No jobs."}</div>`}</section>`
-        : `<section class="main-col">${live.length ? live.map(jobCard).join("") : `<div class="card empty">${risk ? "No job is at risk." : "No live jobs."}</div>`}</section>
-      ${h.finished.length && !risk ? `<section><h2 style="margin-bottom:10px">Finished jobs</h2><div class="card list">${h.finished.map(finishedItem).join("")}</div></section>` : ""}`}`;
-    $$("[data-chip]").forEach((c) => c.addEventListener("click", () => go(c.dataset.chip === "risk" ? "/jobs?risk=1" : "/jobs")));
-    $$("[data-view]").forEach((b) => b.addEventListener("click", () => { try { localStorage.setItem("home.jobsView", b.dataset.view); } catch (_) { /* ignore */ } renderJobs(params); }));
-    const toggle = $("[data-toggle-all]");
-    if (toggle) {
-      const rows = () => $$("details.client-row");
-      const label = () => { toggle.textContent = rows().every((d) => d.open) ? "Close all" : "Open all"; };
-      toggle.addEventListener("click", () => { const open = !rows().every((d) => d.open); rows().forEach((d) => { d.open = open; }); label(); });
-      rows().forEach((d) => d.addEventListener("toggle", label));
-      label();
+    if (params.get("risk") === "1") {
+      const mine = h.jobs.filter((j) => j.status === "red" || j.status === "amber");
+      $("#app").innerHTML = `${backLink("/", "Back to home")}
+        <div class="head"><div><h1>Watch and over budget</h1><p class="soft" style="margin:6px 0 0">${mine.length} live job${mine.length === 1 ? "" : "s"}. Figures to date.</p></div></div>
+        <section class="main-col">${mine.length ? mine.map(jobCard).join("") : `<div class="card empty">No job is at risk.</div>`}</section>`;
+      return;
     }
+    const clients = clientTable(h);
+    const all = params.get("all") === "1", limit = all ? clients.length : 10;
+    $("#app").innerHTML = `
+      <div class="head"><div><h1>Jobs</h1><p class="soft" style="margin:6px 0 0">${h.jobs.length} live, ${h.finished.length} finished, across ${clients.length} client${clients.length === 1 ? "" : "s"}. Figures to date. A client opens its jobs; a heading sorts.</p></div></div>
+      <section class="card"><div id="clientTbl"></div>
+      ${clients.length > limit ? `<p style="margin:12px 0 0"><a href="/jobs?all=1" data-link class="see-all">Show all ${clients.length} clients</a></p>` : ""}</section>`;
+    bindClientTable($("#clientTbl"), clients, limit);
+  }
+  async function renderClient(name) {
+    const h = state.home || await loadHome();
+    const live = h.jobs.filter((j) => clientName(j.client) === name), done = (h.finished || []).filter((j) => clientName(j.client) === name);
+    const sum = (list, k) => list.reduce((acc, j) => acc + (j[k] || 0), 0);
+    const row = (j, isLive) => `<tr class="rowlink" data-href="${jobHref(j)}"><td><a href="${jobHref(j)}" data-link><b>${esc(j.name)}</b>${j.code ? ` <span class="small">${esc(j.code)}</span>` : ""}</a></td><td>${isLive ? pill(j) : `<span class="pill none">Finished</span>`}</td><td class="n">${eur(j.contract)}</td><td class="n">${eur(j.billed || 0)}</td><td class="n">${isLive ? eur(j.wih) : "—"}</td><td class="n">${eur(j.cost)}</td></tr>`;
+    const rows = [...live.map((j) => row(j, true)), ...done.map((j) => row(j, false))].join("");
+    const n = live.length + done.length;
+    $("#app").innerHTML = `${backLink("/jobs", "Back to jobs")}
+      <div class="head"><div><h1>${esc(name)}</h1><p class="soft" style="margin:6px 0 0">${n} job${n === 1 ? "" : "s"}, ${live.length} live. Contract value ${eur(sum([...live, ...done], "contract"))} · billed to date ${eur(sum([...live, ...done], "billed"))} · left to bill ${eur(sum(live, "wih"))} · cost so far ${eur(sum([...live, ...done], "cost"))}. Figures to date; a job opens its page.</p></div></div>
+      <section class="card"><div class="scroll-x"><table class="tbl"><thead><tr><th>Job</th><th>Status</th><th class="n">Contract</th><th class="n">Billed</th><th class="n">Left to bill</th><th class="n">Cost so far</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="6" class="empty">No jobs for this client.</td></tr>`}</tbody></table></div></section>`;
+    bindRowLinks($("#app"));
   }
 
   // the "Left to bill" tile's list: every live job with its contract, what is billed and what is left, part billed first, the totals the tile shows
@@ -444,7 +476,7 @@
   function cameFrom() { return hist.from[hist.idx] || null; }
   function backWords(path) {
     const p = path.replace(/\?.*$/, "");
-    return p === "/" ? "Back to home" : p === "/jobs" ? "Back to jobs" : p.startsWith("/job/") ? "Back to the job" : p === "/overheads" ? "Back to overheads"
+    return p === "/" ? "Back to home" : p === "/jobs" ? "Back to jobs" : p.startsWith("/job/") ? "Back to the job" : p.startsWith("/client/") ? "Back to the client" : p === "/overheads" ? "Back to overheads"
       : p === "/inbox" ? "Back to the inbox" : p === "/invoices" ? "Back to the invoices" : p === "/search" ? "Back to search" : "Back";
   }
   function backLink(parent, parentLabel) {
@@ -462,13 +494,14 @@
   async function route() {
     const path = location.pathname.replace(/\/+$/, "") || "/";
     const params = new URLSearchParams(location.search);
-    const nav = path === "/" ? "home" : path.startsWith("/job") ? "jobs" : path.startsWith("/overheads") ? "overheads" : path.startsWith("/inbox") ? "inbox" : "";
+    const nav = path === "/" ? "home" : path.startsWith("/job") || path.startsWith("/client/") ? "jobs" : path.startsWith("/overheads") ? "overheads" : path.startsWith("/inbox") ? "inbox" : "";
     $$("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === nav));
     window.scrollTo({ top: 0 });
     try {
       if (path === "/") await renderHome();
       else if (path === "/jobs") await renderJobs(params);
       else if (path.startsWith("/job/")) await renderJob(decodeURIComponent(path.slice(5)));
+      else if (path.startsWith("/client/")) await renderClient(decodeURIComponent(path.slice(8)));
       else if (path === "/overheads") await renderOverheads();
       else if (path === "/inbox") await renderInbox();
       else if (path === "/invoices") await renderInvoices(params);

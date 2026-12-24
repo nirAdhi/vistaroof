@@ -367,11 +367,12 @@ def index():
 
 @app.get("/jobs")
 @app.get("/job/{ref}")
+@app.get("/client/{name}")
 @app.get("/overheads")
 @app.get("/inbox")
 @app.get("/invoices")
 @app.get("/search")
-def home_views(ref: str | None = None):
+def home_views(ref: str | None = None, name: str | None = None):
     """The client view's pages, one script: the path says which (home.js)."""
     return _page("home.html")
 
