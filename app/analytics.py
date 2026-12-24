@@ -146,7 +146,8 @@ def _money_build(mine: list[dict[str, Any]], date_from: str | None, date_to: str
     for d in mine:
         if d.get("model") in jobs.SHEET_MODELS and not d.get("project"):
             continue  # the workbook's own sheets (the Retention sheet itself) are not documents of a job
-        if ({"statement_not_invoice", "figure_outlier", "figure_huge"} & set(d.get("flags") or [])) and d.get("treatment") in MONEY_TREATMENTS:
+        if (d.get("not_trading") or ({"statement_not_invoice", "figure_outlier", "figure_huge"} & set(d.get("flags") or []))) and d.get("treatment") in MONEY_TREATMENTS:
+            # marked by hand as not a trading cost (a property bought at auction): on file, in the lists, in no total
             d = {**d, "treatment": "none", "sign": 0}  # a statement adds nothing, positive or negative, whatever else was written on its row; a figure ten times the supplier's usual, or over a million, waits to be looked at
         record = d.get("model") in jobs.SHEET_MODELS and d.get("treatment") not in MONEY_TREATMENTS and bool(d.get("project"))  # a job's workbook row that counts nothing
         paper = d.get("treatment") not in MONEY_TREATMENTS and not record  # a document with no money in it: a delivery note, a certificate, a note
@@ -300,6 +301,8 @@ def _flags(d: dict[str, Any]) -> list[str]:
     """The document's flags, plus ``vat_odd`` when its net and total imply a VAT rate that is not an Irish one
     (net 250, total 375 = 50%: the reader misread one of the two)."""
     flags = list(d.get("flags") or [])
+    if d.get("not_trading") and "not_trading" not in flags:
+        flags.append("not_trading")  # marked by hand as not a trading cost: the row shows it, the totals leave it out
     if "reverse_charge" in flags:
         return [f for f in flags if f not in ("vat_unknown", "vat_odd")]  # no VAT on it by law: nothing to doubt
     net, total = d.get("net_excl") if d.get("net_excl") is not None else d.get("net_amount"), d.get("total")

@@ -246,8 +246,8 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
     th = thresholds()
     live, finished = _cards(docs, unread, today, th)
     month_from = today.replace(day=1).isoformat()
-    month = invoices(docs, month_from, today.isoformat())  # the same query the tile's list runs: one figure, one list
-    spent, spent_over = month["total"], month["overheads"]
+    month = invoices(docs, month_from, today.isoformat(), everything=True)  # the same query the tile's list runs: everything spent, one figure, one list
+    spent, spent_over, spent_not = month["total"], month["overheads"], month["not_on_job"]
     period_rows = analytics.clients(docs, date_from, date_to)
     groups: dict[str, dict[str, Any]] = {}
     for c in period_rows:
@@ -270,7 +270,8 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
             "work_in_hand": _r(sum(j["wih"] or 0 for j in live)), "live_jobs": len(live),
             "left_to_bill": {"total": _r(sum(j["wih"] or 0 for j in live)), "part_billed": _r(sum(j["wih"] or 0 for j in part_billed)), "part_billed_jobs": len(part_billed),
                              "not_started": _r(sum(j["wih"] or 0 for j in not_started)), "not_started_jobs": len(not_started)},
-            "spent_month": _r(spent), "spent_month_jobs": _r(spent - spent_over), "spent_month_overheads": _r(spent_over), "month_from": month_from,
+            "spent_month": _r(spent), "spent_month_jobs": _r(spent - spent_over - spent_not), "spent_month_overheads": _r(spent_over),
+            "spent_month_not_on_job": _r(spent_not), "month_from": month_from,  # the three parts add up to the tile: everything spent
             "at_risk": by_status["red"], "watch": by_status["amber"],
             "check": by_status["check"],  # a confirmed problem is never one resting on a name alone
             "by_status": by_status, "labels": LABELS,
@@ -404,7 +405,8 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
 
 
 def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, job: str | None = None, supplier: str | None = None,
-             group: str | None = None, overheads_only: bool = False, waiting: bool = False, unplaced: bool = False, bucket: bool = False) -> dict[str, Any]:
+             group: str | None = None, overheads_only: bool = False, waiting: bool = False, unplaced: bool = False, bucket: bool = False,
+             everything: bool = False) -> dict[str, Any]:
     """Every supplier invoice that counts as a cost within the dates, by the ledger's own rules (``analytics._money``:
     a duplicate by number dropped, a statement or a flagged figure counting nothing, a credit note the other way, an
     invoice over several sites as its parts, the net as the ledger takes it), across every job, every client's "not yet
@@ -414,7 +416,10 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
     (the costs on no job) waits for a person to set the job and counts nowhere until then: left out unless ``waiting``
     asks for those alone (the "Costs not on a job" tile's main figure, the full ledger's "costs not on a job" row
     without its overheads). ``bucket`` asks for the costs whose client is known and job is not (every client's "not
-    yet on a job" bucket, the tile's second line); ``unplaced`` for both together."""
+    yet on a job" bucket, the tile's second line); ``unplaced`` for both together; ``everything`` for all of it at once, the
+    costs on no job included (the "Spent this month" tile: everything spent). Each row carries its ``kind`` (job,
+    overhead, bucket, waiting) and the result the part ``not_on_job`` (the buckets and the costs on no job, overheads
+    apart) beside ``overheads`` and ``jobs``, the three adding up to ``total``."""
     prepared = analytics.with_vat(docs, "excl")
     job_dir, per_job = analytics._docs_by_job(prepared)
     names = {j["name"] for j in job_dir.values()}
@@ -433,7 +438,7 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
         for r in rows:
             if r["group"] not in analytics.COST_GROUPS:
                 continue
-            if name == jobs.NO_PROJECT and (r.get("category") != "overhead") != (waiting or unplaced):
+            if name == jobs.NO_PROJECT and not everything and (r.get("category") != "overhead") != (waiting or unplaced):
                 continue  # on no job: an overhead is filed and counts; anything else waits for a person and counts nowhere
             if overheads_only and r.get("category") != "overhead":
                 continue
@@ -450,10 +455,20 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
         out.append({"id": r["id"], "date": r.get("date"), "supplier": r.get("counterparty") or "(supplier not read)",
                     "what": what_for(by_id.get(r["id"], {}), lines.get(r["id"], [])), "amount": r.get("net_amount"), "web_link": r.get("web_link"),
                     "number": r.get("document_number"), "job": _short_name(name) if on_job else None, "job_ref": jobs.ref_from(name) if on_job else None,
-                    "client": jobs.bucket_client(name), "part": r.get("part")})
+                    "client": jobs.bucket_client(name), "part": r.get("part"), "kind": _row_kind(name, r, on_job)})
     total = sum(r["amount"] or 0 for r in out)
     over = sum(r.get("net_amount") or 0 for _n, r in picked if r.get("category") == "overhead")
-    return {"rows": out, "count": len(out), "total": _r(total), "overheads": _r(over), "jobs": _r(total - over)}
+    not_on = sum(r.get("net_amount") or 0 for n, r in picked if r.get("category") != "overhead" and (n == jobs.NO_PROJECT or jobs.bucket_client(n)))
+    return {"rows": out, "count": len(out), "total": _r(total), "overheads": _r(over), "not_on_job": _r(not_on), "jobs": _r(total - over - not_on)}
+
+
+def _row_kind(name: str, r: dict[str, Any], on_job: bool) -> str:
+    """What an invoice row is on: a job, an overhead, a client's bucket (client known, job not) or waiting (no job, no client)."""
+    if on_job:
+        return "job"
+    if r.get("category") == "overhead":
+        return "overhead"
+    return "bucket" if jobs.bucket_client(name) else "waiting"
 
 
 def invoices_explain(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None) -> list[dict[str, Any]]:
@@ -479,7 +494,9 @@ def invoices_explain(docs: list[dict[str, Any]], date_from: str | None, date_to:
             continue
         p = by_id.get(d["id"]) or {}
         flags = set(p.get("flags") or [])
-        if d["id"] in waiting_ids:
+        if p.get("not_trading"):
+            why = "marked by hand as not a trading cost: counts nowhere"
+        elif d["id"] in waiting_ids:
             why = "names no job and no client: waiting for a person to set the job, counted nowhere until then"
         elif d["id"] in marked:
             why = f"the same {'number' if 'duplicate_number' in (marked[d['id']].get('flags') or []) else 'file'} as document #{marked[d['id']]['duplicate_of']}: counted once"
@@ -560,8 +577,8 @@ def _inbox_build(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             placed[(jobs.canon_supplier(d["counterparty"]), jobs.canon_client((cj or {}).get("client")))][d["project"]] += 1
     items: list[dict[str, Any]] = []
     for d in docs:
-        if d.get("model") in jobs.SHEET_MODELS or d.get("treatment") != "expense" or d.get("duplicate_of") or d.get("category") == "overhead":
-            continue
+        if d.get("model") in jobs.SHEET_MODELS or d.get("treatment") != "expense" or d.get("duplicate_of") or d.get("category") == "overhead" or d.get("not_trading"):
+            continue  # a document marked by hand as not a trading cost is decided: nothing to ask
         flags = d.get("flags") or []
         linked = d.get("project") in names
         client = jobs.canon_client(d.get("client")) if d.get("client") else None

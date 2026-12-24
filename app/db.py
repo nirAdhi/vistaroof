@@ -199,6 +199,7 @@ _MIGRATIONS = {
                   ("project_read", "TEXT"),  # the site the reader itself named, kept when app/jobs.py writes the job's name into project
                   ("client", "TEXT"),
                   ("split_note", "TEXT"),
+                  ("not_trading", "INTEGER NOT NULL DEFAULT 0"),  # set by hand: not a trading cost (a property bought at auction, a personal item): on file, counted in no total
                   # a file the reader could not take for the moment (5xx, rate limit): when it is due another try, and how many pauses so far
                   ("retry_after", "TEXT"), ("retry_count", "INTEGER NOT NULL DEFAULT 0"),
                   ("template", "TEXT"),  # the supplier template that read the document (templates/suppliers.yaml)
@@ -1021,6 +1022,7 @@ EDITABLE_FIELDS = {
     "doc_type", "direction", "counterparty", "counterparty_role", "document_number", "issue_date", "due_date",
     "currency", "subtotal", "vat_amount", "total", "amount_paid", "payment_status", "category", "project", "summary", "client",
     "duplicate_of",  # set by hand: this document doubles another (counted once); null by hand: it is its own invoice, whatever the rule says
+    "not_trading",  # set by hand: not a trading cost, counted in no total; cleared by hand: counts again
 }
 
 
@@ -1171,7 +1173,7 @@ def all_done_documents() -> list[dict[str, Any]]:
             """SELECT id, source_ref, source_id, name, folder, web_link, doc_type, direction, treatment, sign, counterparty,
                       counterparty_role, document_number, issue_date, due_date, currency, subtotal, vat_amount, total,
                       net_amount, amount_paid, payment_status, category, project, summary, confidence, flags, modified_at,
-                      model, duplicate_of, overridden, text_refs, site_split, project_read, client, size, overhead_group, split_note,
+                      model, duplicate_of, overridden, text_refs, site_split, project_read, client, size, overhead_group, split_note, not_trading,
                       CASE WHEN model IN ('jobtable', 'jobsheet') THEN raw END AS raw
                FROM documents WHERE status='done'"""
         ).fetchall()  # raw only for the workbook rows (small: the parsed row), where the job's contract and margin live

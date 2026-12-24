@@ -71,7 +71,8 @@ def test_spent_this_month_counts_by_the_ledger_rules_and_explains_what_it_leaves
     jobs.refresh()
     h = admin.get("/api/home").json()
     inv = admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&explain=1").json()
-    assert h["tiles"]["spent_month"] == 800 == inv["total"] and inv["count"] == 2 and [r["amount"] for r in inv["rows"]] == [-200.0, 1000.0]
+    assert h["tiles"]["spent_month"] == 800 + 700 and h["tiles"]["spent_month_not_on_job"] == 700  # everything spent: the one waiting for a job is the tile's third part
+    assert inv["total"] == 800 and inv["count"] == 2 and [r["amount"] for r in inv["rows"]] == [-200.0, 1000.0]
     left = {x["id"]: (x["old_amount"], x["new_amount"], x["why"]) for x in inv["left_out"]}
     assert set(left) == {twin, nowhere} and left[twin][:2] == (1000.0, None) and "same number as document" in left[twin][2]
     assert left[nowhere] == (700.0, None, "names no job and no client: waiting for a person to set the job, counted nowhere until then")
@@ -141,12 +142,15 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
     h = admin.get("/api/home").json()
     t = h["tiles"]
     assert t["live_jobs"] == 2 and t["work_in_hand"] == 80000 + 100000  # Oak Drive 80,000 still to bill, Elm Court 100,000; Old Yard is finished
-    assert t["spent_month"] == 42000 + 500 + 9000 and t["spent_month_overheads"] == 500 and t["spent_month_jobs"] == 42000 + 9000  # the ambiguous one waits, counted nowhere
+    assert t["spent_month"] == 42000 + 500 + 9000 + 1500 and t["spent_month_overheads"] == 500 and t["spent_month_jobs"] == 42000 and t["spent_month_not_on_job"] == 9000 + 1500  # the bucket and the ambiguous one: the third part, not on a job yet
     assert t["at_risk"] == 1 and t["decisions"] == 2 and h["inbox_count"] == 2
     # the tile's list is the tile's own query: the rows add up to the figure, overheads apart
     month = admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}").json()
-    assert month["total"] == t["spent_month"] and month["overheads"] == t["spent_month_overheads"] and month["jobs"] == t["spent_month_jobs"] and month["count"] == 4
-    assert round(sum(r["amount"] for r in month["rows"]), 2) == t["spent_month"] and [r["job"] for r in month["rows"]].count(None) == 2  # the bucket, the overhead
+    assert month["total"] == 42000 + 500 + 9000 and month["overheads"] == 500 and month["jobs"] == 42000 and month["not_on_job"] == 9000 and month["count"] == 4
+    assert round(sum(r["amount"] for r in month["rows"]), 2) == month["total"] and [r["job"] for r in month["rows"]].count(None) == 2  # the bucket, the overhead
+    every = admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&everything=1").json()  # the tile's own list: everything spent
+    assert (every["total"], every["jobs"], every["overheads"], every["not_on_job"], every["count"]) == (t["spent_month"], t["spent_month_jobs"], t["spent_month_overheads"], t["spent_month_not_on_job"], 5)
+    assert {r["kind"] for r in every["rows"]} == {"job", "overhead", "bucket", "waiting"} and round(sum(r["amount"] for r in every["rows"]), 2) == t["spent_month"]
     assert [(x["id"], x["old_amount"]) for x in admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&explain=1").json()["left_out"]] == [(scaffold, 1500.0)]
     assert admin.get(f"/api/home/invoices?from={this_month}-01&overheads=1").json()["total"] == 500 and admin.get("/api/home/invoices?group=Vehicles%20%26%20fuel").json()["count"] == 2
     assert admin.get("/api/home/invoices?supplier=Scaffold%20Hire").json()["total"] == 2000  # the ambiguous 1,500 waits
@@ -327,7 +331,7 @@ def test_live_or_finished_by_the_latest_sheet_and_the_recent_invoices_with_the_b
 def test_invoices_with_no_job_reference_wait_for_a_person_and_count_nowhere(admin, fresh_db):
     """An invoice that names no job and no client is not guessed onto a job: it sits in its own group of the inbox
     ("Waiting for <the owner>", count and total), with no job suggested, and counts in no job's costs, no overhead and
-    no tile until a person sets the job. An overhead is filed, not waiting. A job set by hand is never changed by the
+    no tile but the month's "not on a job yet" part until a person sets the job. An overhead is filed, not waiting. A job set by hand is never changed by the
     app, not by a reference found later in the text and not by a split."""
     year, this_month = date.today().year, date.today().strftime("%Y-%m")
     _record("C270", "Oak Drive 1.01 (job 270)", "Harbour Homes", year, 100000, 25)
@@ -344,7 +348,7 @@ def test_invoices_with_no_job_reference_wait_for_a_person_and_count_nowhere(admi
     assert items[w1]["question"] == f"Membrane Supplies invoice delivery a, 3 {date.today():%b %Y}. It names no job. Which job is it for?"
     assert items[w2]["kind"] == "waiting" and items[w2]["amount"] == -300 and items[w2]["question"].startswith("Gutter Parts credit note")
     h = admin.get("/api/home").json()
-    assert (h["tiles"]["spent_month"], h["tiles"]["spent_month_overheads"], h["tiles"]["decisions"]) == (1050, 50, 2)
+    assert (h["tiles"]["spent_month"], h["tiles"]["spent_month_overheads"], h["tiles"]["spent_month_not_on_job"], h["tiles"]["decisions"]) == (1050 + 400, 50, 400, 2)  # everything spent: the two waiting are the third part
     assert h["overheads"]["total"] == 50
     month = admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&explain=1").json()
     assert {r["id"] for r in month["rows"]} == {on_job, fuel}
@@ -439,8 +443,8 @@ def test_every_home_figure_matches_the_list_it_opens(admin, fresh_db):
     unplaced = admin.get("/api/home/invoices?unplaced=1").json()
     assert (t["not_on_job"]["count"] + t["not_on_job"]["bucket_count"], round(t["not_on_job"]["total"] + t["not_on_job"]["bucket_total"], 2)) == (unplaced["count"], unplaced["total"]) == (2, 1000.0)
     assert {(r["supplier"], r["client"]) for r in unplaced["rows"]} == {("Membrane Supplies", "Harbour Homes"), ("Gutter Parts", None)}
-    month = admin.get(f"/api/home/invoices?from={t['month_from']}&to={h['today']}").json()
-    assert t["spent_month"] == month["total"]
+    month = admin.get(f"/api/home/invoices?from={t['month_from']}&to={h['today']}&everything=1").json()
+    assert t["spent_month"] == month["total"] and round(t["spent_month_jobs"] + t["spent_month_overheads"] + t["spent_month_not_on_job"], 2) == month["total"]
     top = h["top_left_to_bill"]
     assert [j["full_name"] for j in top] == [j["full_name"] for j in sorted(live, key=lambda j: -j["wih"])][:5] and top[0]["wih"] == 80000
     rows = {c["client"]: c for c in h["clients"]}
@@ -485,3 +489,31 @@ def test_the_costs_not_on_a_job_tile_follows_the_period_and_agrees_with_the_ledg
     assert h["tiles"]["not_on_job"] == {"count": 2, "total": 700.0, "bucket_count": 2, "bucket_total": 1600.0} and h["inbox_count"] == 4
     ledger = next(pj for c in analytics.clients(db.all_done_documents(), None, None) for pj in c["jobs"] if pj["name"] == jobs.NO_PROJECT)
     assert round(ledger["expenses"] - ledger["overheads"], 2) == 700.0 and admin.get("/api/home/inbox").json()["count"] == 4
+
+
+def test_a_document_marked_not_a_trading_cost_counts_nowhere_until_the_mark_is_cleared(admin, fresh_db):
+    """A cost that is not the business trading (a property bought at auction) is marked by hand on any document: it
+    stays on file with its figures and counts in no total, not the job's cost, not the month, not the ledger, and
+    the admin's explain names it. The mark survives a sync (overridden). Cleared by hand, the document counts again."""
+    year, this_month = date.today().year, date.today().strftime("%Y-%m")
+    name = "Booth Row (job 301)"
+    _record("C301", name, "Harbour Homes", year, 100000, 25)
+    _invoice("C301 a.pdf", "Membrane Supplies", 1000, f"{this_month}-02")
+    auction = _invoice("C301 auction.pdf", "Auction House", 250000, f"{this_month}-03")
+    jobs.refresh()
+    assert home.invoices(db.cached_done_documents(), None, None, job=name)["total"] == 251000
+    r = admin.patch(f"/api/documents/{auction}", json={"not_trading": True})
+    assert r.status_code == 200 and (r.json()["not_trading"], r.json()["overridden"]) == (1, 1)
+    docs = db.cached_done_documents()
+    assert home.invoices(docs, None, None, job=name)["total"] == 1000
+    assert analytics.job_detail(docs, name, None, None)["all_time"]["expenses"] == 1000
+    h = admin.get("/api/home").json()
+    assert (h["tiles"]["spent_month"], h["tiles"]["spent_month_jobs"]) == (1000, 1000)
+    assert next(j for j in h["jobs"] if j["full_name"] == name)["cost"] == 1000
+    assert all(i["id"] != auction for i in admin.get("/api/home/inbox").json()["items"])  # decided by hand: nothing to ask
+    left = {x["id"]: x["why"] for x in admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&explain=1").json()["left_out"]}
+    assert left[auction] == "marked by hand as not a trading cost: counts nowhere"
+    row = db.get_document(auction)
+    assert (row["not_trading"], row["net_amount"], row["treatment"]) == (1, 250000, "expense")  # on file with its figures, counted nowhere
+    assert admin.patch(f"/api/documents/{auction}", json={"not_trading": False}).json()["not_trading"] == 0
+    assert home.invoices(db.cached_done_documents(), None, None, job=name)["total"] == 251000

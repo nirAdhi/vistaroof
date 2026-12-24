@@ -227,8 +227,8 @@
       <div class="head"><div><h1>${greeting()}${h.first_name ? `, ${esc(h.first_name)}` : ""}</h1><p class="soft" style="margin:6px 0 0">Your jobs at a glance, ${today()}</p></div>${periodHtml()}</div>
       <section class="tiles">
         <a class="tile" href="/jobs?view=billing" data-link><span class="label">Left to bill</span><span class="big">${compact(lb.total)}</span><span class="sub">${compact(lb.part_billed)} part billed · ${compact(lb.not_started)} not started billing</span></a>
-        <a class="tile" href="/invoices?from=${t.month_from}&to=${h.today}&title=${encodeURIComponent("Spent this month")}" data-link><span class="label">Spent this month</span><span class="big">${compact(t.spent_month)}</span><span class="sub">${compact(t.spent_month_jobs)} on jobs · ${compact(t.spent_month_overheads)} overheads</span></a>
-        <a class="tile ${t.at_risk ? "red" : ""}" href="/jobs?status=red" data-link><span class="label">Jobs at risk</span><span class="big">${t.at_risk}</span><span class="sub">${t.at_risk ? "confirmed over budget" : t.watch ? `none confirmed, ${t.watch} to watch` : "none confirmed"}</span></a>
+        <a class="tile" href="/invoices?from=${t.month_from}&to=${h.today}&everything=1&title=${encodeURIComponent("Spent this month")}" data-link><span class="label">Spent this month</span><span class="big">${compact(t.spent_month)}</span><span class="sub">${compact(t.spent_month_jobs)} on jobs · ${compact(t.spent_month_overheads)} overheads · ${compact(t.spent_month_not_on_job)} not on a job yet</span></a>
+        <a class="tile ${t.at_risk ? "red" : ""}" href="/jobs?status=red" data-link><span class="label">Jobs at risk</span><span class="big">${t.at_risk}</span><span class="sub">${t.at_risk ? "confirmed over budget" : ["none confirmed", t.check ? `${t.check} job${t.check === 1 ? "" : "s"} with costs to check` : "", t.watch ? `${t.watch} to watch` : ""].filter(Boolean).join(" · ")}</span></a>
         <div class="tile ${t.not_on_job.count ? "amber" : ""}">
           <a class="tile-link" href="/invoices?${periodQuery()}&waiting=1&title=${encodeURIComponent("Costs not on a job")}" data-link><span class="label">Costs not on a job</span><span class="big">${eur(t.not_on_job.total)}</span><span class="sub">${t.not_on_job.count} invoice${t.not_on_job.count === 1 ? "" : "s"} with no job and no client, ${periodWords()}</span></a>
           <a class="sub tile-line" href="/invoices?${periodQuery()}&bucket=1&title=${encodeURIComponent("Client known, job not yet")}" data-link>Client known, job not yet: <b>${eur(t.not_on_job.bucket_total)}</b> · ${t.not_on_job.bucket_count} invoice${t.not_on_job.bucket_count === 1 ? "" : "s"}</a>
@@ -403,7 +403,7 @@
     const q = new URLSearchParams();
     ["from", "to", "job", "supplier", "group"].forEach((k) => { if (params.get(k)) q.set(k, params.get(k)); });
     if (params.get("overheads") === "1") q.set("overheads", "1");
-    ["unplaced", "waiting", "bucket"].forEach((k) => { if (params.get(k) === "1") q.set(k, "1"); });
+    ["unplaced", "waiting", "bucket", "everything"].forEach((k) => { if (params.get(k) === "1") q.set(k, "1"); });
     const r = await api(`/api/home/invoices?${q}`);
     const title = params.get("title") || "Invoices";
     const spanWords = params.get("from") || params.get("to") ? ` from ${day(params.get("from"))} to ${day(params.get("to"))}` : "";
@@ -411,8 +411,8 @@
       : (params.get("overheads") === "1" || params.get("group")) ? ["/overheads", "Back to overheads"] : ["/", "Back to home"];
     $("#app").innerHTML = `
       ${backLink(parent[0], parent[1])}
-      <div class="head"><div><h1>${esc(title)}</h1><p class="soft" style="margin:6px 0 0">${r.count} invoice${r.count === 1 ? "" : "s"}${spanWords} · ${eur(r.total, true)}</p></div></div>
-      <section class="card">${invoiceRows(["unplaced", "waiting", "bucket"].some((k) => params.get(k) === "1") ? r.rows.map((i) => ({ ...i, job: i.client ? `${i.client} (no job yet)` : "No client" })) : r.rows, { showJob: !params.get("job") })}</section>`;
+      <div class="head"><div><h1>${esc(title)}</h1><p class="soft" style="margin:6px 0 0">${r.count} invoice${r.count === 1 ? "" : "s"}${spanWords} · ${eur(r.total, true)}${params.get("everything") === "1" ? ` · ${eur(r.jobs, true)} on jobs, ${eur(r.overheads, true)} overheads, ${eur(r.not_on_job, true)} not on a job yet` : ""}</p></div></div>
+      <section class="card">${invoiceRows(["unplaced", "waiting", "bucket", "everything"].some((k) => params.get(k) === "1") ? r.rows.map((i) => ({ ...i, job: i.job || (i.kind === "overhead" ? "Overhead" : i.client ? `${i.client} (no job yet)` : "No client") })) : r.rows, { showJob: !params.get("job") })}</section>`;
     bindDocs($("#app"));
   }
 
