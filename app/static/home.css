@@ -70,6 +70,10 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
 
 /* tiles */
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; }
+.tiles.two { grid-template-columns: repeat(2, 1fr); }
+.tiles.one { grid-template-columns: 1fr; }
+.group-head { margin: 4px 0 -4px; }
+.group-head h2 { margin: 0; }
 .tile { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; display: flex; flex-direction: column; gap: 6px; color: var(--ink); min-height: 44px; }
 .tile:hover { border-color: #C9D3E0; }
 .tile .tile-link { display: flex; flex-direction: column; gap: 6px; color: inherit; }
@@ -88,7 +92,7 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
 /* columns */
 .cols { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
 .main-col { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
-.side-col { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.side-col { flex: 1 1 360px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .legend { display: flex; gap: 14px; font-size: 13px; color: var(--soft); flex-wrap: wrap; }
 .status-strip { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 14px 20px; }
 .status-strip .strip-title { font-weight: 600; font-size: 14px; margin-right: 6px; }

@@ -240,14 +240,13 @@ def picker_jobs(live: list[dict[str, Any]], finished: list[dict[str, Any]], toda
 def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_from: str | None, date_to: str | None,
          user_name: str | None = None, today: date | None = None) -> dict[str, Any]:
     """The Home page: the four tiles, the live jobs (red → amber → green, then by cost), the inbox preview and the
-    overheads of the period by group. The period applies to the overheads and the invoice lists; the jobs' figures
-    are to date, as a status must be."""
+    overheads of the period by group. The period applies to the costs ("Spent", "Costs not on a job", the inbox, the
+    overheads and the invoice lists); the jobs' figures ("Left to bill", "Jobs at risk", the status counts, the
+    biggest amounts left to bill, the clients) are to date, as a status must be, whatever the period."""
     today = today or date.today()
     th = thresholds()
     live, finished = _cards(docs, unread, today, th)
-    month_from = today.replace(day=1).isoformat()
-    month = invoices(docs, month_from, today.isoformat(), everything=True)  # the same query the tile's list runs: everything spent, one figure, one list
-    spent, spent_over, spent_not = month["total"], month["overheads"], month["not_on_job"]
+    spent = invoices(docs, date_from, date_to, everything=True)  # the same query the tile's list runs: everything spent in the period, one figure, one list
     period_rows = analytics.clients(docs, date_from, date_to)
     groups: dict[str, dict[str, Any]] = {}
     for c in period_rows:
@@ -266,12 +265,12 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
     by_status = {s: sum(1 for j in live if j["status"] == s) for s in ORDER}  # every live job under one label: the counts add up to the live total
     return {
         "first_name": first or None, "today": today.isoformat(), "period": {"from": date_from, "to": date_to}, "thresholds": th,
+        "start_year": settings.get_int("read_from_year", 0) or None,  # the costs begin at this year (Admin → Settings): "All time" is all time from it
         "tiles": {
             "work_in_hand": _r(sum(j["wih"] or 0 for j in live)), "live_jobs": len(live),
             "left_to_bill": {"total": _r(sum(j["wih"] or 0 for j in live)), "part_billed": _r(sum(j["wih"] or 0 for j in part_billed)), "part_billed_jobs": len(part_billed),
                              "not_started": _r(sum(j["wih"] or 0 for j in not_started)), "not_started_jobs": len(not_started)},
-            "spent_month": _r(spent), "spent_month_jobs": _r(spent - spent_over - spent_not), "spent_month_overheads": _r(spent_over),
-            "spent_month_not_on_job": _r(spent_not), "month_from": month_from,  # the three parts add up to the tile: everything spent
+            "spent": spent["total"], "spent_jobs": spent["jobs"], "spent_overheads": spent["overheads"], "spent_not_on_job": spent["not_on_job"],  # the three parts add up to the tile: everything spent in the period
             "at_risk": by_status["red"], "watch": by_status["amber"],
             "check": by_status["check"],  # a confirmed problem is never one resting on a name alone
             "by_status": by_status, "labels": LABELS,

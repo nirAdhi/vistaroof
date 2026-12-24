@@ -69,9 +69,9 @@ def test_spent_this_month_counts_by_the_ledger_rules_and_explains_what_it_leaves
     _invoice("C150 statement.pdf", "Membrane Supplies", 5000, f"{this_month}-05", flags=["statement_not_invoice"])
     nowhere = _invoice("delivery.pdf", "Membrane Supplies", 700, f"{this_month}-06")  # names no job: waits for a person, counts nowhere
     jobs.refresh()
-    h = admin.get("/api/home").json()
+    h = admin.get(f"/api/home?from={this_month}-01&to={date.today().isoformat()}").json()
     inv = admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&explain=1").json()
-    assert h["tiles"]["spent_month"] == 800 + 700 and h["tiles"]["spent_month_not_on_job"] == 700  # everything spent: the one waiting for a job is the tile's third part
+    assert h["tiles"]["spent"] == 800 + 700 and h["tiles"]["spent_not_on_job"] == 700  # everything spent: the one waiting for a job is the tile's third part
     assert inv["total"] == 800 and inv["count"] == 2 and [r["amount"] for r in inv["rows"]] == [-200.0, 1000.0]
     left = {x["id"]: (x["old_amount"], x["new_amount"], x["why"]) for x in inv["left_out"]}
     assert set(left) == {twin, nowhere} and left[twin][:2] == (1000.0, None) and "same number as document" in left[twin][2]
@@ -142,15 +142,16 @@ def test_home_tiles_job_cards_inbox_search_and_the_report(admin, fresh_db):
     h = admin.get("/api/home").json()
     t = h["tiles"]
     assert t["live_jobs"] == 2 and t["work_in_hand"] == 80000 + 100000  # Oak Drive 80,000 still to bill, Elm Court 100,000; Old Yard is finished
-    assert t["spent_month"] == 42000 + 500 + 9000 + 1500 and t["spent_month_overheads"] == 500 and t["spent_month_jobs"] == 42000 and t["spent_month_not_on_job"] == 9000 + 1500  # the bucket and the ambiguous one: the third part, not on a job yet
+    tm = admin.get(f"/api/home?from={this_month}-01&to={date.today().isoformat()}").json()["tiles"]  # "Spent" follows the period: this month
+    assert tm["spent"] == 42000 + 500 + 9000 + 1500 and tm["spent_overheads"] == 500 and tm["spent_jobs"] == 42000 and tm["spent_not_on_job"] == 9000 + 1500  # the bucket and the ambiguous one: the third part, not on a job yet
     assert t["at_risk"] == 1 and t["decisions"] == 2 and h["inbox_count"] == 2
     # the tile's list is the tile's own query: the rows add up to the figure, overheads apart
     month = admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}").json()
     assert month["total"] == 42000 + 500 + 9000 and month["overheads"] == 500 and month["jobs"] == 42000 and month["not_on_job"] == 9000 and month["count"] == 4
     assert round(sum(r["amount"] for r in month["rows"]), 2) == month["total"] and [r["job"] for r in month["rows"]].count(None) == 2  # the bucket, the overhead
     every = admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&everything=1").json()  # the tile's own list: everything spent
-    assert (every["total"], every["jobs"], every["overheads"], every["not_on_job"], every["count"]) == (t["spent_month"], t["spent_month_jobs"], t["spent_month_overheads"], t["spent_month_not_on_job"], 5)
-    assert {r["kind"] for r in every["rows"]} == {"job", "overhead", "bucket", "waiting"} and round(sum(r["amount"] for r in every["rows"]), 2) == t["spent_month"]
+    assert (every["total"], every["jobs"], every["overheads"], every["not_on_job"], every["count"]) == (tm["spent"], tm["spent_jobs"], tm["spent_overheads"], tm["spent_not_on_job"], 5)
+    assert {r["kind"] for r in every["rows"]} == {"job", "overhead", "bucket", "waiting"} and round(sum(r["amount"] for r in every["rows"]), 2) == tm["spent"]
     assert [(x["id"], x["old_amount"]) for x in admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&explain=1").json()["left_out"]] == [(scaffold, 1500.0)]
     assert admin.get(f"/api/home/invoices?from={this_month}-01&overheads=1").json()["total"] == 500 and admin.get("/api/home/invoices?group=Vehicles%20%26%20fuel").json()["count"] == 2
     assert admin.get("/api/home/invoices?supplier=Scaffold%20Hire").json()["total"] == 2000  # the ambiguous 1,500 waits
@@ -348,7 +349,7 @@ def test_invoices_with_no_job_reference_wait_for_a_person_and_count_nowhere(admi
     assert items[w1]["question"] == f"Membrane Supplies invoice delivery a, 3 {date.today():%b %Y}. It names no job. Which job is it for?"
     assert items[w2]["kind"] == "waiting" and items[w2]["amount"] == -300 and items[w2]["question"].startswith("Gutter Parts credit note")
     h = admin.get("/api/home").json()
-    assert (h["tiles"]["spent_month"], h["tiles"]["spent_month_overheads"], h["tiles"]["spent_month_not_on_job"], h["tiles"]["decisions"]) == (1050 + 400, 50, 400, 2)  # everything spent: the two waiting are the third part
+    assert (h["tiles"]["spent"], h["tiles"]["spent_overheads"], h["tiles"]["spent_not_on_job"], h["tiles"]["decisions"]) == (1050 + 400, 50, 400, 2)  # everything spent: the two waiting are the third part
     assert h["overheads"]["total"] == 50
     month = admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&explain=1").json()
     assert {r["id"] for r in month["rows"]} == {on_job, fuel}
@@ -443,8 +444,8 @@ def test_every_home_figure_matches_the_list_it_opens(admin, fresh_db):
     unplaced = admin.get("/api/home/invoices?unplaced=1").json()
     assert (t["not_on_job"]["count"] + t["not_on_job"]["bucket_count"], round(t["not_on_job"]["total"] + t["not_on_job"]["bucket_total"], 2)) == (unplaced["count"], unplaced["total"]) == (2, 1000.0)
     assert {(r["supplier"], r["client"]) for r in unplaced["rows"]} == {("Membrane Supplies", "Harbour Homes"), ("Gutter Parts", None)}
-    month = admin.get(f"/api/home/invoices?from={t['month_from']}&to={h['today']}&everything=1").json()
-    assert t["spent_month"] == month["total"] and round(t["spent_month_jobs"] + t["spent_month_overheads"] + t["spent_month_not_on_job"], 2) == month["total"]
+    spent = admin.get("/api/home/invoices?everything=1").json()  # the tile's own period (none here: all time)
+    assert t["spent"] == spent["total"] and round(t["spent_jobs"] + t["spent_overheads"] + t["spent_not_on_job"], 2) == spent["total"]
     top = h["top_left_to_bill"]
     assert [j["full_name"] for j in top] == [j["full_name"] for j in sorted(live, key=lambda j: -j["wih"])][:5] and top[0]["wih"] == 80000
     rows = {c["client"]: c for c in h["clients"]}
@@ -508,7 +509,7 @@ def test_a_document_marked_not_a_trading_cost_counts_nowhere_until_the_mark_is_c
     assert home.invoices(docs, None, None, job=name)["total"] == 1000
     assert analytics.job_detail(docs, name, None, None)["all_time"]["expenses"] == 1000
     h = admin.get("/api/home").json()
-    assert (h["tiles"]["spent_month"], h["tiles"]["spent_month_jobs"]) == (1000, 1000)
+    assert (h["tiles"]["spent"], h["tiles"]["spent_jobs"]) == (1000, 1000)
     assert next(j for j in h["jobs"] if j["full_name"] == name)["cost"] == 1000
     assert all(i["id"] != auction for i in admin.get("/api/home/inbox").json()["items"])  # decided by hand: nothing to ask
     left = {x["id"]: x["why"] for x in admin.get(f"/api/home/invoices?from={this_month}-01&to={date.today().isoformat()}&explain=1").json()["left_out"]}
@@ -517,3 +518,51 @@ def test_a_document_marked_not_a_trading_cost_counts_nowhere_until_the_mark_is_c
     assert (row["not_trading"], row["net_amount"], row["treatment"]) == (1, 250000, "expense")  # on file with its figures, counted nowhere
     assert admin.patch(f"/api/documents/{auction}", json={"not_trading": False}).json()["not_trading"] == 0
     assert home.invoices(db.cached_done_documents(), None, None, job=name)["total"] == 251000
+
+
+def test_every_period_moves_the_cost_tiles_the_lists_and_the_badge_together_and_leaves_today_alone(admin, fresh_db):
+    """The Period selector changes the costs only: "Spent" (its three parts) equals the list it opens, "Costs not on
+    a job" its lists, and the badge the inbox's count, for this month, the last 12 months, all time and chosen dates;
+    "Left to bill", "Jobs at risk", the status counts, the biggest amounts left to bill and the clients are the same
+    whatever the period. "All time" begins at the start year in Admin, which the page names."""
+    today = date.today()
+    year, this_month = today.year, today.strftime("%Y-%m")
+    name = "Booth Row (job 301)"
+    _record("C301", name, "Harbour Homes", year, 100000, 25)
+    _billed(name, f"{year - 1}-11", 30000)
+    ago = lambda days: (today - timedelta(days=days)).isoformat()  # noqa: E731
+    _invoice("C301 a.pdf", "Membrane Supplies", 1000, f"{this_month}-01")  # this month
+    _invoice("C301 b.pdf", "Membrane Supplies", 2000, ago(200))  # within the last 12 months
+    _invoice("C301 c.pdf", "Membrane Supplies", 4000, ago(400))  # before them
+    _invoice("C301 d.pdf", "Membrane Supplies", 1500, f"{year - 3}-06-01")  # years ago
+    _invoice("delivery a.pdf", "Gutter Parts", 700, f"{this_month}-01")  # no job, no client: waiting
+    _invoice("delivery b.pdf", "Gutter Parts", 300, ago(400))
+    bucket = _invoice("delivery c.pdf", "Membrane Supplies", 500, ago(200))  # client known, job not
+    assert admin.patch(f"/api/documents/{bucket}", json={"client": "Harbour Homes"}).status_code == 200
+    jobs.refresh()
+    periods = {"month": (f"{this_month}-01", today.isoformat()), "last12": (ago(365), today.isoformat()), "all": (None, None), "custom": (ago(401), today.isoformat())}
+    expected = {"month": (1700, 1000, 0, 700), "last12": (4200, 3000, 0, 1200), "all": (10000, 8500, 0, 1500), "custom": (8500, 7000, 0, 1500)}
+    todays = []
+    for key, (f, t) in periods.items():
+        q = "&".join(p for p in (f"from={f}" if f else "", f"to={t}" if t else "") if p)
+        h = admin.get(f"/api/home?{q}").json()
+        tiles = h["tiles"]
+        assert (tiles["spent"], tiles["spent_jobs"], tiles["spent_overheads"], tiles["spent_not_on_job"]) == expected[key], key
+        every = admin.get(f"/api/home/invoices?{q}&everything=1").json()
+        assert (every["total"], every["jobs"], every["overheads"], every["not_on_job"]) == expected[key] and round(sum(r["amount"] for r in every["rows"]), 2) == every["total"], key
+        waiting = admin.get(f"/api/home/invoices?{q}&waiting=1").json()
+        in_bucket = admin.get(f"/api/home/invoices?{q}&bucket=1").json()
+        assert (tiles["not_on_job"]["total"], tiles["not_on_job"]["count"]) == (waiting["total"], waiting["count"]), key
+        assert (tiles["not_on_job"]["bucket_total"], tiles["not_on_job"]["bucket_count"]) == (in_bucket["total"], in_bucket["count"]), key
+        assert tiles["not_on_job"]["total"] + tiles["not_on_job"]["bucket_total"] == tiles["spent_not_on_job"], key
+        inbox = admin.get(f"/api/home/inbox?{q}").json()
+        assert h["inbox_count"] == tiles["decisions"] == inbox["count"] == waiting["count"] + in_bucket["count"] == len(h["inbox"]), key
+        todays.append((tiles["left_to_bill"], tiles["at_risk"], tiles["watch"], tiles["check"], tiles["by_status"], h["top_left_to_bill"], h["clients"], [j["full_name"] for j in h["jobs"]]))
+    assert all(t == todays[0] for t in todays) and todays[0][0]["total"] == 70000 and todays[0][5][0]["wih"] == 70000
+    assert h["start_year"] is None
+    try:  # the start year in Admin: the costs begin there, and the page names it for "All time"
+        assert admin.put("/api/admin/settings", json={"read_from_year": year - 2}).status_code == 200
+        h = admin.get("/api/home").json()
+        assert h["start_year"] == year - 2 and h["tiles"]["spent"] == 10000 - 1500 == admin.get("/api/home/invoices?everything=1").json()["total"]
+    finally:
+        admin.put("/api/admin/settings", json={"read_from_year": 0})

@@ -55,17 +55,20 @@
   }
   function periodRange(p) {
     const now = new Date();
+    if (p.preset === "month") return { from: `${iso(now).slice(0, 7)}-01`, to: iso(now) };
     if (p.preset === "ytd") return { from: `${now.getFullYear()}-01-01`, to: iso(now) };
     if (p.preset === "lastyear") return { from: `${now.getFullYear() - 1}-01-01`, to: `${now.getFullYear() - 1}-12-31` };
     if (p.preset === "all") return { from: null, to: null };
     if (p.preset === "custom") return { from: p.from || null, to: p.to || null };
     const d = new Date(now); d.setDate(d.getDate() - 365); return { from: iso(d), to: iso(now) };
   }
-  const periodWords = () => ({ last12: "last 12 months", ytd: "this year", lastyear: "last year", all: "all time", custom: "the period chosen" })[state.period.preset];
+  const startYear = () => (state.home && state.home.start_year) || (state.config && state.config.read_from_year) || 0;  // the costs begin at this year (Admin → Settings)
+  const allTimeWords = () => startYear() ? `all time (from ${startYear()})` : "all time";
+  const periodWords = () => ({ month: "this month", last12: "last 12 months", ytd: "this year", lastyear: "last year", all: allTimeWords(), custom: "the period chosen" })[state.period.preset];
   function periodHtml() {
     const r = periodRange(state.period);
     return `<div class="period"><span>Period</span>
-      <select id="periodPreset" aria-label="Period">${["last12|Last 12 months", "ytd|This year", "lastyear|Last year", "all|All time", "custom|Choose dates"].map((o) => { const [v, l] = o.split("|"); return `<option value="${v}" ${state.period.preset === v ? "selected" : ""}>${l}</option>`; }).join("")}</select>
+      <select id="periodPreset" aria-label="Period">${["month|This month", "last12|Last 12 months", "ytd|This year", "lastyear|Last year", `all|All time${startYear() ? ` (from ${startYear()})` : ""}`, "custom|Choose dates"].map((o) => { const [v, l] = o.split("|"); return `<option value="${v}" ${state.period.preset === v ? "selected" : ""}>${l}</option>`; }).join("")}</select>
       <input type="date" id="periodFrom" value="${r.from || ""}" aria-label="From" ${state.period.preset === "custom" ? "" : "hidden"}>
       <input type="date" id="periodTo" value="${r.to || ""}" aria-label="To" ${state.period.preset === "custom" ? "" : "hidden"}></div>`;
   }
@@ -224,19 +227,15 @@
     const counts = STATUS_ORDER.filter((s) => t.by_status[s]).map((s) => `<a class="scount" href="/jobs?status=${s}" data-link><i class="dot ${s}"></i>${esc(t.labels[s])} <b>${t.by_status[s]}</b></a>`).join("");
     const app = $("#app");
     app.innerHTML = `
-      <div class="head"><div><h1>${greeting()}${h.first_name ? `, ${esc(h.first_name)}` : ""}</h1><p class="soft" style="margin:6px 0 0">Your jobs at a glance, ${today()}</p></div>${periodHtml()}</div>
-      <section class="tiles">
-        <a class="tile" href="/jobs?view=billing" data-link><span class="label">Left to bill</span><span class="big">${compact(lb.total)}</span><span class="sub">${compact(lb.part_billed)} part billed · ${compact(lb.not_started)} not started billing</span></a>
-        <a class="tile" href="/invoices?from=${t.month_from}&to=${h.today}&everything=1&title=${encodeURIComponent("Spent this month")}" data-link><span class="label">Spent this month</span><span class="big">${compact(t.spent_month)}</span><span class="sub">${compact(t.spent_month_jobs)} on jobs · ${compact(t.spent_month_overheads)} overheads · ${compact(t.spent_month_not_on_job)} not on a job yet</span></a>
-        <a class="tile ${t.at_risk ? "red" : ""}" href="/jobs?status=red" data-link><span class="label">Jobs at risk</span><span class="big">${t.at_risk}</span><span class="sub">${t.at_risk ? "confirmed over budget" : ["none confirmed", t.check ? `${t.check} job${t.check === 1 ? "" : "s"} with costs to check` : "", t.watch ? `${t.watch} to watch` : ""].filter(Boolean).join(" · ")}</span></a>
-        <div class="tile ${t.not_on_job.count ? "amber" : ""}">
-          <a class="tile-link" href="/invoices?${periodQuery()}&waiting=1&title=${encodeURIComponent("Costs not on a job")}" data-link><span class="label">Costs not on a job</span><span class="big">${eur(t.not_on_job.total)}</span><span class="sub">${t.not_on_job.count} invoice${t.not_on_job.count === 1 ? "" : "s"} with no job and no client, ${periodWords()}</span></a>
-          <a class="sub tile-line" href="/invoices?${periodQuery()}&bucket=1&title=${encodeURIComponent("Client known, job not yet")}" data-link>Client known, job not yet: <b>${eur(t.not_on_job.bucket_total)}</b> · ${t.not_on_job.bucket_count} invoice${t.not_on_job.bucket_count === 1 ? "" : "s"}</a>
-        </div>
-      </section>
-      <section class="card status-strip"><span class="strip-title">${h.jobs.length} live job${h.jobs.length === 1 ? "" : "s"}</span>${counts || `<span class="small soft">No live jobs.</span>`}</section>
+      <div class="head"><div><h1>${greeting()}${h.first_name ? `, ${esc(h.first_name)}` : ""}</h1><p class="soft" style="margin:6px 0 0">Your jobs at a glance, ${today()}</p></div></div>
       <div class="cols">
         <section class="main-col">
+      <div class="row group-head"><h2>Today</h2><span class="small soft">The jobs as they stand. The period does not change these.</span></div>
+      <section class="tiles two">
+        <a class="tile" href="/jobs?view=billing" data-link><span class="label">Left to bill</span><span class="big">${compact(lb.total)}</span><span class="sub">${compact(lb.part_billed)} part billed · ${compact(lb.not_started)} not started billing</span></a>
+        <a class="tile ${t.at_risk ? "red" : ""}" href="/jobs?status=red" data-link><span class="label">Jobs at risk</span><span class="big">${t.at_risk}</span><span class="sub">${t.at_risk ? "confirmed over budget" : ["none confirmed", t.check ? `${t.check} job${t.check === 1 ? "" : "s"} with costs to check` : "", t.watch ? `${t.watch} to watch` : ""].filter(Boolean).join(" · ")}</span></a>
+      </section>
+      <section class="card status-strip"><span class="strip-title">${h.jobs.length} live job${h.jobs.length === 1 ? "" : "s"}</span>${counts || `<span class="small soft">No live jobs.</span>`}</section>
           <div class="row"><h2>Needs attention</h2><div class="legend">${STATUS_ORDER.map((s) => `<span><i class="dot ${s}"></i>${esc(t.labels[s])}</span>`).join("")}</div></div>
           ${attention.length ? attention.map(jobCard).join("") : `<div class="card empty">No confirmed problems.</div>`}
           ${h.top_left_to_bill.length ? `<h2 style="margin-top:8px">Biggest amounts left to bill</h2>
@@ -252,7 +251,15 @@
           ${h.finished.length ? `<a class="link-btn" href="/jobs" data-link>All jobs, ${h.finished.length} finished included</a>` : ""}
         </section>
         <aside class="side-col">
-          <h2>Needs your decision</h2>
+      <div class="row group-head"><h2>Costs in this period</h2>${periodHtml()}</div>
+      <section class="tiles one">
+        <a class="tile" href="/invoices?${periodQuery()}&everything=1&title=${encodeURIComponent(`Spent, ${periodWords()}`)}" data-link><span class="label">Spent · ${esc(periodWords())}</span><span class="big">${compact(t.spent)}</span><span class="sub">${compact(t.spent_jobs)} on jobs · ${compact(t.spent_overheads)} overheads · ${compact(t.spent_not_on_job)} not on a job yet</span></a>
+        <div class="tile ${t.not_on_job.count ? "amber" : ""}">
+          <a class="tile-link" href="/invoices?${periodQuery()}&waiting=1&title=${encodeURIComponent(`Costs not on a job, ${periodWords()}`)}" data-link><span class="label">Costs not on a job · ${esc(periodWords())}</span><span class="big">${eur(t.not_on_job.total)}</span><span class="sub">${t.not_on_job.count} invoice${t.not_on_job.count === 1 ? "" : "s"} with no job and no client</span></a>
+          <a class="sub tile-line" href="/invoices?${periodQuery()}&bucket=1&title=${encodeURIComponent("Client known, job not yet")}" data-link>Client known, job not yet: <b>${eur(t.not_on_job.bucket_total)}</b> · ${t.not_on_job.bucket_count} invoice${t.not_on_job.bucket_count === 1 ? "" : "s"}</a>
+        </div>
+      </section>
+          <h2>Needs your decision <span class="small soft" style="font-weight:400">${esc(periodWords())}</span></h2>
           ${h.inbox.length ? h.inbox.map(askCard).join("") : `<div class="card empty">Nothing waiting: every invoice is on a job.</div>`}
           ${h.inbox_count > 3 ? `<a href="/inbox" data-link style="font-weight:600;font-size:14px">See all ${h.inbox_count}</a>` : ""}
         </aside>
