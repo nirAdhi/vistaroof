@@ -1265,6 +1265,7 @@ class SettingsPatch(BaseModel):
     status_margin_amber: int | None = Field(None, ge=-100, le=100)  # forecast margin below this: amber
     status_margin_red: int | None = Field(None, ge=-100, le=100)  # below this: red
     status_name_only: int | None = Field(None, ge=0, le=100)  # above this share of a job's cost on the job by a site's name alone: "Check costs"
+    finished_short_eur: int | None = Field(None, ge=0, le=1000000)  # short of the contract by less than this: billed out ("Finished", off the check list)
     backup_every_hours: int | None = Field(None, ge=0, le=720)
     backup_keep: int | None = Field(None, ge=1, le=100)
     llm_provider: str | None = Field(None, max_length=10)  # ollama | claude | gemini (default from .env)

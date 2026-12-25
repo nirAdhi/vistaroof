@@ -638,7 +638,9 @@ def test_a_state_set_by_hand_wins_over_the_rule_and_the_check_if_finished_list(a
     assert (finished["C155"]["finished_label"], finished["C155"]["unbilled"], finished["C155"]["state"], finished["C155"]["live"]) == ("Finished?", 5000, "automatic", False)
     assert (finished["C214"]["finished_label"], finished["C214"]["unbilled"], finished["C214"]["fully_billed"]) == ("Finished", 0, True)
     assert (live["C290"]["live"], live["C290"]["state"], live["C290"]["finished_label"], live["C223"]["fully_billed"]) == (True, "automatic", None, True)
-    assert [(c["code"], c["amount"], c["live"]) for c in h["check_finished"]] == [("C223", 90000, True), ("C155", 5000, False)]  # largest amounts first
+    check = h["check_finished"]
+    assert [(c["code"], c["unbilled"], c["why"]) for c in check["not_billed"]] == [("C155", 5000, "Not fully billed")] and check["unbilled_total"] == 5000
+    assert [(c["code"], c["last_invoice"], c["why"]) for c in check["still_live"]] == [("C223", date.today().isoformat(), "Recent supplier invoice")] and check["count"] == 2
     assert h["tiles"]["left_to_bill"]["total"] == 80000 and h["tiles"]["live_jobs"] == 2
     # set by hand: Live adds the unbilled amount to Left to bill and takes the job off the list
     r = admin.put("/api/admin/job-state", json={"ref": "C155", "state": "live"})
@@ -646,7 +648,7 @@ def test_a_state_set_by_hand_wins_over_the_rule_and_the_check_if_finished_list(a
     h = admin.get("/api/home").json()
     live = {j["code"]: j for j in h["jobs"]}
     assert live["C155"]["state"] == "live" and live["C155"]["wih"] == 5000 and h["tiles"]["left_to_bill"]["total"] == 85000 and h["tiles"]["live_jobs"] == 3
-    assert [c["code"] for c in h["check_finished"]] == ["C223"]
+    assert (h["check_finished"]["not_billed"], [c["code"] for c in h["check_finished"]["still_live"]], h["check_finished"]["count"]) == ([], ["C223"], 1)
     page = admin.get("/api/home/job?ref=C155").json()
     assert (page["live"], page["state"], page["unbilled"], page["finished_label"]) == (True, "live", 5000, None)
     rows = db.audit_rows(action="job_state")
@@ -658,7 +660,7 @@ def test_a_state_set_by_hand_wins_over_the_rule_and_the_check_if_finished_list(a
     h = admin.get("/api/home").json()
     finished = {j["code"]: j for j in h["finished"]}
     assert (finished["C290"]["finished_label"], finished["C290"]["state"], finished["C290"]["unbilled"]) == ("Finished", "finished", 80000)
-    assert [c["code"] for c in h["check_finished"]] == ["C223"] and h["tiles"]["left_to_bill"]["total"] == 5000
+    assert h["check_finished"]["count"] == 1 and h["check_finished"]["not_billed"] == [] and h["tiles"]["left_to_bill"]["total"] == 5000
     page = admin.get("/api/home/job?ref=C290").json()
     assert (page["live"], page["state"], page["finished_label"]) == (False, "finished", "Finished")
     # back to Automatic: the rule decides again
@@ -668,3 +670,17 @@ def test_a_state_set_by_hand_wins_over_the_rule_and_the_check_if_finished_list(a
     assert {j["code"] for j in h["jobs"]} == {"C290", "C223"} and h["tiles"]["left_to_bill"]["total"] == 80000 and home.job_states() == {}
     assert admin.put("/api/admin/job-state", json={"ref": "C290", "state": "maybe"}).status_code == 422
     assert len(db.audit_rows(action="job_state")) == 4
+    # a job short of the contract by less than the setting (€100 unless changed) is billed out: "Finished", off the list; the setting moves it
+    _record("C156", "Old Mill (job 156)", "Riverside Developments", y - 1, 50000, 20)
+    _billed("Old Mill (job 156)", f"{y - 1}-04", 49950)
+    jobs.refresh()
+    h = admin.get("/api/home").json()
+    finished = {j["code"]: j for j in h["finished"]}
+    assert (finished["C156"]["finished_label"], finished["C156"]["fully_billed"], finished["C156"]["unbilled"]) == ("Finished", True, 50) and [c["code"] for c in h["check_finished"]["not_billed"]] == ["C155"]
+    try:
+        assert admin.put("/api/admin/settings", json={"finished_short_eur": 20}).status_code == 200
+        h = admin.get("/api/home").json()
+        finished = {j["code"]: j for j in h["finished"]}
+        assert finished["C156"]["finished_label"] == "Finished?" and [c["code"] for c in h["check_finished"]["not_billed"]] == ["C155", "C156"] and h["check_finished"]["unbilled_total"] == 5050
+    finally:
+        admin.put("/api/admin/settings", json={"finished_short_eur": 100})

@@ -30,7 +30,8 @@ from typing import Any
 
 from . import analytics, db, jobs, overheads, settings
 
-THRESHOLDS = {"status_gap_amber": 5, "status_gap_red": 15, "status_margin_amber": 10, "status_margin_red": 0, "status_name_only": 10}
+THRESHOLDS = {"status_gap_amber": 5, "status_gap_red": 15, "status_margin_amber": 10, "status_margin_red": 0, "status_name_only": 10,
+              "finished_short_eur": 100}  # short of the contract by less than this: billed out ("Finished", off the check list)
 LABELS = {"green": "On track", "amber": "Watch", "red": "Over budget", "incomplete": "Costs incomplete", "check": "Check costs", "not_started": "Not started", "none": "No budget set"}
 ORDER = {"red": 0, "amber": 1, "incomplete": 2, "check": 3, "green": 4, "not_started": 5, "none": 6}
 CHECK_SENTENCE = "Some invoices may belong to another job."
@@ -180,43 +181,39 @@ def live_now(pj: dict[str, Any], latest_year: int, since_month: str, states: dic
     return hand == "live" if hand else is_live(pj, latest_year, since_month)
 
 
-def _billing(pj: dict[str, Any]) -> dict[str, Any]:
-    """Whether the contract is billed out (within a euro) and what is not billed yet."""
+def _billing(pj: dict[str, Any], short_eur: float) -> dict[str, Any]:
+    """Whether the contract is billed out (short by less than the setting, €100 unless changed) and what is not billed."""
     contract = pj.get("contract_full") or pj.get("contract")
     billed = float(pj.get("billed_to_client") or 0)
     if not contract:
         return {"fully_billed": False, "unbilled": None}
-    return {"fully_billed": billed >= float(contract) - 1.0, "unbilled": _r(max(float(contract) - billed, 0.0))}
+    return {"fully_billed": billed > float(contract) - float(short_eur), "unbilled": _r(max(float(contract) - billed, 0.0))}
 
 
 def job_card(pj: dict[str, Any], client: str | None, th: dict[str, int], live: bool = True, state: str | None = None) -> dict[str, Any]:
     s = status_of(pj, th)
-    b = _billing(pj)
+    b = _billing(pj, th.get("finished_short_eur", THRESHOLDS["finished_short_eur"]))
     # a finished job reads "Finished" when set by hand or billed out, "Finished?" when the rule finished it with money still to bill
     finished_label = None if live else ("Finished" if state == "finished" or b["fully_billed"] else "Finished?")
     return {"name": _short_name(pj["name"]), "full_name": pj["name"], "ref": jobs.ref_from(pj["name"]), "code": code_of(pj),
             "client": None if client == jobs.NO_CLIENT else client, "contract": pj.get("contract_full"), "cost": _r(pj.get("paid_out_to_date") or 0),
             "budget": pj.get("budget_cost"), "billed": pj.get("billed_to_client"), "wih": _wih(pj), "sheet_year": pj.get("sheet_year"),
             "quoted_margin": pj.get("quoted_margin"), "last_month": _last_month(pj), "name_only_cost": _r(pj.get("name_only_cost") or 0),
-            "invoices": pj.get("docs_to_date", 0), "unread": pj.get("unread_count", 0),
+            "invoices": pj.get("docs_to_date", 0), "unread": pj.get("unread_count", 0), "last_invoice": pj.get("last_invoice_date"),
             "live": live, "state": state or "automatic", "finished_label": finished_label, **b, **s}
 
 
-def check_finished(live: list[dict[str, Any]], finished: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """"Check if finished": the jobs the rule placed but the billing contradicts, the largest amounts first. A job the
-    rule finished with money still to bill (the amount is what is not billed), and a live job that is billed out (the
-    amount is its contract: it is live only for a supplier invoice in the last three months). A state set by hand is
-    the person's answer, so that job is not listed."""
-    keys = ("name", "full_name", "ref", "code", "client", "live", "status", "label", "finished_label", "contract", "billed", "unbilled")
-    out = []
-    for j in finished:
-        if j["state"] == "automatic" and j.get("unbilled"):
-            out.append({**{k: j.get(k) for k in keys}, "amount": j["unbilled"], "why": "Finished by the rule (off the latest sheet, no invoice in the last three months), but part of the contract is not billed."})
-    for j in live:
-        if j["state"] == "automatic" and j["fully_billed"]:
-            out.append({**{k: j.get(k) for k in keys}, "amount": j["contract"], "why": "Billed out, but live by the rule: a supplier invoice came in the last three months."})
-    out.sort(key=lambda r: -(r["amount"] or 0))
-    return out
+def check_finished(live: list[dict[str, Any]], finished: list[dict[str, Any]]) -> dict[str, Any]:
+    """"Check if finished", two lists. "Finished, but not fully billed": the jobs the rule finished short of the
+    contract by the setting or more, the largest unbilled amount first, with the total. "Fully billed, but still live":
+    the jobs billed out that are live only for a supplier invoice in the last three months, the newest invoice first,
+    with its date. A state set by hand is the person's answer, so that job is in neither."""
+    keys = ("name", "full_name", "ref", "code", "client", "live", "status", "label", "finished_label", "contract", "billed", "unbilled", "last_invoice")
+    not_billed = sorted(({**{k: j.get(k) for k in keys}, "why": "Not fully billed"} for j in finished if j["state"] == "automatic" and not j["fully_billed"] and j.get("unbilled")),
+                        key=lambda r: -(r["unbilled"] or 0))
+    still_live = sorted(({**{k: j.get(k) for k in keys}, "why": "Recent supplier invoice"} for j in live if j["state"] == "automatic" and j["fully_billed"]),
+                        key=lambda r: r["last_invoice"] or "", reverse=True)
+    return {"not_billed": not_billed, "unbilled_total": _r(sum(r["unbilled"] or 0 for r in not_billed)), "still_live": still_live, "count": len(not_billed) + len(still_live)}
 
 
 def _wih(pj: dict[str, Any]) -> float | None:
@@ -354,7 +351,7 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
             "decisions": not_on_job["count"] + not_on_job["bucket_count"],
         },
         "jobs": live, "finished": finished,
-        "check_finished": check_finished(live, finished),  # finished with money to bill, or live though billed out: largest first
+        "check_finished": check_finished(live, finished),  # two lists: finished but not fully billed (largest first, with the total), billed out but still live
         "top_left_to_bill": sorted([j for j in live if (j.get("wih") or 0) > 0], key=lambda j: -(j["wih"] or 0))[:5],
         "clients": client_rows(live),
         "all_jobs": picker_jobs(live, finished, today),
@@ -464,7 +461,7 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
     latest_year = max((x.get("sheet_year") or 0 for c in analytics.clients(docs, None, None) for x in c["jobs"]), default=0)
     live = live_now(row, latest_year, (today - timedelta(days=90)).isoformat()[:7], states)
     hand = states.get(job_key(row))
-    b = _billing(row)
+    b = _billing(row, thresholds()["finished_short_eur"])
     by_id = {d["id"]: d for d in docs}
     cost_rows = [r for r in detail["documents"] if r.get("group") in analytics.COST_GROUPS]
     buckets = {label: 0.0 for label, _ in BUCKETS}

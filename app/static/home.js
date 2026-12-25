@@ -485,7 +485,7 @@
     const all = params.get("all") === "1", limit = all ? clients.length : 10;
     $("#app").innerHTML = `
       <div class="head"><div><h1>Jobs</h1><p class="soft" style="margin:6px 0 0">${h.jobs.length} live, ${h.finished.length} finished, across ${clients.length} client${clients.length === 1 ? "" : "s"}. Figures to date. A client opens its jobs; a heading sorts.</p>
-        ${h.check_finished && h.check_finished.length ? `<p style="margin:6px 0 0"><a href="/jobs?view=check" data-link style="font-weight:600;font-size:14px">Check if finished: ${h.check_finished.length} job${h.check_finished.length === 1 ? "" : "s"}</a></p>` : ""}</div></div>
+        ${h.check_finished && h.check_finished.count ? `<p style="margin:6px 0 0"><a href="/jobs?view=check" data-link style="font-weight:600;font-size:14px">Check if finished: ${h.check_finished.count} job${h.check_finished.count === 1 ? "" : "s"}</a></p>` : ""}</div></div>
       <section class="card"><div id="clientTbl"></div>
       ${clients.length > limit ? `<p style="margin:12px 0 0"><a href="/jobs?all=1" data-link class="see-all">Show all ${clients.length} clients</a></p>` : ""}</section>`;
     bindClientTable($("#clientTbl"), clients, limit);
@@ -504,15 +504,21 @@
     bindRowLinks($("#app"));
   }
 
-  // "Check if finished": the jobs the rule placed but the billing contradicts, largest amounts first; a job opens to set its state
+  // "Check if finished", two lists: finished but not fully billed (largest unbilled first, with the total), then fully billed but still live (the last supplier invoice); a job opens to set its state
   function renderCheckFinished(h) {
-    const list = h.check_finished || [];
-    const rows = list.map((c) => `<tr class="rowlink" data-href="${jobHref(c)}"><td><a href="${jobHref(c)}" data-link><b>${esc(c.name)}</b>${c.code ? ` <span class="small">${esc(c.code)}</span>` : ""}</a></td><td>${esc(c.client || "\u2014")}</td>
-      <td>${c.live ? pill(c) : `${finishedPill(c)} ${unbilledNote(c)}`}</td><td class="n">${eur(c.contract)}</td><td class="n">${eur(c.billed || 0)}</td><td class="n"><b>${eur(c.amount)}</b></td><td class="small soft">${esc(c.why)}</td></tr>`).join("");
+    const c = h.check_finished || { not_billed: [], still_live: [], count: 0, unbilled_total: 0 };
+    const jobCell = (j) => `<td><a href="${jobHref(j)}" data-link><b>${esc(j.name)}</b>${j.code ? ` <span class="small">${esc(j.code)}</span>` : ""}</a></td><td>${esc(j.client || "\u2014")}</td>`;
+    const notBilled = c.not_billed.map((j) => `<tr class="rowlink" data-href="${jobHref(j)}">${jobCell(j)}<td class="n">${eur(j.contract)}</td><td class="n">${eur(j.billed || 0)}</td><td class="n"><b>${eur(j.unbilled)}</b></td><td class="small soft">${esc(j.why)}</td></tr>`).join("");
+    const stillLive = c.still_live.map((j) => `<tr class="rowlink" data-href="${jobHref(j)}">${jobCell(j)}<td>${pill(j)}</td><td class="n">${eur(j.contract)}</td><td class="n">${eur(j.billed || 0)}</td><td>${j.last_invoice ? day(j.last_invoice) : "\u2014"}</td><td class="small soft">${esc(j.why)}</td></tr>`).join("");
+    const n = (list) => `${list.length} job${list.length === 1 ? "" : "s"}`;
     $("#app").innerHTML = `${backLink("/jobs", "Back to jobs")}
-      <div class="head"><div><h1>Check if finished</h1><p class="soft" style="margin:6px 0 0">${list.length} job${list.length === 1 ? "" : "s"}: shown as finished with money still to bill, or live though billed out. Largest amounts first. Open a job to set its state.</p></div></div>
-      <section class="card"><div class="scroll-x"><table class="tbl"><thead><tr><th>Job</th><th>Client</th><th>Shown as</th><th class="n">Contract</th><th class="n">Billed</th><th class="n">Amount</th><th>Why</th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="7" class="empty">Nothing to check: every job's billing agrees with its state.</td></tr>`}</tbody></table></div></section>`;
+      <div class="head"><div><h1>Check if finished</h1><p class="soft" style="margin:6px 0 0">${c.count} job${c.count === 1 ? "" : "s"} whose billing does not agree with their state. Open a job to set its state.</p></div></div>
+      <h2 style="margin-top:8px">Finished, but not fully billed <span class="small soft">${n(c.not_billed)} · ${eur(c.unbilled_total)} not billed</span></h2>
+      <section class="card"><div class="scroll-x"><table class="tbl"><thead><tr><th>Job</th><th>Client</th><th class="n">Contract</th><th class="n">Billed</th><th class="n">Not billed</th><th>Why</th></tr></thead>
+      <tbody>${notBilled || `<tr><td colspan="6" class="empty">None.</td></tr>`}</tbody></table></div></section>
+      <h2 style="margin-top:8px">Fully billed, but still live <span class="small soft">${n(c.still_live)}</span></h2>
+      <section class="card"><div class="scroll-x"><table class="tbl"><thead><tr><th>Job</th><th>Client</th><th>Shown as</th><th class="n">Contract</th><th class="n">Billed</th><th>Last supplier invoice</th><th>Why</th></tr></thead>
+      <tbody>${stillLive || `<tr><td colspan="7" class="empty">None.</td></tr>`}</tbody></table></div></section>`;
     bindRowLinks($("#app"));
   }
   // the "Left to bill" tile's list: every live job with its contract, what is billed and what is left, part billed first, the totals the tile shows

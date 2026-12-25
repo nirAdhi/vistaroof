@@ -258,7 +258,7 @@ def fresh_db():
         conn.execute("DELETE FROM audit_log")
         conn.execute("DELETE FROM settings WHERE key IN ('anthropic_api_key', 'gemini_api_key', 'gemini_model', 'google_client_config', "
                      "'ms_client_config', 'llm_provider', 'llm_fallback', 'backup_dir', 'backup_every_hours', 'backup_keep', "
-                     "'smtp_host', 'smtp_port', 'smtp_security', 'smtp_user', 'smtp_password', 'smtp_from', 'alert_to', 'alerts_enabled', 'unit_jobs', 'job_places', 'status_gap_amber', 'status_gap_red', 'status_margin_amber', 'status_margin_red', 'owner_first_name', 'client_names', 'job_aliases')")
+                     "'smtp_host', 'smtp_port', 'smtp_security', 'smtp_user', 'smtp_password', 'smtp_from', 'alert_to', 'alerts_enabled', 'unit_jobs', 'job_places', 'status_gap_amber', 'status_gap_red', 'status_margin_amber', 'status_margin_red', 'owner_first_name', 'client_names', 'job_aliases', 'job_states', 'finished_short_eur')")
     settings.invalidate()
 
 
