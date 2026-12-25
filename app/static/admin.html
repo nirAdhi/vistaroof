@@ -286,26 +286,32 @@
       </div>
       <div class="card" style="margin-bottom:14px" id="backupCard">
         <h3>Backups</h3>
-        <p class="muted small">Two kinds. <b>Application backup</b>: one zip with the database (every figure, setting, source and user), <code>documents.csv</code> and <code>summary.json</code> — seconds, no files from OneDrive. <b>Full backup</b>: the same plus every document file fetched again from SharePoint / OneDrive / Drive into a folder tree — takes a while, nothing on the sources is changed. Both land in the folder below (point it at a mounted USB / external drive) and can also be downloaded as a zip to save on a drive attached to this PC. Restore: stop the app, replace <code>data/ledger.db</code> with the one in the zip, start the app.</p>
-        <form id="backupForm" class="form">
-          <label>Backup folder on the server — a mounted USB / external drive such as /mnt/usb/ledger-backups; leave empty for data/backups on this server
-            <div class="inline"><input name="backup_dir" placeholder="/mnt/usb/ledger-backups"><button class="btn" type="submit">Save</button></div>
-            <div class="small" id="backupDirStatus"></div>
-          </label>
-          <div class="grid two">
-            <label>Automatic application backup every (hours; 24 unless changed, 0 = off) <input name="backup_every_hours" type="number" min="0" max="720"></label>
-            <label>Keep the newest (backups of each kind; older ones are removed) <input name="backup_keep" type="number" min="1" max="100"></label>
-          </div>
-        </form>
-        <div class="actions" style="margin-top:10px">
-          <button class="btn primary" id="backupAppBtn">Back up application data now</button>
-          <button class="btn" id="backupFullBtn">Back up everything incl. OneDrive files</button>
-          <button class="btn" id="backupStopBtn" style="display:none">Stop</button>
-          <a class="btn" href="/api/admin/backup" title="Just the SQLite database file, downloaded through the browser">Download database only</a>
-        </div>
+        <p class="muted small"><b>Save full backup to…</b> writes one zip to a folder or USB drive you choose: the latest good copy of the database (every figure, setting, source and user; copied every day by itself) and every backed-up invoice file (from the last full backup, made under Advanced). The size is shown first, then the progress. Restore: stop the app, replace <code>data/ledger.db</code> with the one in the zip, start the app.</p>
+        <div class="actions"><button class="btn primary" id="backupSaveBtn">Save full backup to…</button></div>
+        <div class="small" id="backupSave" style="margin-top:8px"></div>
         <div class="small" id="backupLast" style="margin-top:8px"></div>
-        <div class="small" id="backupJob" style="margin-top:8px"></div>
-        <div id="backupList" style="margin-top:10px"></div>
+        <details id="backupAdvanced" style="margin-top:12px">
+          <summary>Advanced</summary>
+          <p class="muted small" style="margin-top:8px">Two kinds. <b>Application backup</b>: one zip with the database (every figure, setting, source and user), <code>documents.csv</code> and <code>summary.json</code> — seconds, no files from OneDrive. <b>Full backup</b>: the same plus every document file fetched again from SharePoint / OneDrive / Drive into a folder tree — takes a while, nothing on the sources is changed. Both land in the folder below (point it at a mounted USB / external drive) and can also be downloaded as a zip to save on a drive attached to this PC. Restore: stop the app, replace <code>data/ledger.db</code> with the one in the zip, start the app.</p>
+          <form id="backupForm" class="form">
+            <label>Backup folder on the server — a mounted USB / external drive such as /mnt/usb/ledger-backups; leave empty for data/backups on this server
+              <div class="inline"><input name="backup_dir" placeholder="/mnt/usb/ledger-backups"><button class="btn" type="submit">Save</button></div>
+              <div class="small" id="backupDirStatus"></div>
+            </label>
+            <div class="grid two">
+              <label>Automatic application backup every (hours; 24 unless changed, 0 = off) <input name="backup_every_hours" type="number" min="0" max="720"></label>
+              <label>Keep the newest (backups of each kind; older ones are removed) <input name="backup_keep" type="number" min="1" max="100"></label>
+            </div>
+          </form>
+          <div class="actions" style="margin-top:10px">
+            <button class="btn primary" id="backupAppBtn">Back up application data now</button>
+            <button class="btn" id="backupFullBtn">Back up everything incl. OneDrive files</button>
+            <button class="btn" id="backupStopBtn" style="display:none">Stop</button>
+            <a class="btn" href="/api/admin/backup" title="Just the SQLite database file, downloaded through the browser">Download database only</a>
+          </div>
+          <div class="small" id="backupJob" style="margin-top:8px"></div>
+          <div id="backupList" style="margin-top:10px"></div>
+        </details>
       </div>
       <div class="card" style="margin-bottom:14px">
         <h3>Dates</h3>

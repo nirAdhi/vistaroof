@@ -571,7 +571,7 @@
       ? `<div class="progress"><i style="width:${pct}%"></i></div><div class="muted">${esc(job.message)} · ${job.done} of ${job.total} files · ${esc(mb(job.bytes))}${job.error_count ? ` · <span class="neg">${job.error_count} could not be fetched</span>` : ""}</div>`
       : job.phase === "done" || job.phase === "stopped" || job.phase === "failed"
         ? `<span class="${job.phase === "done" ? "ok" : "missing"}">${esc(job.message)}</span>${job.errors && job.errors.length ? `<ul class="small">${job.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}`
-        : d.schedule && d.schedule.every_hours ? `<span class="muted">Automatic application backup every ${d.schedule.every_hours} h, keeping ${d.schedule.keep}.</span>` : `<span class="muted">No automatic backups (set the hours above).</span>`;
+        : d.schedule && d.schedule.every_hours ? `<span class="muted">Automatic application backup every ${d.schedule.every_hours} h, keeping ${d.schedule.keep}.</span>` : `<span class="muted">No automatic backups (set the hours above, under Advanced).</span>`;
     const last = d.last || {};
     $("#backupLast").innerHTML = `${last.at ? `<span class="ok">Last good backup: <b>${esc(when(last.at))}</b>${last.name ? ` (<code>${esc(last.name)}</code>)` : ""}</span>` : `<span class="missing">No backup has been written yet.</span>`}`
       + `${last.next_due && last.every_hours ? ` · next automatic one about ${esc(when(last.next_due))}` : ""}`
@@ -595,6 +595,57 @@
     const fd = new FormData(e.target);
     const body = { backup_dir: fd.get("backup_dir").trim(), backup_every_hours: parseInt(fd.get("backup_every_hours") || "0", 10), backup_keep: parseInt(fd.get("backup_keep") || "10", 10) };
     try { await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(body) }); toast("Backup settings saved"); await loadBackups(); } catch (err) { toast(err.message, 7000); }
+  });
+  $("#backupSaveBtn").addEventListener("click", async () => {
+    // "Save full backup to…": the size first, then the browser's save window (where it has one), then the zip
+    // streamed into the chosen file with its progress; elsewhere a normal download.
+    const btn = $("#backupSaveBtn"), out = $("#backupSave");
+    btn.disabled = true;
+    const bar = (got, total, name) => `<div class="progress"><i style="width:${Math.min(99, Math.round(got / Math.max(total, 1) * 100))}%"></i></div><div class="muted">Saving ${esc(name)}: ${esc(mb(got))} of about ${esc(mb(total))}</div>`;
+    try {
+      const planP = api("/api/admin/backups/export/plan");
+      let handle = null;
+      if (window.showSaveFilePicker) {  // opened inside the click, before any wait, so the browser allows it
+        try {
+          handle = await window.showSaveFilePicker({ suggestedName: `ledger-export-${new Date().toISOString().slice(0, 10)}.zip`, types: [{ description: "Zip file", accept: { "application/zip": [".zip"] } }] });
+        } catch (err) {
+          if (err.name === "AbortError") { out.innerHTML = `<span class="muted">Not saved.</span>`; return; }
+          throw err;
+        }
+      }
+      const plan = await planP;
+      const what = `${plan.database.fresh ? "a fresh copy of the database" : `the database copy of ${esc(when(plan.database.at))}`} (${esc(mb(plan.database.size))})`
+        + (plan.files.backup ? ` and ${plan.files.count} invoice file${plan.files.count === 1 ? "" : "s"} from the full backup of ${esc(when(plan.files.at))} (${esc(mb(plan.files.bytes))})` : ` and no invoice files yet: run "Back up everything incl. OneDrive files" under Advanced first`);
+      out.innerHTML = `About <b>${esc(mb(plan.bytes))}</b>: ${what}.`;
+      if (!handle) {
+        out.innerHTML += ` <span class="muted">This browser has no save window: the zip goes to its download folder.</span>`;
+        const a = document.createElement("a"); a.href = "/api/admin/backups/export"; a.download = plan.name; document.body.appendChild(a); a.click(); a.remove();
+        return;
+      }
+      const resp = await fetch("/api/admin/backups/export", { credentials: "same-origin" });
+      if (!resp.ok) throw new Error(`the server answered ${resp.status}`);
+      const total = Number(resp.headers.get("X-Estimated-Bytes")) || plan.bytes;
+      const writable = await handle.createWritable();
+      const reader = resp.body.getReader();
+      let got = 0, shown = 0;
+      out.innerHTML = bar(0, total, handle.name);
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          await writable.write(value); got += value.length;
+          if (Date.now() - shown > 300) { shown = Date.now(); out.innerHTML = bar(got, total, handle.name); }
+        }
+        await writable.close();
+      } catch (err) {
+        try { await writable.abort(); } catch (_) { /* nothing to undo */ }
+        throw err;
+      }
+      out.innerHTML = `<span class="ok">Saved <code>${esc(handle.name)}</code>, ${esc(mb(got))}: ${what}.</span>`;
+      toast("Full backup saved");
+    } catch (err) {
+      out.innerHTML = `<span class="missing">Not saved: ${esc(err.message)}</span>`;
+    } finally { btn.disabled = false; }
   });
   $("#backupAppBtn").addEventListener("click", async () => {
     const btn = $("#backupAppBtn"); btn.disabled = true; btn.textContent = "Backing up…";

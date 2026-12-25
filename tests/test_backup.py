@@ -161,3 +161,40 @@ def test_full_backup_waits_for_sync_and_can_be_stopped(admin, fresh_db, fake_cla
     # not while a sync is running
     monkeypatch.setattr(sync, "status", lambda: {"running": True})
     assert admin.post("/api/admin/backups/full").status_code == 409
+
+
+def test_save_full_backup_to_is_one_zip_with_the_latest_database_copy_and_every_backed_up_file(admin, fresh_db, fake_claude, tmp_path):
+    folder, dest = _ledger_with_files(admin, tmp_path)
+    # nothing backed up yet: a fresh copy of the database, no invoice files, and the size said first
+    plan = admin.get("/api/admin/backups/export/plan").json()
+    assert plan["database"]["fresh"] is True and plan["database"]["size"] > 0 and plan["files"]["count"] == 0 and plan["files"]["backup"] is None
+    assert plan["name"].startswith("ledger-export-") and plan["name"].endswith(".zip") and "_app" not in plan
+    r = admin.get("/api/admin/backups/export")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/zip") and plan["name"][:14] in r.headers["content-disposition"]
+    assert int(r.headers["x-estimated-bytes"]) >= plan["database"]["size"]
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert z.namelist() == ["manifest.json", "database/ledger.db"] and z.read("database/ledger.db").startswith(b"SQLite format 3")
+    # after an application backup and a full backup: the recorded good copy and the full backup's files, byte for byte
+    app_name = admin.post("/api/admin/backups/app").json()["item"]["name"]
+    assert app_name == settings.get("backup_last_name")
+    admin.post("/api/admin/backups/full")
+    for _ in range(200):
+        job = admin.get("/api/admin/backups").json()["job"]
+        if not job["running"]:
+            break
+        time.sleep(0.05)
+    assert job["phase"] == "done"
+    plan = admin.get("/api/admin/backups/export/plan").json()
+    assert plan["database"] == {**plan["database"], "name": app_name, "fresh": False} and plan["files"]["backup"] == job["last_name"] and plan["files"]["count"] == 2
+    assert plan["bytes"] >= plan["database"]["size"] + plan["files"]["bytes"]
+    r = admin.get("/api/admin/backups/export")
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    names = z.namelist()
+    assert names[0] == "manifest.json" and f"database/{app_name}" in names and "files/Docs/INV-1.pdf" in names and "files/Docs/2026/receipt.txt" in names and len(names) == 4
+    assert z.read("files/Docs/INV-1.pdf") == b"%PDF-1.4 invoice one" and z.read(f"database/{app_name}") == (dest / app_name).read_bytes()
+    assert all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist())
+    man = json.loads(z.read("manifest.json"))
+    assert man["files"]["count"] == 2 and man["database"]["name"] == app_name and "restore" in man
+    assert abs(len(r.content) - int(r.headers["x-estimated-bytes"])) < 4096  # the size said first is the size saved, give or take the headers
+    rows = admin.get("/api/admin/audit?action=backup_export").json()
+    assert rows and rows[0]["target"] == plan["name"][:14] + rows[0]["target"][14:] and "2 invoice files" in rows[0]["details"]

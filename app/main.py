@@ -50,7 +50,7 @@ from typing import Any
 from urllib.parse import quote, urlparse
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
@@ -1998,6 +1998,22 @@ def admin_backup_download(name: str = Query(..., max_length=80)):
         raise HTTPException(404, "backup not found")
     bg = BackgroundTask(_unlink_quietly, str(path)) if temporary else None
     return FileResponse(str(path), media_type="application/zip", filename=filename, background=bg)
+
+
+@app.get("/api/admin/backups/export/plan", dependencies=[Depends(require_admin)])
+def admin_backup_export_plan() -> dict[str, Any]:
+    """What "Save full backup to…" would write and its size, shown before the save window opens."""
+    return {k: v for k, v in backup.export_plan().items() if not k.startswith("_")}
+
+
+@app.get("/api/admin/backups/export", dependencies=[Depends(require_admin)])
+def admin_backup_export(request: Request):
+    """"Save full backup to…": one zip, streamed as it is written, with the latest good database copy and every
+    backed-up invoice file. The browser saves it where the admin chose (or to its download folder)."""
+    plan = backup.export_plan()
+    db.audit("backup_export", _actor(request), target=plan["name"], details=f"about {plan['bytes']} bytes; {plan['files']['count']} invoice files", ip=_client_ip(request))
+    headers = {"Content-Disposition": f'attachment; filename="{plan["name"]}"', "X-Estimated-Bytes": str(plan["bytes"]), "Cache-Control": "no-store"}
+    return StreamingResponse(backup.export_stream(plan), media_type="application/zip", headers=headers)
 
 
 @app.delete("/api/admin/backups/{name}", dependencies=[Depends(require_admin)])

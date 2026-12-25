@@ -25,6 +25,7 @@ import io
 import json
 import logging
 import os
+import queue
 import re
 import shutil
 import tempfile
@@ -33,7 +34,7 @@ import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from . import analytics, config, db, settings
 from .sources import FileMeta, open_source
@@ -438,3 +439,141 @@ def start_scheduler() -> None:
                 log.exception("backup scheduler error")
 
     threading.Thread(target=loop, daemon=True, name="backup-scheduler").start()
+
+
+# ------------------------------------------------------------------ "Save full backup to…": one zip to save anywhere
+
+
+def _newest(kind: str) -> Path | None:
+    items = [b for b in list_backups() if b["kind"] == kind and b["complete"]]
+    return backup_dir() / items[0]["name"] if items else None
+
+
+def _latest_db_copy() -> Path | None:
+    """The latest good database copy: the application zip recorded as written in full, else the newest one in the folder."""
+    recorded = settings.get("backup_last_name") or ""
+    if NAME_RE.match(recorded) and (backup_dir() / recorded).is_file():
+        return backup_dir() / recorded
+    return _newest("app")
+
+
+def export_plan() -> dict[str, Any]:
+    """What "Save full backup to…" writes, with the sizes shown before anything is saved: the latest good database
+    copy (the newest application zip; a fresh copy of the live database when there is none yet) and every invoice
+    file of the newest full backup, as one zip named ``ledger-export-<stamp>.zip``."""
+    app = _latest_db_copy()
+    db_size = app.stat().st_size if app else (config.DB_PATH.stat().st_size if Path(config.DB_PATH).exists() else 0)
+    full = _newest("full")
+    files_dir = full / "files" if full else None
+    files = sorted(f for f in files_dir.rglob("*") if f.is_file()) if files_dir and files_dir.is_dir() else []
+    files_bytes = sum(f.stat().st_size for f in files)
+    return {
+        "name": f"ledger-export-{_stamp()}.zip",
+        "database": {"name": app.name if app else "ledger.db", "size": db_size, "fresh": app is None,
+                     "at": datetime.fromtimestamp(app.stat().st_mtime, timezone.utc).isoformat(timespec="seconds") if app else None},
+        "files": {"backup": full.name if full else None, "count": len(files), "bytes": files_bytes,
+                  "at": datetime.fromtimestamp(full.stat().st_mtime, timezone.utc).isoformat(timespec="seconds") if full else None},
+        "bytes": db_size + files_bytes + 200 * (len(files) + 4),  # stored, not compressed: the entries' headers are the only addition
+        "_app": str(app) if app else None, "_files_dir": str(files_dir) if files_dir else None,
+    }
+
+
+class _ZipPipe(io.RawIOBase):
+    """A write-only file the zip writer fills in one thread while the response reads it in another, a megabyte at a
+    time, so the first bytes leave the server at once (a proxy would otherwise give up waiting on a big zip)."""
+
+    CHUNK = 1024 * 1024
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.q: queue.Queue[bytes | None] = queue.Queue(maxsize=8)
+        self.buf = bytearray()
+        self.cancelled = False
+
+    def writable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return False
+
+    def _put(self, data: bytes | None) -> None:
+        while True:
+            if self.cancelled:
+                raise BrokenPipeError("the download was cancelled")
+            try:
+                self.q.put(data, timeout=1.0)
+                return
+            except queue.Full:
+                continue
+
+    def write(self, b) -> int:  # type: ignore[override]
+        self.buf += bytes(b)
+        if len(self.buf) >= self.CHUNK:
+            self._put(bytes(self.buf))
+            self.buf = bytearray()
+        return len(b)
+
+    def close(self) -> None:
+        if not self.closed:
+            try:
+                if self.buf:
+                    self._put(bytes(self.buf))
+                self._put(None)
+            except BrokenPipeError:
+                pass
+        super().close()
+
+
+def export_stream(plan: dict[str, Any] | None = None) -> Iterator[bytes]:
+    """The zip of ``export_plan`` as it is written (ZIP_STORED: the database zip and the files are stored as they are):
+    manifest.json, database/<the copy>, files/<source>/<folder>/<name>."""
+    plan = plan or export_plan()
+    pipe = _ZipPipe()
+    failed: list[BaseException] = []
+
+    def write() -> None:
+        tmp = None
+        try:
+            with zipfile.ZipFile(pipe, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+                shown = {k: v for k, v in plan.items() if not k.startswith("_")}
+                z.writestr("manifest.json", json.dumps({**shown, "written": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                                        "restore": "stop the app, replace data/ledger.db with ledger.db from the zip under database/, start the app; the invoice files are under files/"}, indent=2))
+                if plan.get("_app"):
+                    z.write(plan["_app"], f"database/{Path(plan['_app']).name}")
+                else:  # no application backup yet: a fresh, consistent copy of the live database
+                    tmp = tempfile.NamedTemporaryFile(prefix="ledger-export-", suffix=".db", dir=config.DATA_DIR, delete=False)
+                    tmp.close()
+                    db.backup_to(tmp.name)
+                    z.write(tmp.name, "database/ledger.db")
+                if plan.get("_files_dir"):
+                    root = Path(plan["_files_dir"])
+                    for f in sorted(p for p in root.rglob("*") if p.is_file()):
+                        z.write(f, f"files/{f.relative_to(root).as_posix()}")
+        except BaseException as exc:  # noqa: BLE001 - reported to the reader, which stops the response
+            failed.append(exc)
+            if not isinstance(exc, BrokenPipeError):
+                log.exception("backup export failed")
+        finally:
+            pipe.close()
+            if tmp is not None:
+                try:
+                    os.unlink(tmp.name)
+                except OSError:
+                    pass
+
+    threading.Thread(target=write, daemon=True, name="backup-export").start()
+    try:
+        while True:
+            chunk = pipe.q.get()
+            if chunk is None:
+                break
+            yield chunk
+        if failed:
+            raise RuntimeError(f"export failed: {failed[0]}")
+    finally:
+        pipe.cancelled = True  # the browser went away or the zip is done: the writer stops at its next write
+        while True:
+            try:
+                pipe.q.get_nowait()
+            except queue.Empty:
+                break
