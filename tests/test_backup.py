@@ -37,7 +37,7 @@ def test_application_backup_zip(admin, fresh_db, fake_claude, tmp_path):
     assert "totals" in json.loads(z.read("summary.json")) and json.loads(z.read("manifest.json"))["kind"] == "app"
     listing = admin.get("/api/admin/backups").json()
     assert listing["dir"]["path"] == str(dest) and listing["dir"]["writable"] is True and listing["items"][0]["name"] == r["item"]["name"]
-    assert listing["job"]["running"] is False and listing["nightly"]["next"]["db"] and listing["last"]["size"] == listing["items"][0]["size"]
+    assert listing["job"]["running"] is False and listing["schedule"]["every_hours"] == 24  # daily unless Admin changes it
     # download through the browser: the same zip
     d = admin.get(f"/api/admin/backups/download?name={r['item']['name']}")
     assert d.status_code == 200 and d.headers["content-type"] == "application/zip" and zipfile.ZipFile(io.BytesIO(d.content)).namelist()
@@ -94,46 +94,39 @@ def test_backup_names_folder_and_deletion_are_guarded(admin, fresh_db, tmp_path)
         assert admin.delete(f"/api/admin/backups/{bad}").status_code in (400, 404, 405), bad
     assert admin.get("/api/admin/backups/download?name=ledger-app-20260101-000000.zip").status_code == 404
     assert (dest / "secret.txt").exists() and admin.get("/api/admin/backups").json()["items"] == []  # foreign files are never listed or touched
-    # retention keeps every application backup of the last days and the newest three whatever their age
-    for _ in range(4):
+    # retention keeps the newest two application backups
+    for _ in range(3):
         admin.post("/api/admin/backups/app")
         time.sleep(1.1)  # distinct stamps
     items = admin.get("/api/admin/backups").json()["items"]
-    assert len(items) == 4 and all(i["kind"] == "app" for i in items) and (dest / "secret.txt").exists()
-    old = dest / "ledger-app-20200101-010000.zip"  # one from years ago: beyond the days kept, and not among the newest three
-    old.write_bytes((dest / items[0]["name"]).read_bytes())
-    admin.post("/api/admin/backups/app")
-    items = admin.get("/api/admin/backups").json()["items"]
-    assert len(items) == 5 and not old.exists()
+    assert len(items) == 2 and all(i["kind"] == "app" for i in items) and (dest / "secret.txt").exists()
     name = items[0]["name"]
     assert admin.delete(f"/api/admin/backups/{name}").status_code == 200 and not (dest / name).exists()
     assert admin.put("/api/admin/settings", json={"backup_dir": ""}).json()["backup_dir"] == ""  # back to the default folder
 
 
 def test_scheduled_application_backup(admin, fresh_db, tmp_path):
-    from datetime import datetime
-    from app import nightly
     dest = tmp_path / "usb"
     dest.mkdir()
-    settings.set_value("backup_dir", str(dest))
-    assert backup.last_good()["at"] is None and nightly.setting("backup_db_time") == "01:00"  # nothing written yet; nightly at 01:00 unless Admin says otherwise
-    day = datetime(2026, 12, 23, 0, 30)
-    assert nightly.tick(day) == {}  # before 01:00: nothing
-    did = nightly.tick(day.replace(hour=1, minute=0))
-    assert did["db"].startswith("ledger-app-") and (dest / did["db"]).exists()
-    assert nightly.tick(day.replace(hour=1, minute=1)) == {}  # once a day
-    last = admin.get("/api/admin/backups").json()["last"]  # Admin shows the last good copy, its size, the next one, no failure
-    assert last["name"] == did["db"] and last["at"] and last["size"] > 100 and last["error"] is None and last["next_due"]
-    assert nightly.next_runs(day.replace(hour=1, minute=1))["db"] == "2026-12-24T01:00"
+    assert backup.every_hours() == 24 and backup.last_good()["at"] is None  # daily unless Admin says otherwise; nothing written yet
+    settings.set_many({"backup_dir": str(dest), "backup_every_hours": "0"})
+    assert backup.due() is False and backup.run_scheduled() is None
+    settings.set_value("backup_every_hours", "1")
+    assert backup.due() is True  # nothing there yet
+    item = backup.run_scheduled()
+    assert item and (dest / item["name"]).exists()
+    assert backup.due() is False and backup.run_scheduled() is None  # just written
+    assert backup.due(now=time.time() + 3601) is True  # an hour later it is due again
+    last = admin.get("/api/admin/backups").json()["last"]  # Admin shows the last good backup, the next one due, no failure
+    assert last["name"] == item["name"] and last["at"] and last["error"] is None and last["next_due"] and last["every_hours"] == 1
+    assert admin.get("/api/admin/backups").json()["schedule"]["every_hours"] == 1
     settings.set_value("backup_dir", str(tmp_path / "gone"))  # a folder that cannot be written: the failure is recorded, the last good one kept
     (tmp_path / "gone").write_text("not a folder")
-    settings.set_many({"backup_db_last_try": "", "backup_db_last_date": ""})
-    assert nightly.tick(day.replace(hour=1, minute=0))["db"].startswith("failed")
+    assert backup.run_scheduled() is None
     last = backup.last_good()
-    assert last["error"] and last["name"] == did["db"]
+    assert last["error"] and last["name"] == item["name"]
     settings.set_value("backup_dir", str(dest))
     assert backup.app_backup() and backup.last_good()["error"] is None  # the next good one clears it
-    assert time.time() > 0
 
 
 def test_full_backup_waits_for_sync_and_can_be_stopped(admin, fresh_db, fake_claude, tmp_path, monkeypatch):

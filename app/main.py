@@ -56,7 +56,7 @@ from starlette.background import BackgroundTask
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from . import analytics, ask, backup, cache, config, db, dedupe, demo, extract, gemini, home, jobs, jobtable, llm, logsetup, microsoft, nightly, notify, ollama, overheads, pdfreport, previews, repair, settings, sources, sync, templates, textract
+from . import analytics, ask, backup, cache, config, db, dedupe, demo, extract, gemini, home, jobs, jobtable, llm, logsetup, microsoft, notify, ollama, overheads, pdfreport, previews, repair, settings, sources, sync, templates, textract
 from .sources import FileMeta, open_source
 from .errors import ApiUnavailable
 
@@ -1266,13 +1266,8 @@ class SettingsPatch(BaseModel):
     status_margin_red: int | None = Field(None, ge=-100, le=100)  # below this: red
     status_name_only: int | None = Field(None, ge=0, le=100)  # above this share of a job's cost on the job by a site's name alone: "Check costs"
     finished_short_eur: int | None = Field(None, ge=0, le=1000000)  # short of the contract by less than this: billed out ("Finished", off the check list)
-    backup_every_hours: int | None = Field(None, ge=0, le=720)  # no longer used
-    backup_keep: int | None = Field(None, ge=1, le=100)  # the full folders the buttons make
-    backup_db_time: str | None = Field(None, pattern=r"^\d{2}:\d{2}$")  # the nightly database copy, local time
-    backup_files_time: str | None = Field(None, pattern=r"^\d{2}:\d{2}$")  # the nightly files run
-    backup_keep_days: int | None = Field(None, ge=1, le=365)  # daily backups kept
-    backup_keep_monthly: int | None = Field(None, ge=1, le=36)  # full files backups kept
-    backup_min_free_gb: int | None = Field(None, ge=0, le=10000)  # a run never leaves less free
+    backup_every_hours: int | None = Field(None, ge=0, le=720)
+    backup_keep: int | None = Field(None, ge=1, le=100)
     llm_provider: str | None = Field(None, max_length=10)  # ollama | claude | gemini (default from .env)
     llm_fallback: str | bool | None = None  # second reader: "" | claude | gemini | ollama (True = claude); validated below
 
@@ -1961,28 +1956,8 @@ def _unlink_quietly(path: str) -> None:
 @app.get("/api/admin/backups", dependencies=[Depends(require_admin)])
 def admin_backups() -> dict[str, Any]:
     """Backup folder, what is in it, the running job and the schedule (Admin → Data → Backups)."""
-    return {"dir": backup.dir_info(), "items": backup.list_backups(), "job": backup.status(), "last": backup.last_good(), "nightly": nightly.overview(),
-            "startup_problem": backup.startup_problem(), "schedule": {"keep": settings.get_int("backup_keep", 10)}}
-
-
-@app.post("/api/admin/backups/files/{kind}", dependencies=[Depends(require_admin)])
-def admin_backup_files(kind: str, request: Request) -> dict[str, Any]:
-    """"Run incremental now" / "Run full now": the files backup in the background, refused while a sync or another
-    backup runs, or when it would leave under the free space kept."""
-    if kind not in ("inc", "full"):
-        raise HTTPException(404, "inc or full")
-    why = nightly.busy()
-    if why:
-        raise HTTPException(409, f"not started: {why}")
-    info = backup.dir_info()
-    if not info["writable"]:
-        raise HTTPException(400, f"backup folder {info['path']}: {info.get('problem', 'not writable')}")
-    p = nightly.plan(kind)
-    if not p["allowed"]:
-        raise HTTPException(400, f"not started: about {p['bytes'] / 1024 ** 3:.1f} GB to write would leave {(p['free_after'] or 0) / 1024 ** 3:.1f} GB free, under the {nightly.setting('backup_min_free_gb')} GB kept free")
-    db.audit("backup_files", _actor(request), target=kind, details=f"{p['to_fetch']} of {p['files']} files, about {p['bytes'] / 1048576:.0f} MB", ip=_client_ip(request))
-    nightly.start(kind, "manual")
-    return {"ok": True, "plan": p}
+    return {"dir": backup.dir_info(), "items": backup.list_backups(), "job": backup.status(), "last": backup.last_good(),
+            "schedule": {"every_hours": backup.every_hours(), "keep": settings.get_int("backup_keep", 10), "due": backup.due()}}
 
 
 @app.post("/api/admin/backups/app", dependencies=[Depends(require_admin)])

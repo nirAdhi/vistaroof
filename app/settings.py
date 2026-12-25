@@ -54,7 +54,7 @@ SECRET_KEYS = {"anthropic_api_key", "gemini_api_key", "gemini_api_keys_extra", "
 PUBLIC_KEYS = [
     "company_name", "owner_first_name", "company_address", "company_vat", "base_currency", "country", "extract_model", "extract_effort",
     "ask_model", "concurrency", "max_file_mb", "skip_folder_words", "auto_sync_minutes", "cache_previews", "gemini_model",
-    "backup_dir", "backup_every_hours", "backup_keep", "backup_db_time", "backup_files_time", "backup_keep_days", "backup_keep_monthly", "backup_min_free_gb",
+    "backup_dir", "backup_every_hours", "backup_keep",
     "smtp_host", "smtp_port", "smtp_security", "smtp_user", "smtp_from", "alert_to", "alerts_enabled",
     "status_gap_amber", "status_gap_red", "status_margin_amber", "status_margin_red", "status_name_only", "finished_short_eur",
 ]
