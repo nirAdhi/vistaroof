@@ -129,6 +129,8 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
 .pill.check { background: #EAF1FB; color: var(--link-dark); }  /* the same blue as .incomplete: the client view shows the two as one status */
 .pill.not_started { background: var(--line-soft); color: var(--soft); }
 .pill.lg { font-size: 14px; padding: 10px 14px; }
+.state-ctl { display: inline-flex; align-items: center; gap: 6px; color: var(--soft); }
+.state-ctl select { font: inherit; font-size: 13px; min-height: 36px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); }
 .bars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .bar-block { display: flex; flex-direction: column; gap: 6px; }
 .bar-line { display: flex; justify-content: space-between; font-size: 13px; color: var(--soft); }

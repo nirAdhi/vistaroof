@@ -89,7 +89,15 @@
   const labelOf = (statuses, labels) => statuses.length > 1 ? "Costs being checked" : (labels[statuses[0]] || statuses[0]);
   const STRIP = [["red"], ["amber"], ["green"], ["incomplete", "check"], ["not_started"], ["none"]];  // the status strip, one count per label
   const statusCounts = (t) => STRIP.map((ss) => { const n = ss.reduce((acc, k) => acc + (t.by_status[k] || 0), 0); return n ? `<a class="scount" href="/jobs?status=${ss.join(",")}" data-link><i class="dot ${ss[0]}"></i>${esc(labelOf(ss, t.labels))} <b>${n}</b></a>` : ""; }).join("");
-  const pill = (j, lg) => `<span class="pill ${j.status} ${lg ? "lg" : ""}">${esc(clientLabel(j))}</span>`;
+  // a finished job: "Finished" when set by hand or billed out, "Finished?" (with what is not billed) when the rule finished it short
+  const finishedPill = (j, lg) => `<span class="pill ${j.finished_label === "Finished?" ? "amber" : "none"} ${lg ? "lg" : ""}">${esc(j.finished_label || "Finished")}</span>`;
+  const unbilledNote = (j) => j.finished_label === "Finished?" && j.unbilled ? `<span class="small soft">${eur(j.unbilled)} not billed</span>` : "";
+  const pill = (j, lg) => j.live === false ? finishedPill(j, lg) : `<span class="pill ${j.status} ${lg ? "lg" : ""}">${esc(clientLabel(j))}</span>`;
+  const STATE_WORDS = { automatic: "Automatic", live: "Live", finished: "Finished" };
+  // an admin sets the job's state on its page: Automatic (the rule decides), Live or Finished; a hand-set state always wins and every sync keeps it
+  const stateControl = (j) => state.me && state.me.role === "admin"
+    ? `<label class="state-ctl small">State <select id="jobState" aria-label="Job state">${Object.entries(STATE_WORDS).map(([v, l]) => `<option value="${v}" ${(j.state || "automatic") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>`
+    : j.state && j.state !== "automatic" ? `<span class="small soft">${esc(STATE_WORDS[j.state])}, set by hand</span>` : "";
   const bar = (v, tone, lg) => `<div class="bar ${lg ? "lg" : ""}"><i class="${tone}" style="width:${Math.max(0, Math.min(100, v || 0))}%"></i></div>`;
   const jobHref = (j) => `/job/${encodeURIComponent(j.code || j.ref || j.full_name)}`;
   // the margin on a card: the forecast when there is one; else the quoted margin from the sheet, except on an over-budget job (it would read as reassurance), which shows the overrun instead
@@ -455,6 +463,7 @@
     const h = state.home || await loadHome();
     const status = params.get("status"), client = params.get("client");
     if (params.get("view") === "billing") { renderBilling(h); return; }
+    if (params.get("view") === "check") { renderCheckFinished(h); return; }
     if (client) { await renderClient(client); return; }
     if (status) {  // one status, from a count on Home: the jobs under that label, nothing else ("Costs being checked" is two of the ledger's)
       const wanted = status.split(",");
@@ -475,7 +484,8 @@
     const clients = clientTable(h);
     const all = params.get("all") === "1", limit = all ? clients.length : 10;
     $("#app").innerHTML = `
-      <div class="head"><div><h1>Jobs</h1><p class="soft" style="margin:6px 0 0">${h.jobs.length} live, ${h.finished.length} finished, across ${clients.length} client${clients.length === 1 ? "" : "s"}. Figures to date. A client opens its jobs; a heading sorts.</p></div></div>
+      <div class="head"><div><h1>Jobs</h1><p class="soft" style="margin:6px 0 0">${h.jobs.length} live, ${h.finished.length} finished, across ${clients.length} client${clients.length === 1 ? "" : "s"}. Figures to date. A client opens its jobs; a heading sorts.</p>
+        ${h.check_finished && h.check_finished.length ? `<p style="margin:6px 0 0"><a href="/jobs?view=check" data-link style="font-weight:600;font-size:14px">Check if finished: ${h.check_finished.length} job${h.check_finished.length === 1 ? "" : "s"}</a></p>` : ""}</div></div>
       <section class="card"><div id="clientTbl"></div>
       ${clients.length > limit ? `<p style="margin:12px 0 0"><a href="/jobs?all=1" data-link class="see-all">Show all ${clients.length} clients</a></p>` : ""}</section>`;
     bindClientTable($("#clientTbl"), clients, limit);
@@ -484,7 +494,7 @@
     const h = state.home || await loadHome();
     const live = h.jobs.filter((j) => clientName(j.client) === name), done = (h.finished || []).filter((j) => clientName(j.client) === name);
     const sum = (list, k) => list.reduce((acc, j) => acc + (j[k] || 0), 0);
-    const row = (j, isLive) => `<tr class="rowlink" data-href="${jobHref(j)}"><td><a href="${jobHref(j)}" data-link><b>${esc(j.name)}</b>${j.code ? ` <span class="small">${esc(j.code)}</span>` : ""}</a></td><td>${isLive ? pill(j) : `<span class="pill none">Finished</span>`}</td><td class="n">${eur(j.contract)}</td><td class="n">${eur(j.billed || 0)}</td><td class="n">${isLive ? eur(j.wih) : "—"}</td><td class="n">${eur(j.cost)}</td></tr>`;
+    const row = (j, isLive) => `<tr class="rowlink" data-href="${jobHref(j)}"><td><a href="${jobHref(j)}" data-link><b>${esc(j.name)}</b>${j.code ? ` <span class="small">${esc(j.code)}</span>` : ""}</a></td><td>${isLive ? pill(j) : `${finishedPill(j)} ${unbilledNote(j)}`}</td><td class="n">${eur(j.contract)}</td><td class="n">${eur(j.billed || 0)}</td><td class="n">${isLive ? eur(j.wih) : "—"}</td><td class="n">${eur(j.cost)}</td></tr>`;
     const rows = [...live.map((j) => row(j, true)), ...done.map((j) => row(j, false))].join("");
     const n = live.length + done.length;
     $("#app").innerHTML = `${backLink("/jobs", "Back to jobs")}
@@ -494,6 +504,17 @@
     bindRowLinks($("#app"));
   }
 
+  // "Check if finished": the jobs the rule placed but the billing contradicts, largest amounts first; a job opens to set its state
+  function renderCheckFinished(h) {
+    const list = h.check_finished || [];
+    const rows = list.map((c) => `<tr class="rowlink" data-href="${jobHref(c)}"><td><a href="${jobHref(c)}" data-link><b>${esc(c.name)}</b>${c.code ? ` <span class="small">${esc(c.code)}</span>` : ""}</a></td><td>${esc(c.client || "\u2014")}</td>
+      <td>${c.live ? pill(c) : `${finishedPill(c)} ${unbilledNote(c)}`}</td><td class="n">${eur(c.contract)}</td><td class="n">${eur(c.billed || 0)}</td><td class="n"><b>${eur(c.amount)}</b></td><td class="small soft">${esc(c.why)}</td></tr>`).join("");
+    $("#app").innerHTML = `${backLink("/jobs", "Back to jobs")}
+      <div class="head"><div><h1>Check if finished</h1><p class="soft" style="margin:6px 0 0">${list.length} job${list.length === 1 ? "" : "s"}: shown as finished with money still to bill, or live though billed out. Largest amounts first. Open a job to set its state.</p></div></div>
+      <section class="card"><div class="scroll-x"><table class="tbl"><thead><tr><th>Job</th><th>Client</th><th>Shown as</th><th class="n">Contract</th><th class="n">Billed</th><th class="n">Amount</th><th>Why</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="7" class="empty">Nothing to check: every job's billing agrees with its state.</td></tr>`}</tbody></table></div></section>`;
+    bindRowLinks($("#app"));
+  }
   // the "Left to bill" tile's list: every live job with its contract, what is billed and what is left, part billed first, the totals the tile shows
   function renderBilling(h) {
     const lb = h.tiles.left_to_bill;
@@ -522,7 +543,7 @@
     $("#app").innerHTML = `
       ${backLink("/", "Back to home")}
       <div class="head"><div><h1>${esc(j.name)}</h1><p class="soft" style="margin:6px 0 0">${esc([j.client, j.code].filter(Boolean).join(" · "))}</p></div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">${pill(j, true)}<a class="btn primary" href="/api/home/job/report?ref=${encodeURIComponent(ref)}">Download job report</a></div></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">${pill(j, true)}${unbilledNote(j)}${stateControl(j)}<a class="btn primary" href="/api/home/job/report?ref=${encodeURIComponent(ref)}">Download job report</a></div></div>
       ${j.unread ? `<div class="note">${j.unread} file${j.unread === 1 ? "" : "s"} naming this job ${j.unread === 1 ? "is" : "are"} not read yet, so the costs are not complete.</div>` : ""}
       <section class="figs">
         <div class="card fig"><span class="label">Contract value</span><span class="big">${eur(j.contract)}</span></div>
@@ -548,6 +569,16 @@
         </section>
       </div>`;
     bindDocs($("#app"));
+    const sel = $("#jobState");
+    if (sel) sel.addEventListener("change", async () => {
+      const chosen = sel.value;
+      try {
+        await api("/api/admin/job-state", { method: "PUT", body: JSON.stringify({ ref: j.code || j.ref || j.full_name, state: chosen }) });
+        state.home = null;  // Home, Jobs and the client pages read the state afresh
+        toast(chosen === "automatic" ? "State set to Automatic: the rule decides" : `State set to ${STATE_WORDS[chosen]}`);
+        await renderJob(ref);
+      } catch (e) { toast(e.message); sel.value = j.state || "automatic"; }
+    });
   }
 
   async function renderOverheads() {

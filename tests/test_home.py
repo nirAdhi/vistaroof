@@ -613,3 +613,58 @@ def test_spent_each_month_adds_up_to_the_years_spent_figure_and_names_the_invoic
     old = admin.get(f"/api/home/months?year={year - 2}").json()
     assert old["total"] == old["months"][5]["total"] == 900 and old["years"] == m["years"]
     assert admin.get("/api/home/months?year=1999").status_code == 422
+
+
+def test_a_state_set_by_hand_wins_over_the_rule_and_the_check_if_finished_list(admin, fresh_db):
+    """An admin sets a job Live, Finished or Automatic. A hand-set state always wins over the rule, is written to the
+    audit log with who and when, and survives the directory being rebuilt. A job the rule finished with money still to
+    bill reads "Finished?" with the unbilled amount and sits on the "Check if finished" list, as does a live job that is
+    billed out; a job set by hand is not listed. Left to bill counts live jobs only, so setting a job Live adds its
+    unbilled amount."""
+    y = date.today().year
+    _record("C155", "Old Yard (job 155)", "Riverside Developments", y - 1, 50000, 20)  # old sheet, 90% billed, no recent invoice: finished by the rule, "Finished?"
+    _billed("Old Yard (job 155)", f"{y - 1}-04", 45000)
+    _record("C214", "Mill Lane (job 214)", "Riverside Developments", y - 1, 100000, 25)  # billed out: "Finished"
+    _billed("Mill Lane (job 214)", f"{y - 1}-06", 100000)
+    _record("C290", "Harbour View (job 290)", "Harbour Homes", y + 1, 120000, 25)  # a third billed on the latest sheet: live by the rule
+    _billed("Harbour View (job 290)", f"{y - 1}-09", 40000)
+    _record("C223", "Pier Road (job 223)", "Harbour Homes", y - 1, 90000, 25)  # billed out, but an invoice today: live by the rule, on the check list
+    _billed("Pier Road (job 223)", f"{y - 1}-08", 90000)
+    _invoice("C223 a.pdf", "Membrane Supplies", 400, date.today().isoformat(), "Pier Road (job 223)")
+    jobs.refresh()
+    h = admin.get("/api/home").json()
+    live, finished = {j["code"]: j for j in h["jobs"]}, {j["code"]: j for j in h["finished"]}
+    assert set(live) == {"C290", "C223"} and set(finished) == {"C155", "C214"}
+    assert (finished["C155"]["finished_label"], finished["C155"]["unbilled"], finished["C155"]["state"], finished["C155"]["live"]) == ("Finished?", 5000, "automatic", False)
+    assert (finished["C214"]["finished_label"], finished["C214"]["unbilled"], finished["C214"]["fully_billed"]) == ("Finished", 0, True)
+    assert (live["C290"]["live"], live["C290"]["state"], live["C290"]["finished_label"], live["C223"]["fully_billed"]) == (True, "automatic", None, True)
+    assert [(c["code"], c["amount"], c["live"]) for c in h["check_finished"]] == [("C223", 90000, True), ("C155", 5000, False)]  # largest amounts first
+    assert h["tiles"]["left_to_bill"]["total"] == 80000 and h["tiles"]["live_jobs"] == 2
+    # set by hand: Live adds the unbilled amount to Left to bill and takes the job off the list
+    r = admin.put("/api/admin/job-state", json={"ref": "C155", "state": "live"})
+    assert r.status_code == 200 and r.json()["states"] == {"155": "live"}
+    h = admin.get("/api/home").json()
+    live = {j["code"]: j for j in h["jobs"]}
+    assert live["C155"]["state"] == "live" and live["C155"]["wih"] == 5000 and h["tiles"]["left_to_bill"]["total"] == 85000 and h["tiles"]["live_jobs"] == 3
+    assert [c["code"] for c in h["check_finished"]] == ["C223"]
+    page = admin.get("/api/home/job?ref=C155").json()
+    assert (page["live"], page["state"], page["unbilled"], page["finished_label"]) == (True, "live", 5000, None)
+    rows = db.audit_rows(action="job_state")
+    assert rows and (rows[0]["target"], rows[0]["details"], rows[0]["actor"]) == ("C155", "live", "Admin") and rows[0]["at"]  # the built-in admin signs as "Admin"
+    jobs.refresh()  # the directory rebuilt, as a sync does: the state is kept
+    assert "C155" in {j["code"] for j in admin.get("/api/home").json()["jobs"]}
+    # Finished by hand: reads "Finished" (not "Finished?") though money is unbilled, and is not on the list; Left to bill drops it
+    assert admin.put("/api/admin/job-state", json={"ref": "Harbour View (job 290)", "state": "finished"}).status_code == 200
+    h = admin.get("/api/home").json()
+    finished = {j["code"]: j for j in h["finished"]}
+    assert (finished["C290"]["finished_label"], finished["C290"]["state"], finished["C290"]["unbilled"]) == ("Finished", "finished", 80000)
+    assert [c["code"] for c in h["check_finished"]] == ["C223"] and h["tiles"]["left_to_bill"]["total"] == 5000
+    page = admin.get("/api/home/job?ref=C290").json()
+    assert (page["live"], page["state"], page["finished_label"]) == (False, "finished", "Finished")
+    # back to Automatic: the rule decides again
+    assert admin.put("/api/admin/job-state", json={"ref": "C290", "state": "automatic"}).status_code == 200
+    assert admin.put("/api/admin/job-state", json={"ref": "C155", "state": "automatic"}).status_code == 200
+    h = admin.get("/api/home").json()
+    assert {j["code"] for j in h["jobs"]} == {"C290", "C223"} and h["tiles"]["left_to_bill"]["total"] == 80000 and home.job_states() == {}
+    assert admin.put("/api/admin/job-state", json={"ref": "C290", "state": "maybe"}).status_code == 422
+    assert len(db.audit_rows(action="job_state")) == 4

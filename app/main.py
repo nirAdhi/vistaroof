@@ -1331,6 +1331,23 @@ class ClientNames(BaseModel):
     names: dict[str, str] = Field(default_factory=dict)  # {"Alphaserv Ltd": "Alphaserve"}
 
 
+class JobState(BaseModel):
+    ref: str = Field(..., min_length=1, max_length=300)  # the C-number ("C270") or the job's full name
+    state: str = Field(..., pattern="^(automatic|live|finished)$")
+
+
+@app.put("/api/admin/job-state", dependencies=[Depends(require_admin)])
+def admin_job_state(body: JobState, request: Request) -> dict[str, Any]:
+    """A job's state set by hand: Live, Finished, or Automatic (the rule decides). A hand-set state always wins, is kept
+    in the settings so every sync keeps it, and is written to the audit log with who set it and when."""
+    try:
+        states = home.set_job_state(body.ref, body.state)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    db.audit("job_state", _actor(request), target=body.ref, details=body.state, ip=_client_ip(request))
+    return {"ref": body.ref, "state": body.state, "states": states}
+
+
 @app.put("/api/admin/client-names", dependencies=[Depends(require_admin)])
 def admin_client_names(body: ClientNames) -> dict[str, Any]:
     """The display name per client (Home, Jobs, the ledger): the stored map replaced by the form's lines, any
