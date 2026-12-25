@@ -98,8 +98,9 @@ def job_report(j: dict[str, Any], company: str | None = None, today: date | None
     y = H - 56
     p.text(m, y, j["name"], 20, True)
     p.text(m, y - 18, " · ".join(x for x in (j.get("client"), j.get("code")) if x), 10.5, color=SOFT)
-    tone = TONE.get(j.get("status") or "none", TONE["none"])
-    label = j.get("label") or ""
+    live = j.get("live", True)
+    tone = TONE.get(j.get("status") or "none", TONE["none"]) if live else TONE["amber" if j.get("shown_as") == "Finished?" else "none"]
+    label = j.get("shown_as") or j.get("label") or ""  # the pill as Home, the client page and the job page show it
     p.rect(W - m - 0.52 * 9 * len(label) - 16, y - 6, 0.52 * 9 * len(label) + 16, 18, tone)
     p.text(W - m - 0.52 * 9 * len(label) - 8, y - 1, label, 9, True, (1, 1, 1))
     p.text(W - m, y - 18, f"{company + ' · ' if company else ''}{today.strftime('%d %b %Y')}", 9, color=SOFT, right=W - m)

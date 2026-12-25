@@ -104,7 +104,7 @@ def test_a_job_not_yet_billed_is_live_and_not_started_and_a_billed_job_without_c
     assert (finished["C150"]["status"], finished["C150"]["label"]) == ("incomplete", "Costs incomplete")
     page = admin.get("/api/home/job?ref=C150").json()
     assert page["status"] == "incomplete" and page["sentence"].startswith("100% of the work is billed to the client but only 0% of the cost budget is spent")
-    assert b"Costs incomplete" in admin.get("/api/home/job/report?ref=C150").content
+    assert finished["C150"]["shown_as"] == "Finished" and b"Finished" in admin.get("/api/home/job/report?ref=C150").content  # a finished job's report says so, as its pages do
     assert admin.get("/api/home/job?ref=C282").json()["label"] == "Not started"
     # the rule itself: incomplete beats green, never red or amber
     th = dict(home.THRESHOLDS)
@@ -684,3 +684,40 @@ def test_a_state_set_by_hand_wins_over_the_rule_and_the_check_if_finished_list(a
         assert finished["C156"]["finished_label"] == "Finished?" and [c["code"] for c in h["check_finished"]["not_billed"]] == ["C155", "C156"] and h["check_finished"]["unbilled_total"] == 5050
     finally:
         admin.put("/api/admin/settings", json={"finished_short_eur": 100})
+
+
+def test_every_job_has_the_same_live_state_and_label_on_home_its_client_page_its_job_page_and_its_report(admin, fresh_db):
+    """One computation behind every page: for each job, Home's card (the client page reads the same cards), the job
+    page and the PDF report agree on live or finished, the state, the label shown and the unbilled amount."""
+    y = date.today().year
+    old = (date.today() - timedelta(days=200)).isoformat()
+    _record("C254", "Oak Drive (job 254)", "Harbour Homes", y, 300000, 25)  # live: on the latest sheet, part billed, a cost
+    _billed("Oak Drive (job 254)", f"{y}-03", 120000)
+    _invoice("C254 a.pdf", "Membrane Supplies", 50000, f"{y}-03-10", "Oak Drive (job 254)")
+    _record("C270", "Elm Court (job 270)", "Harbour Homes", y, 900000, 25)  # live, over budget
+    _billed("Elm Court (job 270)", f"{y}-02", 100000)
+    _invoice("C270 a.pdf", "Membrane Supplies", 700000, f"{y}-02-10", "Elm Court (job 270)")
+    _record("C281", "Mill Lane (job 281)", "Riverside Developments", y, 200000, 25)  # live, nothing billed: Not started
+    _record("C242", "Booth Row (job 242)", "Riverside Developments", y, 150000, 25)  # live, billed, no cost: Costs being checked
+    _billed("Booth Row (job 242)", f"{y}-01", 60000)
+    _record("C278", "Andrew Park (job 278)", "Oakfield Developments", y - 1, 80000, 25)  # off the latest sheet, a recent invoice: live
+    _billed("Andrew Park (job 278)", f"{y - 1}-06", 80000)
+    _invoice("C278 a.pdf", "Membrane Supplies", 2000, date.today().isoformat(), "Andrew Park (job 278)")
+    _record("C155", "Old Yard (job 155)", "Riverside Developments", y - 1, 50000, 20)  # finished by the rule, short: Finished?
+    _billed("Old Yard (job 155)", f"{y - 1}-04", 45000)
+    _invoice("C155 a.pdf", "Membrane Supplies", 30000, old, "Old Yard (job 155)")
+    _record("C214", "Elm Rise (job 214)", "Riverside Developments", y - 1, 100000, 25)  # billed out: Finished
+    _billed("Elm Rise (job 214)", f"{y - 1}-06", 100000)
+    jobs.refresh()
+    assert admin.put("/api/admin/job-state", json={"ref": "C214", "state": "live"}).status_code == 200  # one set by hand
+    h = admin.get("/api/home").json()
+    cards = h["jobs"] + h["finished"]
+    assert {c["code"] for c in h["jobs"]} == {"C254", "C270", "C281", "C242", "C278", "C214"} and {c["code"] for c in h["finished"]} == {"C155"}
+    assert {c["code"]: c["shown_as"] for c in cards} == {"C254": "On track", "C270": "Over budget", "C281": "Not started", "C242": "Costs being checked", "C278": "Costs being checked", "C214": "Costs being checked", "C155": "Finished?"}
+    for c in cards:
+        page = admin.get(f"/api/home/job?ref={c['code']}").json()
+        for k in ("live", "state", "shown_as", "status", "label", "finished_label", "fully_billed", "unbilled", "contract", "billed", "cost", "last_invoice"):
+            assert page[k] == c[k], (c["code"], k, page[k], c[k])
+        pdf = admin.get(f"/api/home/job/report?ref={c['code']}").content
+        assert c["shown_as"].encode() in pdf, c["code"]
+        assert (b"Finished" in pdf) == (not c["live"]), c["code"]

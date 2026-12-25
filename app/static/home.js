@@ -92,7 +92,7 @@
   // a finished job: "Finished" when set by hand or billed out, "Finished?" (with what is not billed) when the rule finished it short
   const finishedPill = (j, lg) => `<span class="pill ${j.finished_label === "Finished?" ? "amber" : "none"} ${lg ? "lg" : ""}">${esc(j.finished_label || "Finished")}</span>`;
   const unbilledNote = (j) => j.finished_label === "Finished?" && j.unbilled ? `<span class="small soft">${eur(j.unbilled)} not billed</span>` : "";
-  const pill = (j, lg) => j.live === false ? finishedPill(j, lg) : `<span class="pill ${j.status} ${lg ? "lg" : ""}">${esc(clientLabel(j))}</span>`;
+  const pill = (j, lg) => j.live === false ? finishedPill(j, lg) : `<span class="pill ${j.status} ${lg ? "lg" : ""}">${esc(j.shown_as || clientLabel(j))}</span>`;
   const STATE_WORDS = { automatic: "Automatic", live: "Live", finished: "Finished" };
   // an admin sets the job's state on its page: Automatic (the rule decides), Live or Finished; a hand-set state always wins and every sync keeps it
   const stateControl = (j) => state.me && state.me.role === "admin"

@@ -195,12 +195,13 @@ def job_card(pj: dict[str, Any], client: str | None, th: dict[str, int], live: b
     b = _billing(pj, th.get("finished_short_eur", THRESHOLDS["finished_short_eur"]))
     # a finished job reads "Finished" when set by hand or billed out, "Finished?" when the rule finished it with money still to bill
     finished_label = None if live else ("Finished" if state == "finished" or b["fully_billed"] else "Finished?")
+    shown_as = finished_label or ("Costs being checked" if s["status"] in ("incomplete", "check") else s["label"])  # the pill on Home, the client page, the job page and the report
     return {"name": _short_name(pj["name"]), "full_name": pj["name"], "ref": jobs.ref_from(pj["name"]), "code": code_of(pj),
             "client": None if client == jobs.NO_CLIENT else client, "contract": pj.get("contract_full"), "cost": _r(pj.get("paid_out_to_date") or 0),
             "budget": pj.get("budget_cost"), "billed": pj.get("billed_to_client"), "wih": _wih(pj), "sheet_year": pj.get("sheet_year"),
             "quoted_margin": pj.get("quoted_margin"), "last_month": _last_month(pj), "name_only_cost": _r(pj.get("name_only_cost") or 0),
             "invoices": pj.get("docs_to_date", 0), "unread": pj.get("unread_count", 0), "last_invoice": pj.get("last_invoice_date"),
-            "live": live, "state": state or "automatic", "finished_label": finished_label, **b, **s}
+            "live": live, "state": state or "automatic", "finished_label": finished_label, "shown_as": shown_as, **b, **s}
 
 
 def check_finished(live: list[dict[str, Any]], finished: list[dict[str, Any]]) -> dict[str, Any]:
@@ -208,7 +209,7 @@ def check_finished(live: list[dict[str, Any]], finished: list[dict[str, Any]]) -
     contract by the setting or more, the largest unbilled amount first, with the total. "Fully billed, but still live":
     the jobs billed out that are live only for a supplier invoice in the last three months, the newest invoice first,
     with its date. A state set by hand is the person's answer, so that job is in neither."""
-    keys = ("name", "full_name", "ref", "code", "client", "live", "status", "label", "finished_label", "contract", "billed", "unbilled", "last_invoice")
+    keys = ("name", "full_name", "ref", "code", "client", "live", "status", "label", "finished_label", "shown_as", "contract", "billed", "unbilled", "last_invoice")
     not_billed = sorted(({**{k: j.get(k) for k in keys}, "why": "Not fully billed"} for j in finished if j["state"] == "automatic" and not j["fully_billed"] and j.get("unbilled")),
                         key=lambda r: -(r["unbilled"] or 0))
     still_live = sorted(({**{k: j.get(k) for k in keys}, "why": "Recent supplier invoice"} for j in live if j["state"] == "automatic" and j["fully_billed"]),
@@ -454,14 +455,13 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
     detail = analytics.job_detail(docs, j["name"], None, None, unread=unread)
     if detail is None:
         return None
-    row = {**detail, "paid_out_to_date": detail["all_time"]["expenses"], "name_only_cost": detail["all_time"].get("name_only") or 0, "job_no": j.get("job_no"), "name": j["name"]}
-    s = status_of(row)
-    states = job_states()
-    today = date.today()
-    latest_year = max((x.get("sheet_year") or 0 for c in analytics.clients(docs, None, None) for x in c["jobs"]), default=0)
-    live = live_now(row, latest_year, (today - timedelta(days=90)).isoformat()[:7], states)
-    hand = states.get(job_key(row))
-    b = _billing(row, thresholds()["finished_short_eur"])
+    th = thresholds()
+    live_cards, finished_cards = _cards(docs, unread, date.today(), th)  # the one computation behind Home and the client pages: the same live state and label here and on the report
+    card = next((c for c in live_cards + finished_cards if c["full_name"] == j["name"]), None)
+    if card is None:  # a job the directory knows but the clients' rows do not list
+        row = {**detail, "paid_out_to_date": detail["all_time"]["expenses"], "name_only_cost": detail["all_time"].get("name_only") or 0, "job_no": j.get("job_no"), "name": j["name"]}
+        card = job_card(row, j.get("client"), th)
+    s = {k: card[k] for k in status_of({}, th)}
     by_id = {d["id"]: d for d in docs}
     cost_rows = [r for r in detail["documents"] if r.get("group") in analytics.COST_GROUPS]
     buckets = {label: 0.0 for label, _ in BUCKETS}
@@ -478,8 +478,7 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
         "client": jobs.canon_client(j.get("client")), "contract": detail.get("contract_full"), "cost": _r(detail["all_time"]["expenses"]),
         "budget": detail.get("budget_cost"), "billed": detail.get("billed_to_client"), "wih": detail.get("wih"), "quoted_margin": detail.get("quoted_margin"),
         "name_only_cost": _r(detail["all_time"].get("name_only") or 0), **s, "unread": detail.get("unread", 0),
-        "live": live, "state": hand or "automatic", **b,  # the state set by hand wins over the rule; what is not billed
-        "finished_label": None if live else ("Finished" if hand == "finished" or b["fully_billed"] else "Finished?"),
+        **{k: card[k] for k in ("live", "state", "fully_billed", "unbilled", "finished_label", "shown_as", "last_invoice")},  # as the card has them
         "where": [{"label": lab, "amount": _r(v), "share": _r(v / total * 100) if total else 0} for lab, v in buckets.items()],
         "suppliers": [{"supplier": x["supplier"], "invoices": x["docs"], "amount": x["expenses"]} for x in detail.get("by_supplier") or []],
         "invoices": invoices, "invoice_count": len(invoices),
