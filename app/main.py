@@ -1967,8 +1967,8 @@ def admin_backups() -> dict[str, Any]:
 
 @app.post("/api/admin/backups/files/{kind}", dependencies=[Depends(require_admin)])
 def admin_backup_files(kind: str, request: Request) -> dict[str, Any]:
-    """"Run incremental now" / "Run full now": the files backup in the background, refused while another backup runs
-    or when it would leave under the free space kept. A running sync is paused between files for it."""
+    """"Run incremental now" / "Run full now": the files backup in the background, refused while a sync or another
+    backup runs, or when it would leave under the free space kept."""
     if kind not in ("inc", "full"):
         raise HTTPException(404, "inc or full")
     why = nightly.busy()

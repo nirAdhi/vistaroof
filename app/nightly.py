@@ -42,8 +42,7 @@ log = logging.getLogger(__name__)
 
 DEFAULTS = {"backup_db_time": "01:00", "backup_files_time": "02:00", "backup_keep_days": 14, "backup_keep_monthly": 3, "backup_min_free_gb": 10}
 STALE_HOURS = 36  # no backup of any kind succeeded for this long: an alert
-RETRY_SECONDS = 900  # a run that could not start (waiting, failed) is tried again after this, not the next night
-PAUSE_WAIT_SECONDS = 900.0  # how long a files run waits for a running sync to reach a gap between files (a file in the reader can take minutes)
+RETRY_SECONDS = 3600  # a run that could not start (busy, failed) is tried again after this
 _lock = threading.Lock()
 
 
@@ -144,53 +143,15 @@ def plan(kind: str, rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
             "allowed": free is not None and free - new_bytes >= min_free, "first": base is None}
 
 
-class Waiting(RuntimeError):
-    """The run could not start yet and is tried again in RETRY_SECONDS: not a failure."""
-
-
 def busy(claimed: bool = False) -> str | None:
-    """Why a run cannot start now: another backup is going. A sync is no reason: the database is copied beside it
-    (SQLite's online backup is safe while the app writes) and a files run pauses it between files (``hold_sync``).
-    ``claimed``: the backup slot was taken by ``start()`` for this very run."""
+    """Why a run cannot start now: a sync or another backup is going. ``claimed``: the backup slot was taken by
+    ``start()`` for this very run, so only a sync counts."""
+    from . import sync
+    if sync.is_running():
+        return "a sync is running"
     if not claimed and backup.status()["running"]:
         return "another backup is running"
     return None
-
-
-def _waiting(what: str, why: str, now: datetime | None = None) -> str:
-    """Record what a run waits for, for the Backups card ("waiting for…"), and say it."""
-    since = (now or datetime.now()).strftime("%H:%M")
-    text = f"{what}: waiting for {why} (since {since}; tried again every {RETRY_SECONDS // 60} minutes)"
-    settings.set_value("backup_waiting", text)
-    return text
-
-
-def hold_sync(what: str, wait: float | None = None) -> None:
-    """Ask the sync to stand still between files and to hold new runs while the files backup fetches, and wait until it
-    does. A sync that is not running is only held. Raises ``Waiting`` when a running sync has not reached a gap
-    within ``wait`` seconds (a file in the reader can take minutes): the request stands, so the sync pauses at its
-    next gap and the run tried again in RETRY_SECONDS finds it paused. ``release_sync`` always follows a run."""
-    from . import sync
-    sync.request_pause(what)
-    deadline = time.monotonic() + (PAUSE_WAIT_SECONDS if wait is None else wait)
-    renewed = time.monotonic()
-    while sync.is_running() and not sync.is_paused():
-        if backup._state["stop"]:
-            sync.release_pause()
-            raise InterruptedError("stopped by the admin")
-        if time.monotonic() >= deadline:
-            sync.request_pause(what, seconds=RETRY_SECONDS + sync.PAUSE_GRACE)  # stands until the next try
-            raise Waiting("the sync to pause between files")
-        if time.monotonic() - renewed > 30:
-            sync.request_pause(what)
-            renewed = time.monotonic()
-        backup._set(message="Waiting for the sync to pause between files…")
-        time.sleep(1.0)
-
-
-def release_sync() -> None:
-    from . import sync
-    sync.release_pause()
 
 
 # ------------------------------------------------------------------ the runs
@@ -242,23 +203,10 @@ def run(kind: str, trigger: str = "scheduled", now: datetime | None = None, clai
     base_entries = {e["key"]: e for e in (load_manifest(base["name"]) or {}).get("files", [])} if base else {}
     name = f"{(now or datetime.now()).strftime('%Y%m%d-%H%M%S')}-{kind}"
     started = (now.astimezone(timezone.utc) if now and now.tzinfo else now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
-    backup._set(running=True, kind=f"files-{kind}", phase="waiting", message="Waiting for the sync to pause between files…", total=len(rows), done=0, bytes=0, errors=[],
-                started_at=started, finished_at=None, last_name=name, **({} if claimed else {"stop": False}))
-    try:
-        hold_sync(f"the {'full' if kind == 'full' else 'incremental'} files backup")  # a running sync stands still between files; new runs wait
-    except BaseException as exc:
-        if isinstance(exc, Waiting):
-            backup._set(running=False, phase="waiting", message=f"Files backup waiting for {exc}", finished_at=None)
-        else:
-            release_sync()
-            backup._set(running=False, phase="stopped" if isinstance(exc, InterruptedError) else "failed", message=f"Files backup not started: {exc}",
-                        finished_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
-        raise
-    settings.set_value("backup_waiting", "")
     manifests_dir().mkdir(parents=True, exist_ok=True)
     store_dir().mkdir(parents=True, exist_ok=True)
-    renewed = time.monotonic()
-    backup._set(running=True, kind=f"files-{kind}", phase="files", message=f"{'Full' if kind == 'full' else 'Incremental'} files backup: {p['to_fetch']} of {len(rows)} files to fetch…")
+    backup._set(running=True, kind=f"files-{kind}", phase="files", message=f"{'Full' if kind == 'full' else 'Incremental'} files backup: {p['to_fetch']} of {len(rows)} files to fetch…",
+                total=len(rows), done=0, bytes=0, errors=[], started_at=started, finished_at=None, last_name=name, stop=False)
     files: list[dict[str, Any]] = []
     fetched = unchanged = failed = 0
     new_bytes = 0
@@ -282,10 +230,6 @@ def run(kind: str, trigger: str = "scheduled", now: datetime | None = None, clai
             for r in items:
                 if backup._state["stop"]:
                     raise InterruptedError("stopped by the admin")
-                if time.monotonic() - renewed > 30:  # the hold on the sync is renewed while the run goes, and runs out by itself if this process dies
-                    from . import sync
-                    sync.request_pause(f"the {'full' if kind == 'full' else 'incremental'} files backup")
-                    renewed = time.monotonic()
                 key = _key(r)
                 prev = base_entries.get(key)
                 entry = {"key": key, "id": r["id"], "source": (src_row or {}).get("name") or r.get("source"), "source_ref": r.get("source_ref"), "source_id": r.get("source_id"),
@@ -332,8 +276,6 @@ def run(kind: str, trigger: str = "scheduled", now: datetime | None = None, clai
     except Exception as exc:
         error = f"{type(exc).__name__}: {str(exc)[:200]}"
         log.exception("files backup failed")
-    finally:
-        release_sync()  # whatever happened: the sync carries on from the next file, held runs start
     finished = datetime.now(timezone.utc).isoformat(timespec="seconds")
     total_bytes = sum(int(f.get("size") or 0) for f in files if f.get("sha256"))
     if error and "stopped" not in error and not ok and fetched == 0:
@@ -364,9 +306,6 @@ def start(kind: str, trigger: str = "manual") -> None:
 def _quiet(kind: str, trigger: str) -> None:
     try:
         run(kind, trigger, claimed=True)
-    except Waiting as exc:
-        log.info("files backup (%s) waits for %s", kind, exc)
-        _waiting(f"{'Full' if kind == 'full' else 'Incremental'} files backup", str(exc))
     except Exception as exc:
         log.error("files backup (%s) did not run: %s", kind, exc)
         settings.set_many({"backup_files_last_error": f"{datetime.now(timezone.utc).isoformat(timespec='seconds')}: {kind} backup: {exc}"[:300]})
@@ -479,10 +418,8 @@ def _tried_recently(key: str, now: float) -> bool:
 
 
 def tick(now: datetime | None = None) -> dict[str, Any]:
-    """Called every minute by the backup scheduler: the database copy at its time (beside a sync: the online copy is
-    safe), the files run at its time (a running sync is paused between files for it), once a day each, caught up
-    later in the day if missed and tried again every RETRY_SECONDS while one waits, and the alert when nothing has
-    succeeded for 36 hours."""
+    """Called every minute by the backup scheduler: the database copy at its time, the files run at its time (once a
+    day each, caught up later in the day if missed), and the alert when nothing has succeeded for 36 hours."""
     now = now or datetime.now()
     today = now.date().isoformat()
     did: dict[str, Any] = {}
@@ -490,8 +427,8 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
     h, m = _hhmm("backup_db_time")
     if now >= now.replace(hour=h, minute=m, second=0, microsecond=0) and settings.get("backup_db_last_date", "") != today and not _tried_recently("backup_db_last_try", stamp):
         settings.set_value("backup_db_last_try", str(stamp))
-        if busy():  # another backup: a sync is no reason, the online copy is safe beside it
-            did["db"] = "waiting: " + _waiting("Database copy", busy(), now)
+        if busy():
+            did["db"] = f"waiting: {busy()}"
         else:
             p = plan("inc")  # the database copy is small: the free-space rule on the file plan guards the disk
             if p["free_bytes"] is not None and p["free_bytes"] - config.DB_PATH.stat().st_size < p["min_free_bytes"]:
@@ -500,7 +437,7 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
             else:
                 try:
                     item = backup.app_backup()
-                    settings.set_many({"backup_db_last_date": today, "backup_waiting": ""})
+                    settings.set_value("backup_db_last_date", today)
                     did["db"] = item["name"]
                 except Exception as exc:
                     log.error("nightly database backup failed: %s", exc)
@@ -510,17 +447,14 @@ def tick(now: datetime | None = None) -> dict[str, Any]:
     if now >= now.replace(hour=h, minute=m, second=0, microsecond=0) and settings.get("backup_files_last_date", "") != today and not _tried_recently("backup_files_last_try", stamp):
         settings.set_value("backup_files_last_try", str(stamp))
         kind = kind_for(now.date())
-        label = f"{'Full' if kind == 'full' else 'Incremental'} files backup"
         if busy():
-            did["files"] = "waiting: " + _waiting(label, busy(), now)
+            did["files"] = f"waiting: {busy()}"
         else:
             try:
                 out = run(kind, "scheduled", now=now)
                 if out["ok"]:
                     settings.set_value("backup_files_last_date", today)
                 did["files"] = out
-            except Waiting as exc:
-                did["files"] = "waiting: " + _waiting(label, str(exc), now)
             except Exception as exc:
                 log.error("nightly files backup (%s) did not run: %s", kind, exc)
                 settings.set_many({"backup_files_last_error": f"{datetime.now(timezone.utc).isoformat(timespec='seconds')}: {kind} backup: {exc}"[:300]})
@@ -558,7 +492,7 @@ def overview() -> dict[str, Any]:
     nxt = next_runs()
     p = plan(nxt["files_kind"]) if backup.backup_dir().is_dir() else None
     return {"db": backup.last_good(), "inc": last("inc"), "full": last("full"), "files_error": settings.get("backup_files_last_error") or None,
-            "next": nxt, "plan": p, "store_bytes": store_bytes, "waiting": settings.get("backup_waiting") or None, "manifests": len(manifests()), "stale_hours": None if stale_for() is None else round(stale_for() / 3600, 1),
+            "next": nxt, "plan": p, "store_bytes": store_bytes, "manifests": len(manifests()), "stale_hours": None if stale_for() is None else round(stale_for() / 3600, 1),
             "settings": {k: setting(k) for k in DEFAULTS}}
 
 

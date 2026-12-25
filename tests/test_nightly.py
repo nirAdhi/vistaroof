@@ -1,7 +1,6 @@
 """Scheduled backups: full then incremental file backups into a content store with a manifest per run, restore of
 either date into a new folder, retention that never removes what a kept backup needs, the free-space and overlap
-guards, a failed run counting for nothing, the nightly schedule and the 36-hour alert, and both backups beside a
-running sync: the database copied beside it, the files run pausing it between files and releasing it whatever happens."""
+guards, a failed run counting for nothing, the nightly schedule and the 36-hour alert."""
 from __future__ import annotations
 
 import hashlib
@@ -13,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from app import backup, db, extract, nightly, notify, settings, sync
+from app import backup, nightly, notify, settings, sync
 
 from conftest import wait_sync
 
@@ -124,40 +123,14 @@ def test_a_run_that_cannot_start_or_fails_counts_for_nothing(admin, fresh_db, fa
     r = admin.post("/api/admin/backups/files/inc")
     assert r.status_code == 400 and "under the 10 GB" in r.json()["detail"]
     monkeypatch.setattr(shutil, "disk_usage", real)
-    # a sync that never reaches a gap between files: the run waits, says so on the card, and is tried again every 15 minutes
-    real_running, real_paused = sync.is_running, sync.is_paused
+    # never over a sync
     monkeypatch.setattr(sync, "is_running", lambda: True)
-    monkeypatch.setattr(sync, "is_paused", lambda: False)
-    monkeypatch.setattr(nightly, "PAUSE_WAIT_SECONDS", 0.3)
-    with pytest.raises(nightly.Waiting, match="the sync to pause"):
+    with pytest.raises(RuntimeError, match="a sync is running"):
         nightly.run("inc")
-    assert sync.pause_request() is not None  # the request stands: the sync pauses at its next gap, the next try finds it paused
-    settings.set_many({"backup_files_last_date": "", "backup_files_last_try": "", "backup_db_last_date": "2026-12-21"})
-    did = nightly.tick(datetime(2026, 12, 21, 2, 0))
-    assert did["files"].startswith("waiting: Incremental files backup: waiting for the sync to pause") and "every 15 minutes" in did["files"]
-    assert "the sync to pause" in admin.get("/api/admin/backups").json()["nightly"]["waiting"]
-    assert nightly.tick(datetime(2026, 12, 21, 2, 10)) == {}  # not yet
-    assert nightly.tick(datetime(2026, 12, 21, 2, 15))["files"].startswith("waiting")  # tried again after 15 minutes, not the next night
-    assert backup.status()["running"] is False and settings.get("backup_files_last_error") == ""  # waiting is not a failure
-    r = admin.post("/api/admin/backups/files/inc")  # the button: the run waits in the background, not refused
-    assert r.status_code == 200
-    for _ in range(100):
-        if not backup.status()["running"]:
-            break
-        time.sleep(0.05)
-    assert backup.status()["phase"] == "waiting"
-    monkeypatch.setattr(sync, "is_running", real_running)
-    monkeypatch.setattr(sync, "is_paused", real_paused)
-    monkeypatch.setattr(nightly, "PAUSE_WAIT_SECONDS", 900.0)
-    sync.release_pause()
-    settings.set_value("backup_files_last_try", "")
-    did = nightly.tick(datetime(2026, 12, 21, 2, 30))  # the sync idle again: the run goes, the waiting line clears
-    assert did["files"]["ok"] and admin.get("/api/admin/backups").json()["nightly"]["waiting"] is None
-    held, held_ok = did["files"], settings.get("backup_inc_last_ok")
-    settings.set_value("backup_db_last_date", "")
+    assert admin.post("/api/admin/backups/files/inc").status_code == 409
+    monkeypatch.setattr(sync, "is_running", lambda: False)
     # a run stopped half way: written as not ok, never a base, never counted, nothing removed
     (folder / "INV-1.pdf").write_bytes(b"%PDF-1.4 invoice one, v2"); os.utime(folder / "INV-1.pdf", (time.time() + 60,) * 2)
-    (folder / "INV-2.pdf").write_bytes(b"%PDF-1.4 invoice two, v2"); os.utime(folder / "INV-2.pdf", (time.time() + 60,) * 2)
     admin.post(f"/api/admin/sources/{sid}/sync"); wait_sync()
     real_open = nightly.open_source
 
@@ -174,18 +147,17 @@ def test_a_run_that_cannot_start_or_fails_counts_for_nothing(admin, fresh_db, fa
     monkeypatch.setattr(nightly, "open_source", stopping)
     out = nightly.run("inc", now=datetime(2026, 12, 21, 2, 0))
     monkeypatch.setattr(nightly, "open_source", real_open)
-    assert out["ok"] is False and "stopped" in out["error"], out
-    assert nightly.latest_good()["name"] == held["name"] and settings.get("backup_inc_last_ok") == held_ok
+    assert out["ok"] is False and "stopped" in out["error"]
+    assert nightly.latest_good()["name"] == first["name"] and settings.get("backup_inc_last_ok") == ""
     assert settings.get("backup_files_last_error") and objects_before <= {p.name for p in nightly.store_dir().rglob("*") if p.is_file()}
-    assert len(nightly.manifests(ok_only=False)) == 3 and len(nightly.manifests()) == 2
+    assert len(nightly.manifests(ok_only=False)) == 2 and len(nightly.manifests()) == 1
     assert admin.get("/api/admin/backups").json()["nightly"]["files_error"]
     good = nightly.run("inc", now=datetime(2026, 12, 22, 2, 0))  # the next good run is based on the full, not the failed one
-    assert good["ok"] and good["fetched"] == 2 and settings.get("backup_files_last_error") == ""
+    assert good["ok"] and good["fetched"] == 1 and settings.get("backup_files_last_error") == ""
     # the sources unreachable: every file fails, the run is not good
     monkeypatch.setattr(nightly, "open_source", lambda src_row: (_ for _ in ()).throw(RuntimeError("no network")))
     bad = nightly.run("full", now=datetime(2026, 12, 23, 2, 0))
     assert bad["ok"] is False and "not reachable" in bad["error"] and bad["failed"] == 3 and nightly.latest_good()["name"] == good["name"]
-    assert sync.pause_request() is None  # a run that failed has released the sync all the same
 
 
 def test_the_nightly_schedule_and_the_alert(admin, fresh_db, fake_claude, tmp_path, monkeypatch):
@@ -239,94 +211,3 @@ def test_the_database_copy_is_integrity_checked_and_a_bad_folder_is_reported_at_
     assert admin.get("/api/admin/backups").json()["startup_problem"] == problem
     (tmp_path / "missing").mkdir()
     assert backup.check_at_startup() is None and backup.startup_problem() is None
-
-
-def test_both_backups_run_beside_a_sync_which_pauses_between_files_and_reads_each_file_once(admin, fresh_db, fake_claude, tmp_path, monkeypatch):
-    folder, dest, sid = _ledger(admin, tmp_path)
-    names = [f"note-{i}.txt" for i in range(10)]
-    for n in names:
-        (folder / n).write_text(f"Supplier invoice {n} total 10.00", encoding="utf-8")
-    seen: list[str] = []
-    real_call = extract._call_model
-
-    def slow(blocks):  # every file takes a moment in the reader, so the sync is going while the backups run
-        seen.append(blocks[-1]["text"].split("File name: ", 1)[1].split("\n", 1)[0])
-        time.sleep(0.5)
-        return real_call(blocks)
-    monkeypatch.setattr(extract, "_call_model", slow)
-    paused_seen: list[bool] = []
-    known: list[int] = []  # the files the ledger knew when the backup fetched: a paused sync records no new file meanwhile
-    real_open = nightly.open_source
-
-    def watching(src_row):  # what the backup sees while it fetches: the sync stands between files, nothing in flight
-        source = real_open(src_row)
-        real_fetch = source.fetch
-
-        def fetch(meta):
-            paused_seen.append(sync.is_paused() and sync._state["in_flight"] == 0 and sync.status()["running"])
-            known.append(len(db.file_rows()))
-            return real_fetch(meta)
-        source.fetch = fetch
-        return source
-    monkeypatch.setattr(nightly, "open_source", watching)
-    admin.post(f"/api/admin/sources/{sid}/sync")
-    for _ in range(200):
-        if sync.status()["processed"] >= 1:
-            break
-        time.sleep(0.05)
-    assert sync.status()["running"]
-    # 01:00: the database copy runs beside the sync
-    day = datetime(2026, 12, 23, 1, 0)
-    did = nightly.tick(day)
-    assert did["db"].startswith("ledger-app-") and "files" not in did
-    assert sync.status()["running"] and sync.is_paused() is False  # the sync was not touched
-    # 02:00: the files run pauses the sync between files, fetches every file, then lets it go on
-    did = nightly.tick(day.replace(hour=2))
-    assert did["files"]["ok"] and did["files"]["kind"] == "full" and did["files"]["failed"] == 0
-    assert paused_seen and all(paused_seen)
-    assert 3 < did["files"]["count"] <= 13 and did["files"]["count"] == known[0] == known[-1]  # every file the ledger knew, none recorded while it stood still
-    assert sync.pause_request() is None  # released
-    wait_sync()
-    st = sync.status()
-    assert st["paused"] is False and st["in_flight"] == 0 and st["processed"] == 10 and st["errors"] == 0
-    assert sorted(seen) == sorted(names)  # every file read once, none twice
-    run = db.last_runs(1)[0]
-    assert run["status"] == "done" and run["processed"] == 10
-    assert admin.get("/api/admin/backups").json()["nightly"]["waiting"] is None
-    # a sync asked for while the files backup holds the sync waits, and starts when the hold is released
-    (folder / names[0]).write_text("Supplier invoice note-0 total 11.00", encoding="utf-8"); os.utime(folder / names[0], (time.time() + 60,) * 2)
-    sync.request_pause("a test")
-    admin.post(f"/api/admin/sources/{sid}/sync")
-    time.sleep(0.3)
-    assert sync.status()["running"] is False and sync._rerun
-    assert sync.resume_held() is False  # still held
-    sync.release_pause()
-    assert sync.resume_held() is True
-    wait_sync()
-    assert seen.count(names[0]) == 2 and len(seen) == 11  # the changed file read again, nothing else
-    # a files run that is stopped (or fails) while the sync is paused releases it all the same
-    for n in names[1:3]:
-        (folder / n).write_text(f"Supplier invoice {n} total 12.00", encoding="utf-8"); os.utime(folder / n, (time.time() + 120,) * 2)
-
-    def stopping(src_row):  # the admin presses Stop during the first fetch
-        source = real_open(src_row)
-        real_fetch = source.fetch
-
-        def fetch(meta):
-            out = real_fetch(meta)
-            backup.stop()
-            return out
-        source.fetch = fetch
-        return source
-    monkeypatch.setattr(nightly, "open_source", stopping)
-    admin.post(f"/api/admin/sources/{sid}/sync")
-    for _ in range(200):
-        if sync.status()["running"] and sync.status()["phase"] == "processing":
-            break
-        time.sleep(0.05)
-    settings.set_many({"backup_files_last_date": "", "backup_files_last_try": ""})
-    did = nightly.tick(datetime(2026, 12, 24, 2, 0))
-    assert did["files"]["ok"] is False and "stopped" in did["files"]["error"]
-    assert sync.pause_request() is None
-    wait_sync()
-    assert db.last_runs(1)[0]["status"] == "done" and seen.count(names[1]) == 2 and seen.count(names[2]) == 2 and len(seen) == 13

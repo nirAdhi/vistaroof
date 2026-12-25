@@ -571,7 +571,7 @@
       ? `<div class="progress"><i style="width:${pct}%"></i></div><div class="muted">${esc(job.message)} · ${job.done} of ${job.total} files · ${esc(mb(job.bytes))}${job.error_count ? ` · <span class="neg">${job.error_count} could not be fetched</span>` : ""}</div>`
       : job.phase === "done" || job.phase === "stopped" || job.phase === "failed"
         ? `<span class="${job.phase === "done" ? "ok" : "missing"}">${esc(job.message)}</span>${job.errors && job.errors.length ? `<ul class="small">${job.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}`
-        : `<span class="muted">Every night: the database copy at ${esc((d.nightly && d.nightly.settings || {}).backup_db_time || "01:00")}, the invoice files at ${esc((d.nightly && d.nightly.settings || {}).backup_files_time || "02:00")} (incremental; full on the first Sunday of the month). A sync does not stop them: the database is copied beside it, and the files backup pauses it between files.</span>`;
+        : `<span class="muted">Every night: the database copy at ${esc((d.nightly && d.nightly.settings || {}).backup_db_time || "01:00")}, the invoice files at ${esc((d.nightly && d.nightly.settings || {}).backup_files_time || "02:00")} (incremental; full on the first Sunday of the month).</span>`;
     const last = d.last || {}, n = d.nightly || {}, plan = n.plan, nx = n.next || {};
     Object.entries(n.settings || {}).forEach(([k, v]) => { const el = $(`#backupForm [name="${k}"]`); if (el && !el.value) el.value = v; });  // the defaults until Admin changes them
     const soon = (iso) => iso && new Date(iso) <= new Date(Date.now() + 90000) ? "within a minute" : when(iso);
@@ -585,7 +585,6 @@
       + `<div>Next files run: <b>${esc(nx.files_kind === "full" ? "full" : "incremental")}</b>${nx.files ? ` ${esc(soon(nx.files))}` : ""}${plan ? `, ${plan.to_fetch} of ${plan.files} files to fetch, about ${esc(mb(plan.bytes))}${plan.first ? " (the first full backup: every file)" : ""}; ${esc(gb(plan.free_bytes))} free, ${esc(gb(plan.min_free_bytes))} kept free` : ""}`
       + `${plan && !plan.allowed ? `<div class="missing">Will not run: it would leave ${esc(gb(plan.free_after))} free, under the ${esc(gb(plan.min_free_bytes))} kept free. Free space on the backup disk or lower the limit above.</div>` : ""}</div>`
       + `<div class="muted">Store: ${esc(mb(n.store_bytes))} in ${n.manifests} kept backup${n.manifests === 1 ? "" : "s"} (every distinct file once).${n.stale_hours != null && n.stale_hours >= 36 ? ` <span class="neg">No backup of any kind has succeeded for ${n.stale_hours} hours.</span>` : ""}</div>`
-      + `${n.waiting ? `<div><span class="badge warning">Waiting</span> ${esc(n.waiting)}</div>` : ""}`
       + `${n.files_error ? `<div class="missing">Files: last failure: ${esc(n.files_error)}</div>` : ""}`;
     $("#backupList").innerHTML = items.length ? `<table><thead><tr><th>Backup</th><th>Kind</th><th class="num">Size</th><th>Created</th><th></th></tr></thead><tbody>${items.map((b) => `<tr>
         <td><code>${esc(b.name)}</code>${b.complete ? "" : ' <span class="badge warning">incomplete</span>'}</td><td>${b.kind === "app" ? "Application data" : "Everything incl. files"}</td><td class="num">${esc(mb(b.size))}</td><td>${when(b.created)}</td>
