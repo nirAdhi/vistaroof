@@ -35,6 +35,7 @@ import re
 import threading
 import time
 import traceback
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
@@ -51,6 +52,7 @@ _state: dict[str, Any] = {
     "queue": [], "total": 0, "processed": 0, "skipped": 0, "errors": 0, "waiting": 0, "removed": 0, "recent_errors": [],
     "last_finished_at": None, "last_watch_at": None, "stop_requested": False, "stop_reason": None,
     "current_source_id": None, "sources": {},  # per-source progress of the current run, see _src()
+    "paused": False, "in_flight": 0,  # standing between files for a pause request (the files backup); files being read right now
 }
 RECENT_FILES = 8  # names of the last files read per source (card: "recently read: …")
 
@@ -150,7 +152,8 @@ def _remote_snapshot() -> dict[str, Any]:
 def _idle_state() -> dict[str, Any]:
     return {"running": False, "phase": "idle", "message": "", "trigger": None, "current_source": None, "current_file": None,
             "queue": [], "total": 0, "processed": 0, "skipped": 0, "errors": 0, "waiting": 0, "removed": 0, "recent_errors": [],
-            "last_finished_at": None, "last_watch_at": None, "stop_requested": False, "stop_reason": None, "current_source_id": None, "sources": {}}
+            "last_finished_at": None, "last_watch_at": None, "stop_requested": False, "stop_reason": None, "current_source_id": None, "sources": {},
+            "paused": False, "in_flight": 0}
 
 
 def is_running() -> bool:
@@ -328,15 +331,17 @@ def start(source_ids: list[int] | None = None, force: bool = False, wait: bool =
     else:
         sources = [s for s in sources if s["id"] in source_ids]
     with _lock:
-        if _state["running"]:
+        if _state["running"] or pause_request() is not None:  # busy, or held for the files backup: queued, started when the run ends / the hold is released
             for s in (sources or [None]):
                 key = s["id"] if s else None
                 _rerun[key] = _rerun.get(key, False) or force
+            if not _state["running"]:
+                log.info("sync held until the files backup releases it: %s", ", ".join(s["name"] for s in sources) or "all sources")
             return False
         _state.update({
             "running": True, "phase": "starting", "message": "Starting…", "trigger": trigger, "current_source": None,
             "current_file": None, "queue": [s["name"] for s in sources], "total": 0, "processed": 0, "skipped": 0, "errors": 0, "waiting": 0,
-            "removed": 0, "recent_errors": [], "stop_requested": False, "stop_reason": None, "current_source_id": None, "refs_outcome": None,
+            "removed": 0, "recent_errors": [], "stop_requested": False, "stop_reason": None, "current_source_id": None, "refs_outcome": None, "paused": False, "in_flight": 0,
             "sources": {s["id"]: {"name": s["name"], "phase": "queued", "trigger": trigger, "total": 0, "checked": 0, "read": 0,
                                   "unchanged": 0, "skipped": 0, "errors": 0, "waiting": 0, "to_read": 0, "reading": [], "recent": [], "started_at": None}
                         for s in sources},
@@ -350,6 +355,99 @@ def start(source_ids: list[int] | None = None, force: bool = False, wait: bool =
     if wait:
         t.join()
     return True
+
+
+PAUSE_KEY = "sync_pause"  # the runtime row another process writes to hold the sync between files (the files backup)
+PAUSE_GRACE = 180.0  # seconds a pause request stays good without being renewed: a process that asked and died releases the sync by itself
+_pause_cache: tuple[float, dict[str, Any] | None] = (0.0, None)
+
+
+def pause_request(fresh: bool = False) -> dict[str, Any] | None:
+    """The standing request to hold the sync between files (``request_pause``), or None when there is none or it has run
+    out: a request is good only until its ``until``, so the sync is never left paused by a process that is gone.
+    Read at most once a second unless ``fresh``: the check sits before every file of a run."""
+    global _pause_cache
+    now = time.monotonic()
+    if not fresh and now - _pause_cache[0] < 1.0:
+        return _pause_cache[1]
+    req, _at = db.runtime_get(PAUSE_KEY)
+    out = None
+    if isinstance(req, dict) and req.get("until"):
+        try:
+            if datetime.fromisoformat(req["until"]) > datetime.now(timezone.utc):
+                out = req
+        except ValueError:
+            out = None
+    _pause_cache = (now, out)
+    return out
+
+
+def request_pause(reason: str, seconds: float = PAUSE_GRACE) -> None:
+    """Ask the sync, in whichever process it runs, to stand still between files and to hold new runs, for ``seconds``:
+    the files backup must not fetch beside the reader. Renew with the same call before the time is up;
+    ``release_pause`` when done. A sync that is not running is only held."""
+    global _pause_cache
+    prev, _at = db.runtime_get(PAUSE_KEY)
+    since = prev.get("since") if isinstance(prev, dict) and prev.get("since") else db.now_iso()
+    until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="seconds")
+    db.runtime_set(PAUSE_KEY, {"reason": reason, "since": since, "until": until})
+    _pause_cache = (0.0, None)
+
+
+def release_pause() -> None:
+    """The sync may go on from the next file, and held runs may start."""
+    global _pause_cache
+    db.runtime_set(PAUSE_KEY, None)
+    _pause_cache = (0.0, None)
+
+
+def is_paused() -> bool:
+    """Whether a running sync stands between files for a pause request: nothing is being fetched or read."""
+    snap = _remote_snapshot() if worker_mode() else _state
+    return bool(snap.get("running")) and bool(snap.get("paused"))
+
+
+def _in_flight(delta: int) -> None:
+    with _lock:
+        _state["in_flight"] = max(0, _state["in_flight"] + delta)
+
+
+def _pause_point() -> None:
+    """Between two files: when a pause is requested, wait here until it is released or runs out, or the sync is
+    stopped. The sync reports ``paused`` once no file is in flight, and carries on from the next file after."""
+    if pause_request() is None:
+        return
+    was = _state["message"]
+    while True:
+        req = pause_request(fresh=True)
+        if req is None or _state["stop_requested"]:
+            break
+        changed = False
+        with _lock:
+            if _state["in_flight"] == 0 and not _state["paused"]:
+                _state["paused"] = True
+                _state["message"] = f"Paused between files for {req.get('reason') or 'another process'}; the sync carries on from the next file after"
+                changed = True
+        if changed:
+            log.info("sync paused between files: %s", req.get("reason"))
+            _publish(force=True)
+        time.sleep(1.0)
+    with _lock:
+        resumed = _state["paused"]
+        if resumed:
+            _state["paused"] = False
+            _state["message"] = was
+    if resumed:
+        log.info("sync carries on from the next file")
+        _publish(force=True)
+
+
+def resume_held() -> bool:
+    """Start the runs that were held for a pause once it is released (the scheduler calls this). Returns whether one started."""
+    if _state["running"] or not _rerun or pause_request() is not None:
+        return False
+    _drain_rerun()
+    return bool(_state["running"])
 
 
 def stop() -> bool:
@@ -585,6 +683,7 @@ def _scan_refs(src: dict[str, Any]) -> int:
     for i, row in enumerate(todo, 1):
         if _state["stop_requested"] and _state["stop_reason"] == ADMIN_STOP:  # a reader that went away does not stop this: no reader is used
             break
+        _pause_point()  # this pass fetches files and re-reads some: it stands still for the files backup too
         meta = FileMeta(source=row["source"], source_ref=row["source_ref"], source_id=row["source_id"], name=row["name"], mime=row["mime"],
                         folder=row["folder"], web_link=row["web_link"], size=row["size"], modified_at=row["modified_at"])
         _set(current_file=row["name"], message=f"Finding job references in files of {src['name']} read before: {i} of {len(todo)}")
@@ -723,6 +822,7 @@ def start_refs(source_id: int) -> bool:
 
 def _run_source(src: dict[str, Any], force: bool, trigger: str) -> None:
     """Full listing + processing of one source, recorded as one sync_runs row."""
+    _pause_point()
     run_id = db.start_run(src["kind"], src["id"], src["name"], force, trigger)
     why = TRIGGER_WHY.get(trigger)
     _set(phase="listing", current_source=src["name"], current_source_id=src["id"],
@@ -837,6 +937,9 @@ def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[
     """Read one file if needed. Returns the resulting status."""
     if _state["stop_requested"]:
         return "stopped"  # not even recorded: the next sync sees it as a new file
+    _pause_point()  # the files backup asks for a gap between files: this is one
+    if _state["stop_requested"]:
+        return "stopped"
     doc_id = db.upsert_file_metadata(meta.as_dict())
     sid = meta.source_ref
     if not db.needs_processing(doc_id, force=force, retry_prefix=retry_prefix, retry_errors=retry_errors):
@@ -845,6 +948,7 @@ def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[
         return "unchanged"
     _set(current_file=meta.name)
     _src_bump(sid, "to_read"); _src_reading(sid, meta.name, True)
+    _in_flight(1)
     result = "error"
     try:
         if meta.mime not in SUPPORTED_MIMES and not is_generic_mime(meta.mime):
@@ -916,6 +1020,7 @@ def _process_one(source, meta: FileMeta, force: bool, retry_prefix: str | tuple[
         log.warning("failed to read %s (attempt %d): %s", meta.name, attempts, msg)
         return "error"
     finally:
+        _in_flight(-1)
         _src_bump(sid, "checked")
         _src_bump(sid, {"done": "read", "split": "read", "skipped": "skipped", "stopped": "skipped", "waiting": "waiting"}.get(result, "errors"))
         _src_reading(sid, meta.name, False, result)
@@ -1298,6 +1403,7 @@ def start_scheduler() -> None:
                     cache.warm_if_changed()  # the pages' groundwork after a change, before a page asks for it
                 if worker_mode():
                     continue  # the worker runs the watcher, the retries and the scheduled syncs
+                resume_held()  # runs held while the files backup went
                 if config.AUTO_REFS:
                     auto_refs()  # no reader needed: files read before the text search existed get searched by themselves
                 if not settings.llm_ready() or not llm.status().get("ok", True):
