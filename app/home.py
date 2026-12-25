@@ -405,7 +405,7 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
 
 def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | None, job: str | None = None, supplier: str | None = None,
              group: str | None = None, overheads_only: bool = False, waiting: bool = False, unplaced: bool = False, bucket: bool = False,
-             everything: bool = False) -> dict[str, Any]:
+             everything: bool = False, on_jobs: bool = False) -> dict[str, Any]:
     """Every supplier invoice that counts as a cost within the dates, by the ledger's own rules (``analytics._money``:
     a duplicate by number dropped, a statement or a flagged figure counting nothing, a credit note the other way, an
     invoice over several sites as its parts, the net as the ledger takes it), across every job, every client's "not yet
@@ -418,7 +418,8 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
     yet on a job" bucket, the tile's second line); ``unplaced`` for both together; ``everything`` for all of it at once, the
     costs on no job included (the "Spent this month" tile: everything spent). Each row carries its ``kind`` (job,
     overhead, bucket, waiting) and the result the part ``not_on_job`` (the buckets and the costs on no job, overheads
-    apart) beside ``overheads`` and ``jobs``, the three adding up to ``total``."""
+    apart) beside ``overheads`` and ``jobs``, the three adding up to ``total``. ``on_jobs`` keeps the rows on a real job
+    alone (the "On jobs" part's own list)."""
     prepared = analytics.with_vat(docs, "excl")
     job_dir, per_job = analytics._docs_by_job(prepared)
     names = {j["name"] for j in job_dir.values()}
@@ -432,6 +433,8 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
         if unplaced and name != jobs.NO_PROJECT and not jobs.bucket_client(name):
             continue
         if bucket and not jobs.bucket_client(name):
+            continue
+        if on_jobs and name not in names:
             continue
         _totals, _months, rows = analytics._money(mine, date_from, date_to)
         for r in rows:
@@ -459,6 +462,40 @@ def invoices(docs: list[dict[str, Any]], date_from: str | None, date_to: str | N
     over = sum(r.get("net_amount") or 0 for _n, r in picked if r.get("category") == "overhead")
     not_on = sum(r.get("net_amount") or 0 for n, r in picked if r.get("category") != "overhead" and (n == jobs.NO_PROJECT or jobs.bucket_client(n)))
     return {"rows": out, "count": len(out), "total": _r(total), "overheads": _r(over), "not_on_job": _r(not_on), "jobs": _r(total - over - not_on)}
+
+
+NOTABLE_SHARE = 0.2  # a single invoice over this share of its month's spending is named under the month, instead of a note typed by hand
+
+
+def cost_years(docs: list[dict[str, Any]]) -> list[int]:
+    """The years with any cost on file, oldest first: the chart's year selector offers these and no other."""
+    return sorted({int(r["date"][:4]) for r in invoices(docs, None, None, everything=True)["rows"] if r.get("date")})
+
+
+def months(docs: list[dict[str, Any]], year: int) -> dict[str, Any]:
+    """"Spent each month" for one year on Home: each month's costs on jobs, overheads and not on a job yet, from the
+    kinds of the rows of the one query behind "Spent" (``invoices(everything=True)`` over the year), so the twelve
+    months add up to the year's Spent figure and each month's three parts to its total; under each month, the single
+    invoices over a fifth of its spending (``NOTABLE_SHARE``), the biggest first, three at most. With them the year's
+    total, its three parts, its invoice count, the count of its invoices not on a job yet, and the years with costs."""
+    spent = invoices(docs, f"{year}-01-01", f"{year}-12-31", everything=True)
+    out: list[dict[str, Any]] = [{"month": f"{year}-{m:02d}", "jobs": 0.0, "overheads": 0.0, "not_on_job": 0.0, "total": 0.0, "count": 0, "rows": []} for m in range(1, 13)]
+    for r in spent["rows"]:
+        m = out[int(r["date"][5:7]) - 1]
+        part = "overheads" if r["kind"] == "overhead" else "jobs" if r["kind"] == "job" else "not_on_job"
+        m[part] += r["amount"] or 0
+        m["total"] += r["amount"] or 0
+        m["count"] += 1
+        m["rows"].append(r)
+    for m in out:
+        total = m["total"]
+        rows = sorted(m.pop("rows"), key=lambda r: -abs(r["amount"] or 0))
+        m["notable"] = [{"id": r["id"], "supplier": r["supplier"], "amount": r["amount"], "job": r.get("job"), "kind": r["kind"], "share": _r(abs(r["amount"]) / abs(total) * 100)}
+                        for r in rows if total and abs(r["amount"] or 0) > NOTABLE_SHARE * abs(total)][:3]
+        for k in ("jobs", "overheads", "not_on_job", "total"):
+            m[k] = _r(m[k])
+    return {"year": year, "years": cost_years(docs), "months": out, "total": spent["total"], "jobs": spent["jobs"], "overheads": spent["overheads"],
+            "not_on_job": spent["not_on_job"], "count": spent["count"], "not_on_job_count": sum(1 for r in spent["rows"] if r["kind"] in ("bucket", "waiting"))}
 
 
 def _row_kind(name: str, r: dict[str, Any], on_job: bool) -> str:

@@ -566,3 +566,46 @@ def test_every_period_moves_the_cost_tiles_the_lists_and_the_badge_together_and_
         assert h["start_year"] == year - 2 and h["tiles"]["spent"] == 10000 - 1500 == admin.get("/api/home/invoices?everything=1").json()["total"]
     finally:
         admin.put("/api/admin/settings", json={"read_from_year": 0})
+
+
+def test_spent_each_month_adds_up_to_the_years_spent_figure_and_names_the_invoices_that_stand_out(admin, fresh_db):
+    """Home's chart: the twelve months' totals add up to the year's "Spent" figure (the one query behind the tile and
+    its list), each month's three parts to its total and to the lists they open, the costs not on a job yet to the
+    unplaced list; a single invoice over a fifth of a month's spending is named under the month and a smaller one is
+    not; the year selector offers the years with costs and no other."""
+    year = date.today().year
+    _record("C301", "Booth Row (job 301)", "Harbour Homes", year, 100000, 25)
+    _billed("Booth Row (job 301)", f"{year}-02", 30000)
+    _invoice("C301 a.pdf", "Membrane Supplies", 1000, f"{year}-01-05")
+    _invoice("C301 b.pdf", "Membrane Supplies", 2000, f"{year}-01-20")
+    _invoice("C301 c.pdf", "Membrane Supplies", 600, f"{year}-01-25")  # under a fifth of January: not named
+    _invoice("fuel.pdf", "Nowhere Fuels", 400, f"{year}-01-28", category="overhead", overhead_group="Vehicles & fuel")
+    _invoice("delivery a.pdf", "Gutter Parts", 700, f"{year}-03-02")  # no job, no client
+    bucket = _invoice("delivery b.pdf", "Membrane Supplies", 500, f"{year}-03-09")  # client known, job not
+    db.update_document(bucket, {"client": "Harbour Homes", "project": None}, {})
+    _invoice("C301 credit.pdf", "Membrane Supplies", 300, f"{year}-03-15", doc_type="credit_note", sign=-1)
+    _invoice("C301 old.pdf", "Membrane Supplies", 900, f"{year - 2}-06-01")  # another year
+    jobs.refresh()
+    m = admin.get(f"/api/home/months?year={year}").json()
+    spent = admin.get(f"/api/home/invoices?from={year}-01-01&to={year}-12-31&everything=1").json()
+    tile = admin.get(f"/api/home?from={year}-01-01&to={year}-12-31").json()["tiles"]
+    assert m["total"] == spent["total"] == tile["spent"] == round(sum(x["total"] for x in m["months"]), 2) == 1000 + 2000 + 600 + 400 + 700 + 500 - 300
+    assert (m["jobs"], m["overheads"], m["not_on_job"]) == (3300, 400, 1200) == (tile["spent_jobs"], tile["spent_overheads"], tile["spent_not_on_job"])
+    assert (m["jobs"], m["overheads"], m["not_on_job"]) == tuple(round(sum(x[k] for x in m["months"]), 2) for k in ("jobs", "overheads", "not_on_job"))
+    assert len(m["months"]) == 12 and all(round(x["jobs"] + x["overheads"] + x["not_on_job"], 2) == x["total"] for x in m["months"])
+    jan, mar = m["months"][0], m["months"][2]
+    assert (jan["total"], jan["jobs"], jan["overheads"], jan["count"]) == (4000, 3600, 400, 4) and (mar["total"], mar["jobs"], mar["not_on_job"], mar["count"]) == (900, -300, 1200, 3)
+    for x, (f, t) in ((jan, (f"{year}-01-01", f"{year}-01-31")), (mar, (f"{year}-03-01", f"{year}-03-31"))):  # each figure opens exactly its invoices
+        every = admin.get(f"/api/home/invoices?from={f}&to={t}&everything=1").json()
+        assert (every["total"], every["count"]) == (x["total"], x["count"])
+        assert admin.get(f"/api/home/invoices?from={f}&to={t}&on_jobs=1").json()["total"] == x["jobs"]
+        assert admin.get(f"/api/home/invoices?from={f}&to={t}&overheads=1").json()["total"] == x["overheads"]
+        assert admin.get(f"/api/home/invoices?from={f}&to={t}&unplaced=1").json()["total"] == x["not_on_job"]
+    unplaced = admin.get(f"/api/home/invoices?from={year}-01-01&to={year}-12-31&unplaced=1").json()
+    assert (unplaced["total"], unplaced["count"]) == (m["not_on_job"], m["not_on_job_count"]) == (1200, 2)
+    assert [(n["supplier"], n["amount"], n["share"], n["job"]) for n in jan["notable"]] == [("Membrane Supplies", 2000.0, 50.0, "Booth Row"), ("Membrane Supplies", 1000.0, 25.0, "Booth Row")]
+    assert len(mar["notable"]) == 3 and m["months"][5]["total"] == 0 and m["months"][5]["notable"] == []
+    assert m["years"] == [year - 2, year]
+    old = admin.get(f"/api/home/months?year={year - 2}").json()
+    assert old["total"] == old["months"][5]["total"] == 900 and old["years"] == m["years"]
+    assert admin.get("/api/home/months?year=1999").status_code == 422

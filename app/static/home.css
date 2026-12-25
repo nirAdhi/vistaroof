@@ -28,7 +28,7 @@ h3 { font-size: 16px; }
 .top { background: var(--card); border-bottom: 1px solid var(--line); }
 .top-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; padding: 12px 24px; }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--ink); min-height: 44px; }
-.mark { width: 32px; height: 32px; border-radius: 8px; background: var(--ink); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
+.brand .logo { height: 40px; width: auto; display: block; }
 .brand-name { font-weight: 600; font-size: 16px; }
 .nav { display: flex; flex-wrap: nowrap; gap: 4px; flex: 1 1 auto; }
 .nav a { padding: 10px 14px; border-radius: 8px; color: var(--soft); font-weight: 500; font-size: 14px; min-height: 44px; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
@@ -243,3 +243,60 @@ main { padding: 28px 24px 56px; display: flex; flex-direction: column; gap: 28px
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 @media (max-width: 1100px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 560px) { .tiles { grid-template-columns: 1fr; } }
+
+/* Home: the owner's overview */
+:root { --c-blue: #3F6FD8; --c-green: #1DB07A; --c-orange: #F0824A; --c-pale: #DCE3EE; }
+.c-blue { fill: var(--c-blue); background: var(--c-blue); } .c-green { fill: var(--c-green); background: var(--c-green); } .c-orange { fill: var(--c-orange); background: var(--c-orange); } .c-pale { fill: var(--c-pale); background: var(--c-pale); }
+.tiles.three { grid-template-columns: repeat(3, 1fr); }
+.split { display: flex; gap: 2px; height: 8px; border-radius: 99px; overflow: hidden; margin: 4px 0 2px; }
+.split > i { display: block; height: 100%; }
+.sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 6px; vertical-align: -1px; }
+.attention { display: flex; flex-direction: column; gap: 14px; }
+.chips.ink .chip.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+.chips.ink .chip.active .sw { outline: 1px solid rgba(255, 255, 255, .6); }
+.seg.ink button.active { background: var(--ink); color: #fff; }
+.chart-head h2 { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.chart-head select { font: inherit; font-weight: 700; font-size: 20px; color: var(--link); border: 0; border-bottom: 2px solid var(--line); background: transparent; padding: 0 2px; cursor: pointer; min-height: 32px; }
+.chart-head select:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 4px; }
+.chart-body { display: flex; flex-wrap: wrap; gap: 20px 28px; margin-top: 16px; align-items: flex-start; }
+.chart-plot { flex: 999 1 420px; min-width: 0; }
+.chart-side { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+svg.bars { width: 100%; height: auto; display: block; }
+.axis line { stroke: var(--line-soft); } .axis text { font-size: 11px; fill: var(--mute); font-family: inherit; }
+.mbar { cursor: pointer; outline: none; }
+.mbar .hit { fill: transparent; }
+.mbar:hover .hit { fill: rgba(22, 32, 44, .05); }
+.mbar:focus-visible .hit { stroke: var(--link); stroke-width: 2; }
+.mbar[aria-pressed="true"] .hit { fill: rgba(31, 95, 191, .10); }
+.mbar .mlabel { font-size: 11px; fill: var(--soft); font-family: inherit; }
+.side-title { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; font-size: 14px; color: var(--soft); }
+.side-big { font-size: 26px; font-weight: 700; color: var(--ink); display: inline-block; min-height: 32px; }
+.side-big:hover { color: var(--link); }
+.side-rows { display: flex; flex-direction: column; margin-top: 8px; }
+.srow { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line-soft); font-size: 14px; color: var(--soft); min-height: 44px; }
+.srow b { color: var(--ink); } .srow:hover { color: var(--link); }
+.side-note { font-size: 13px; color: var(--soft); line-height: 1.5; margin-top: 8px; padding: 10px 12px; background: var(--page); border-radius: 10px; }
+.side-note .link-btn { min-height: 0; font-weight: 600; text-align: left; display: inline; }
+.side-note > div { margin-top: 4px; }
+.home-cols { align-items: stretch; }
+.live-card { flex: 999 1 520px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.clients-card { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.jrows, .crows { display: flex; flex-direction: column; }
+.jrow-btn, .crow-btn { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; text-align: left; background: none; border: 0; border-top: 1px solid var(--line-soft); padding: 12px 0; font: inherit; color: var(--ink); cursor: pointer; min-height: 56px; }
+.jrow:first-child .jrow-btn, .crow:first-child .crow-btn { border-top: 0; }
+.jrow-btn:hover, .crow-btn:hover { background: #FAFBFC; }
+.jrow-btn:focus-visible, .crow-btn:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; border-radius: 8px; }
+.jname { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; min-width: 0; } .jname b { font-size: 15px; } .jname .small { color: var(--soft); }
+.jamt { font-size: 14px; white-space: nowrap; }
+.jbar { grid-column: 1 / -1; display: block; height: 8px; }
+.jbar .track { display: block; height: 100%; background: var(--c-pale); border-radius: 99px; overflow: hidden; }
+.jbar .track.pale { width: 100%; }
+.jbar .fill { display: block; height: 100%; background: var(--c-blue); border-radius: 99px; }
+.jmore, .cmore { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; font-size: 14px; color: var(--soft); padding: 0 0 14px; }
+.jmore b, .cmore b { color: var(--ink); }
+.jmore .jsent { flex: 1 1 100%; }
+.cmore { flex-direction: column; align-items: stretch; gap: 6px; }
+.cjob { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 8px; background: var(--page); color: var(--ink); min-height: 44px; }
+.cjob:hover { color: var(--link); }
+@media (max-width: 1000px) { .tiles.three { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 560px) { .tiles.three { grid-template-columns: 1fr; } .chart-head select { font-size: 18px; } .brand .logo { height: 32px; } }

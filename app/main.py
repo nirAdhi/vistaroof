@@ -571,20 +571,28 @@ def home_job_report(ref: str = Query(..., min_length=1, max_length=300), role: s
 @app.get("/api/home/invoices")
 def home_invoices(request: Request, date_from: str | None = Query(None, alias="from", max_length=10), date_to: str | None = Query(None, alias="to", max_length=10),
                   job: str | None = Query(None, max_length=300), supplier: str | None = Query(None, max_length=200), group: str | None = Query(None, max_length=60),
-                  overheads: bool = False, unplaced: bool = False, waiting: bool = False, bucket: bool = False, everything: bool = False, explain: bool = False,
-                  role: str = Depends(require_login)) -> dict[str, Any]:
+                  overheads: bool = False, unplaced: bool = False, waiting: bool = False, bucket: bool = False, everything: bool = False, on_jobs: bool = False,
+                  explain: bool = False, role: str = Depends(require_login)) -> dict[str, Any]:
     """The invoices behind a figure of the client view, by the one query the figures themselves use (home.invoices):
     the rows, their count and their total, which is the figure. ``explain`` (admin only) adds the documents a plain
     read of the stored rows would list that this query leaves out or counts differently, with the rule behind each."""
-    key = (date_from, date_to, job, supplier, group, overheads, unplaced, waiting, bucket, everything, explain and role == "admin")
+    key = (date_from, date_to, job, supplier, group, overheads, unplaced, waiting, bucket, everything, on_jobs, explain and role == "admin")
     def build() -> dict[str, Any]:
         docs = db.cached_done_documents()
         out = home.invoices(docs, date_from or None, date_to or None, job=job or None, supplier=supplier or None, group=group or None, overheads_only=overheads,
-                            unplaced=unplaced, waiting=waiting, bucket=bucket, everything=everything)
+                            unplaced=unplaced, waiting=waiting, bucket=bucket, everything=everything, on_jobs=on_jobs)
         if explain and role == "admin" and not (job or supplier or group or overheads):
             out["left_out"] = home.invoices_explain(docs, date_from or None, date_to or None)
         return out
     return _cached("home_invoices", key, build, role)
+
+
+@app.get("/api/home/months")
+def home_months(year: int = Query(..., ge=2000, le=2100), role: str = Depends(require_login)) -> dict[str, Any]:
+    """Home's "Spent each month" for one year: each month's costs on jobs, overheads and not on a job yet, from the one
+    query behind "Spent", so the months add up to the year's figure; the single invoices over a fifth of a month's
+    spending; the years with any cost, for the selector."""
+    return _cached("home_months", (year,), lambda: home.months(db.cached_done_documents(), year), role)
 
 
 @app.get("/api/home/inbox")

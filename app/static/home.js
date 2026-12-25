@@ -2,7 +2,8 @@
  * and search. Plain words only; every figure links to the invoices behind it. Data: /api/home, /api/home/job,
  * /api/home/inbox, /api/home/search, /api/documents (lists), PATCH /api/documents/{id} (an answer in the inbox).
  * Routing is by path (/, /jobs, /job/<C-number>, /overheads, /inbox, /invoices, /search); the server serves this
- * page for each. The full ledger (every tab) lives at /ledger; old deep links to /#job=… are sent there. */
+ * page for each. Home's "Spent each month" is /api/home/months?year=. The full ledger (every tab) lives at /ledger; old deep
+ * links to /#job=… are sent there. */
 (() => {
   "use strict";
   const $ = (s, r = document) => r.querySelector(s);
@@ -46,6 +47,7 @@
       $("#authPassword").value = ""; hideLogin(); await boot();
     } catch (err) { $("#authError").textContent = err.message; }
   });
+  $("#brandLogo").addEventListener("error", () => { $("#brandLogo").hidden = true; $("#brandName").hidden = false; });  // the company's logo; its name if the file is missing
   $("#signOut").addEventListener("click", async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch (_) { /* ignore */ } location.reload(); });
 
   // ------------------------------------------------------------ period (overheads and invoice lists; the jobs' figures are to date)
@@ -248,50 +250,201 @@
   // ------------------------------------------------------------ pages
   async function loadHome() { const q = periodQuery(); state.home = await api(`/api/home?${q}`); state.pickerJobs = state.home.all_jobs; $("#navCount").hidden = !state.home.inbox_count; $("#navCount").textContent = state.home.inbox_count; return state.home; }
 
-  const STATUS_ORDER = ["red", "amber", "green", "incomplete", "check", "not_started", "none"];
   const stamp = (iso) => iso ? new Date(iso).toLocaleString("en-IE", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never";
-  async function renderHome() {
-    const h = await loadHome(); const t = h.tiles; const lb = t.left_to_bill;
+  // ------------------------------------------------------------ Home: the owner's overview (three tiles, the jobs needing attention, "Spent each month", the live jobs, the top clients)
+  const SERIES = [["jobs", "On jobs", "blue"], ["overheads", "Overheads", "green"], ["not_on_job", "Not on a job yet", "orange"]];
+  const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const monthWords = (m) => new Date(m + "-01T00:00:00").toLocaleDateString("en-IE", { month: "long", year: "numeric" });
+  const lastDay = (m) => { const [y, mo] = m.split("-").map(Number); return `${m}-${String(new Date(y, mo, 0).getDate()).padStart(2, "0")}`; };
+  const yearLink = (y, extra, title) => `/invoices?from=${y}-01-01&to=${y}-12-31&${extra}&title=${encodeURIComponent(title)}`;
+  const monthLink = (m, extra, title) => `/invoices?from=${m}-01&to=${lastDay(m)}&${extra}&title=${encodeURIComponent(title)}`;
+  const PART_LINK = { jobs: "on_jobs=1", overheads: "overheads=1", not_on_job: "unplaced=1" };
+  const thisYear = () => new Date().getFullYear();
+  const yearWords = (y) => y === thisYear() ? "this year" : `in ${y}`;
+  const hv = () => state.hv || (state.hv = { series: "all", sort: "left", status: "all", open: null, client: null, month: null, moreJobs: false, moreClients: false });
+  // a round ceiling for the axis: 1, 2, 2.5 or 5 × a power of ten, so three or four ticks fit
+  function niceTicks(max) {
+    if (!(max > 0)) return { top: 1, step: 1 };
+    const raw = max / 3, pow = Math.pow(10, Math.floor(Math.log10(raw)));
+    const step = [1, 2, 2.5, 5, 10].map((k) => k * pow).find((s) => s >= raw);
+    return { top: Math.ceil(max / step) * step, step };
+  }
+  // the stacked bars, one group per month, each a button (Enter or Space opens the month); a 2px gap between the parts
+  function chartSvg(m) {
+    const v = hv();
+    const narrow = window.innerWidth < 640;
+    const W = narrow ? 380 : 640, H = narrow ? 220 : 250, L = narrow ? 44 : 54, R = 8, T = 10, B = 28, plotH = H - T - B, slot = (W - L - R) / 12, bw = slot * 0.6;
+    const parts = v.series === "all" ? SERIES : SERIES.filter((s) => s[0] === v.series);
+    const height = (x) => Math.max(0, parts.reduce((acc, s) => acc + Math.max(0, x[s[0]] || 0), 0));
+    const { top, step } = niceTicks(Math.max(...m.months.map(height)));
+    const y = (val) => T + plotH - (val / top) * plotH;
+    let g = "";
+    for (let t = 0; t <= top + 1e-9; t += step) {
+      g += `<line x1="${L}" x2="${W - R}" y1="${y(t).toFixed(1)}" y2="${y(t).toFixed(1)}"></line><text x="${L - 8}" y="${(y(t) + 4).toFixed(1)}" text-anchor="end">${t ? esc(compact(t)) : "0"}</text>`;
+    }
+    const bars = m.months.map((x, i) => {
+      const x0 = L + i * slot + (slot - bw) / 2;
+      let base = 0, rects = "";
+      parts.forEach((s) => {
+        const val = Math.max(0, x[s[0]] || 0); if (!val) return;
+        const y1 = y(base + val), y0 = y(base), hgt = Math.max(0, y0 - y1 - (base ? 2 : 0));
+        rects += `<rect class="c-${s[2]}" x="${x0.toFixed(1)}" y="${y1.toFixed(1)}" width="${bw.toFixed(1)}" height="${hgt.toFixed(1)}"></rect>`;
+        base += val;
+      });
+      const label = `${monthWords(x.month)}: ${eur(x.total, true)}${v.series === "all" ? "" : ` (${parts[0][1]} ${eur(x[parts[0][0]], true)})`}`;
+      return `<g class="mbar" role="button" tabindex="0" data-month="${x.month}" aria-pressed="${v.month === x.month}" aria-label="${esc(label)}"><title>${esc(label)}</title>
+        <rect class="hit" x="${(L + i * slot).toFixed(1)}" y="${T}" width="${slot.toFixed(1)}" height="${plotH}" rx="6"></rect>${rects}
+        <text class="mlabel" x="${(x0 + bw / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle">${MONTH_ABBR[i]}</text></g>`;
+    }).join("");
+    return `<svg class="bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="Spent each month, ${m.year}: a bar for each month"><g class="axis">${g}</g>${bars}</svg>`;
+  }
+  // the panel beside the chart: the whole year, or the month tapped (its split and the single invoices over a fifth of its spending)
+  function chartSide(m) {
+    const v = hv(), y = m.year;
+    const rows = (src, link) => SERIES.map(([k, label, tone]) => `<a class="srow" href="${link(k, label)}" data-link><span><i class="sw c-${tone}"></i>${label}</span><b>${eur(src[k])}</b></a>`).join("");
+    if (v.month) {
+      const x = m.months.find((q) => q.month === v.month) || { total: 0, jobs: 0, overheads: 0, not_on_job: 0, count: 0, notable: [] };
+      const title = monthWords(v.month);
+      return `<div class="side-title"><span>${esc(title)}</span><button type="button" class="link-btn small" data-month-clear>Whole year</button></div>
+        <a class="side-big" href="${monthLink(v.month, "everything=1", `Spent, ${title}`)}" data-link>${eur(x.total)}</a>
+        <div class="small soft">${x.count} invoice${x.count === 1 ? "" : "s"}</div>
+        <div class="side-rows">${rows(x, (k, label) => monthLink(v.month, PART_LINK[k], `${label}, ${title}`))}</div>
+        ${x.notable.length ? `<div class="side-note"><b>Stands out</b>${x.notable.map((n) => `<div>${Math.round(n.share)}% of the month is one invoice: <button type="button" class="link-btn small" data-doc="${n.id}" data-title="${esc(n.supplier)} · ${esc(eur(n.amount, true))}">${esc(n.supplier)}${n.job ? ` for ${esc(n.job)}` : n.kind === "overhead" ? " (an overhead)" : " (no job yet)"}, ${esc(eur(n.amount))}</button></div>`).join("")}</div>` : ""}
+        <a class="small see-all" href="${monthLink(v.month, "everything=1", `Spent, ${title}`)}" data-link>See the month's invoices</a>`;
+    }
+    return `<div class="side-title"><span>${y === thisYear() ? "Whole year so far" : `Whole of ${y}`}</span></div>
+      <a class="side-big" href="${yearLink(y, "everything=1", `Spent ${yearWords(y)}`)}" data-link>${eur(m.total)}</a>
+      <div class="small soft">${m.count} invoice${m.count === 1 ? "" : "s"}</div>
+      <div class="side-rows">${rows(m, (k, label) => yearLink(y, PART_LINK[k], `${label} ${yearWords(y)}`))}</div>
+      <p class="small soft" style="margin:10px 0 0">Tap a month to see its split.</p>`;
+  }
+  function chartCard(m) {
+    const v = hv();
+    const years = m.years.includes(m.year) ? m.years : [...m.years, m.year].sort();
+    return `<div class="row chart-head"><h2>Spent each month, <select id="chartYear" aria-label="Year">${years.map((y) => `<option value="${y}" ${y === m.year ? "selected" : ""}>${y}</option>`).join("")}</select></h2>
+      <div class="chips ink" role="group" aria-label="Show">
+        <button type="button" class="chip ${v.series === "all" ? "active" : ""}" data-series="all" aria-pressed="${v.series === "all"}">All</button>
+        ${SERIES.map(([k, label, tone]) => `<button type="button" class="chip ${v.series === k ? "active" : ""}" data-series="${k}" aria-pressed="${v.series === k}"><i class="sw c-${tone}"></i>${label}</button>`).join("")}
+      </div></div>
+      <div class="chart-body"><div class="chart-plot">${chartSvg(m)}</div><div class="chart-side">${chartSide(m)}</div></div>`;
+  }
+  function bindChart(box, m, onYear) {
+    const v = hv();
+    const redraw = () => { box.innerHTML = chartCard(m); bindChart(box, m, onYear); };
+    $("#chartYear", box).addEventListener("change", (e) => onYear(+e.target.value));
+    $$("[data-series]", box).forEach((b) => b.addEventListener("click", () => { v.series = b.dataset.series; redraw(); }));
+    const pick = (month) => { v.month = v.month === month ? null : month; redraw(); };
+    $$(".mbar", box).forEach((g) => {
+      g.addEventListener("click", () => pick(g.dataset.month));
+      g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(g.dataset.month); } });
+    });
+    const clear = $("[data-month-clear]", box); clear && clear.addEventListener("click", () => { v.month = null; redraw(); });
+    bindDocs(box);
+  }
+  // the live jobs: the amount and the order by "Left to bill", "Contract" or "Billed"; a status chip narrows; a row opens to its figures and an "Open job" link
+  const SORT_KEY = { left: "wih", contract: "contract", billed: "billed" };
+  const liveChips = (t, v) => [["all", "All", Object.values(t.by_status).reduce((a, b) => a + b, 0)], ...STRIP.map((ss) => [ss.join(","), labelOf(ss, t.labels), ss.reduce((a, k) => a + (t.by_status[k] || 0), 0)])]
+    .filter(([k, , n]) => n || k === "all").map(([k, label, n]) => `<button type="button" class="chip ${v.status === k ? "active" : ""}" data-status="${k}" aria-pressed="${v.status === k}">${esc(label)} ${n}</button>`).join("");
+  function liveCard(h) {
+    const v = hv(), key = SORT_KEY[v.sort];
+    const wanted = v.status === "all" ? null : v.status.split(",");
+    const rows = h.jobs.filter((j) => !wanted || wanted.includes(j.status)).sort((a, b) => (b[key] || 0) - (a[key] || 0) || a.name.localeCompare(b.name));
+    const biggest = Math.max(...h.jobs.map((j) => j.contract || 0), 1);
+    const shown = v.moreJobs ? rows : rows.slice(0, 10);
+    const row = (j) => {
+      const open = v.open === j.full_name, contract = j.contract || 0, billed = j.billed || 0;
+      return `<div class="jrow ${open ? "open" : ""}">
+        <button type="button" class="jrow-btn" data-open="${esc(j.full_name)}" aria-expanded="${open}">
+          <span class="jname"><b>${esc(j.name)}</b> <span class="small">${esc([j.code, j.client].filter(Boolean).join(" · "))}</span></span>
+          <b class="jamt">${eur(j[key] || 0)}</b>
+          <span class="jbar"><span class="track" style="width:${(contract / biggest * 100).toFixed(1)}%"><i class="fill" style="width:${contract ? Math.min(100, billed / contract * 100).toFixed(1) : 0}%"></i></span></span>
+        </button>
+        ${open ? `<div class="jmore">${pill(j)}<span>Contract <b>${eur(contract)}</b></span><span>Billed <b>${eur(billed)}</b></span><span>Left to bill <b>${eur(j.wih)}</b></span><span>Cost so far <b>${eur(j.cost)}</b>${j.budget ? ` of ${eur(j.budget)}` : ""}</span>${j.sentence ? `<span class="jsent">${esc(j.sentence)}</span>` : ""}<a class="see-all" href="${jobHref(j)}" data-link>Open job \u2192</a></div>` : ""}
+      </div>`;
+    };
+    return `<div class="row"><h2>Live jobs</h2><div class="seg ink" role="group" aria-label="Show as">${[["left", "Left to bill"], ["contract", "Contract"], ["billed", "Billed"]].map(([k, l]) => `<button type="button" class="${v.sort === k ? "active" : ""}" data-sort="${k}" aria-pressed="${v.sort === k}">${l}</button>`).join("")}</div></div>
+      <div class="chips ink" role="group" aria-label="Status">${liveChips(h.tiles, v)}</div>
+      <div class="legend"><span><i class="sw c-blue"></i>Billed</span><span><i class="sw c-pale"></i>Left to bill</span></div>
+      <div class="jrows">${shown.map(row).join("") || `<div class="empty">No live job reads that.</div>`}</div>
+      ${rows.length > shown.length ? `<button type="button" class="link-btn small" data-more-jobs>Show all ${rows.length} live jobs</button>` : ""}`;
+  }
+  function bindLive(box, h) {
+    const v = hv();
+    const redraw = () => { box.innerHTML = liveCard(h); bindLive(box, h); };
+    $$("[data-sort]", box).forEach((b) => b.addEventListener("click", () => { v.sort = b.dataset.sort; redraw(); }));
+    $$("[data-status]", box).forEach((b) => b.addEventListener("click", () => { v.status = b.dataset.status; redraw(); }));
+    $$("[data-open]", box).forEach((b) => b.addEventListener("click", () => { v.open = v.open === b.dataset.open ? null : b.dataset.open; redraw(); }));
+    const more = $("[data-more-jobs]", box); more && more.addEventListener("click", () => { v.moreJobs = true; redraw(); });
+  }
+  // the top clients by what has been billed over every job, live and finished; a row opens to the client's live jobs and an "Open client page" link
+  function clientsCard(h) {
+    const v = hv();
+    const rows = sortedClients(clientTable(h), { key: "billed", dir: -1 });
+    const biggest = Math.max(...rows.map((r) => r.billed || 0), 1);
+    const shown = v.moreClients ? rows : rows.slice(0, 10);
+    const row = (r) => {
+      const open = v.client === r.client, live = h.jobs.filter((j) => clientName(j.client) === r.client);
+      return `<div class="crow ${open ? "open" : ""}">
+        <button type="button" class="crow-btn" data-client="${esc(r.client)}" aria-expanded="${open}">
+          <span class="jname"><b>${esc(r.client)}</b> <span class="small">${r.live ? `${r.live} live` : "none live"}</span></span><b class="jamt">${compact(r.billed)}</b>
+          <span class="jbar"><span class="track pale"><i class="fill" style="width:${(r.billed / biggest * 100).toFixed(1)}%"></i></span></span>
+        </button>
+        ${open ? `<div class="cmore">${live.map((j) => `<a class="cjob" href="${jobHref(j)}" data-link><span><b>${esc(j.name)}</b> <span class="small">${esc(j.code || "")}</span></span>${pill(j)}<span class="small">billed ${eur(j.billed || 0)} · left ${eur(j.wih)}</span></a>`).join("") || `<div class="small soft">No live job. ${r.all} finished job${r.all === 1 ? "" : "s"} on file.</div>`}
+          <a class="see-all" href="${clientHref(r.client)}" data-link>Open client page \u2192</a></div>` : ""}
+      </div>`;
+    };
+    return `<h2>Top clients by billing</h2>
+      <div class="crows">${shown.map(row).join("") || `<div class="empty">No clients.</div>`}</div>
+      <p class="small soft" style="margin:12px 0 0">All years, live and finished jobs. Tap one to see its live jobs.</p>
+      ${rows.length > shown.length ? `<button type="button" class="link-btn small" data-more-clients>Show all ${rows.length} clients</button>` : ""}`;
+  }
+  function bindClients(box, h) {
+    const v = hv();
+    const redraw = () => { box.innerHTML = clientsCard(h); bindClients(box, h); };
+    $$("[data-client]", box).forEach((b) => b.addEventListener("click", () => { v.client = v.client === b.dataset.client ? null : b.dataset.client; redraw(); }));
+    const more = $("[data-more-clients]", box); more && more.addEventListener("click", () => { v.moreClients = true; redraw(); });
+  }
+  async function loadMonths(year) { return api(`/api/home/months?year=${year}`); }
+  async function renderHome(params) {
+    const h = await loadHome(); const t = h.tiles; const lb = t.left_to_bill; const v = hv();
+    const asked = Number(params && params.get("year")) || v.year;
+    let m = await loadMonths(asked || thisYear());
+    if (!asked && !m.total && m.years.length && !m.years.includes(m.year)) m = await loadMonths(m.years[m.years.length - 1]);  // nothing spent yet this year: the last year with costs
+    v.year = m.year;
+    if (v.month && !v.month.startsWith(String(m.year))) v.month = null;
     const attention = h.jobs.filter((j) => j.status === "red" || j.status === "amber");  // confirmed problems only: over budget first, then watch (the API's order)
-    const clients = sortedClients(clientTable(h));  // the Jobs page's order: the most billed first
-    const decide = (t.not_on_job.total || 0) + (t.not_on_job.bucket_total || 0);
+    const share = m.total ? Math.round(m.not_on_job / m.total * 100) : 0;
     const app = $("#app");
     app.innerHTML = `
-      <div class="head"><div><h1>${greeting()}${h.first_name ? `, ${esc(h.first_name)}` : ""}</h1><p class="soft" style="margin:6px 0 0">Your jobs at a glance, ${today()}</p></div></div>
-      <div class="cols">
-        <section class="main-col">
-      <div class="row group-head"><h2>Today</h2><span class="small soft">The jobs as they stand. The period does not change these.</span></div>
-      <section class="tiles two">
-        <a class="tile" href="/jobs?view=billing" data-link><span class="label">Left to bill</span><span class="big">${compact(lb.total)}</span><span class="sub">${compact(lb.part_billed)} part billed · ${compact(lb.not_started)} not started billing</span></a>
-        <a class="tile ${t.at_risk ? "red" : ""}" href="/jobs?status=red" data-link><span class="label">Jobs at risk</span><span class="big">${t.at_risk}</span><span class="sub">${t.at_risk ? "confirmed over budget" : ["none confirmed", t.check ? `${t.check} job${t.check === 1 ? "" : "s"} with costs to check` : "", t.watch ? `${t.watch} to watch` : ""].filter(Boolean).join(" · ")}</span></a>
-      </section>
-      <section class="card status-strip"><span class="strip-title">${h.jobs.length} live job${h.jobs.length === 1 ? "" : "s"}</span>${statusCounts(t) || `<span class="small soft">No live jobs.</span>`}</section>
-          <h2>Needs attention</h2>
-          ${attention.length ? attention.map(jobCard).join("") : `<div class="card empty">No confirmed problems.</div>`}
-          ${h.top_left_to_bill.length ? `<h2 style="margin-top:8px">Biggest amounts left to bill</h2>
-          <section class="card"><div class="scroll-x"><table class="tbl">
-            <thead><tr><th>Job</th><th>Client</th><th class="n">Contract</th><th class="n">Billed</th><th class="n">Left to bill</th></tr></thead>
-            <tbody>${h.top_left_to_bill.map((j) => `<tr><td><a href="${jobHref(j)}" data-link><b>${esc(j.name)}</b>${j.code ? ` <span class="small">${esc(j.code)}</span>` : ""}</a></td><td>${esc(j.client || "—")}</td><td class="n">${eur(j.contract)}</td><td class="n">${eur(j.billed || 0)}</td><td class="n"><b>${eur(j.wih)}</b></td></tr>`).join("")}</tbody>
-          </table></div></section>` : ""}
-          ${clients.length ? `<div class="row" style="margin-top:8px"><h2>Clients</h2>${clients.length > 5 ? `<a href="/jobs" data-link class="see-all">See all ${clients.length} clients</a>` : ""}</div>
-          <section class="card" id="clientTbl">${clientTableHtml(clients.slice(0, 5))}</section>` : ""}
-          ${h.finished.length ? `<a class="link-btn" href="/jobs" data-link>All jobs, ${h.finished.length} finished included</a>` : ""}
-        </section>
-        <aside class="side-col">
-      <div class="row group-head"><h2>Costs in this period</h2>${periodHtml()}</div>
-      <section class="tiles one">
-        <a class="tile" href="/invoices?${periodQuery()}&everything=1&title=${encodeURIComponent(`Spent, ${periodWords()}`)}" data-link><span class="label">Spent · ${esc(periodWords())}</span><span class="big">${compact(t.spent)}</span><span class="sub">${compact(t.spent_jobs)} on jobs · ${compact(t.spent_overheads)} overheads · ${compact(t.spent_not_on_job)} not on a job yet</span></a>
-        <div class="tile ${t.not_on_job.count ? "amber" : ""}">
-          <a class="tile-link" href="/invoices?${periodQuery()}&waiting=1&title=${encodeURIComponent(`Costs not on a job, ${periodWords()}`)}" data-link><span class="label">Costs not on a job · ${esc(periodWords())}</span><span class="big">${eur(t.not_on_job.total)}</span><span class="sub">${t.not_on_job.count} invoice${t.not_on_job.count === 1 ? "" : "s"} with no job and no client</span></a>
-          <a class="sub tile-line" href="/invoices?${periodQuery()}&bucket=1&title=${encodeURIComponent("Client known, job not yet")}" data-link>Client known, job not yet: <b>${eur(t.not_on_job.bucket_total)}</b> · ${t.not_on_job.bucket_count} invoice${t.not_on_job.bucket_count === 1 ? "" : "s"}</a>
+      <div class="head"><div><h1>${greeting()}${h.first_name ? `, ${esc(h.first_name)}` : ""}</h1><p class="soft" style="margin:6px 0 0">Tap any number, bar or client to see what is behind it.</p></div>
+        <span class="small soft">Live figures from the last sync, ${esc(stamp(h.last_sync))}</span></div>
+      <section class="tiles three">
+        <a class="tile" href="/jobs?view=billing" data-link><span class="label">Left to bill on live jobs</span><span class="big">${compact(lb.total)}</span>
+          <span class="split"><i class="c-blue" style="width:${lb.total ? (lb.part_billed / lb.total * 100).toFixed(1) : 0}%"></i><i class="c-pale" style="flex:1"></i></span>
+          <span class="sub">${compact(lb.part_billed)} part billed, ${compact(lb.not_started)} not started billing</span></a>
+        <a class="tile" href="${yearLink(m.year, "everything=1", `Spent ${yearWords(m.year)}`)}" data-link><span class="label">Spent ${esc(yearWords(m.year))}</span><span class="big">${compact(m.total)}</span>
+          <span class="split">${SERIES.map(([k, , tone]) => `<i class="c-${tone}" style="width:${m.total > 0 ? (Math.max(0, m[k]) / m.total * 100).toFixed(1) : 0}%"></i>`).join("")}</span>
+          <span class="sub">${compact(m.jobs)} on jobs, ${compact(m.overheads)} overheads, ${compact(m.not_on_job)} no job</span></a>
+        <div class="tile">
+          <a class="tile-link" href="${yearLink(m.year, "unplaced=1", `Costs with no job yet, ${yearWords(m.year)}`)}" data-link><span class="label">Costs with no job yet</span><span class="big">${compact(m.not_on_job)}</span>
+            <span class="split"><i class="c-orange" style="width:${share}%"></i><i class="c-pale" style="flex:1"></i></span>
+            <span class="sub">${share}% of ${esc(yearWords(m.year) === "this year" ? "this year's" : `${m.year}'s`)} spending, ${m.not_on_job_count} invoice${m.not_on_job_count === 1 ? "" : "s"}</span></a>
+          <a class="sub tile-line" href="/inbox" data-link>Review \u2192</a>
         </div>
       </section>
-          <h2>Needs your decision <span class="small soft" style="font-weight:400">${esc(periodWords())}</span></h2>
-          ${h.inbox_count ? `<div class="card decide-line"><span><b>${h.inbox_count}</b> invoice${h.inbox_count === 1 ? " needs" : "s need"} a job, <b>${compact(decide)}</b></span><a class="btn primary" href="/inbox" data-link>Review</a></div>` : `<div class="card empty">Nothing waiting: every invoice is on a job.</div>`}
-        </aside>
+      ${attention.length ? `<section class="attention"><h2>Needs attention</h2>${attention.map(jobCard).join("")}</section>` : ""}
+      <section class="card chart-card" id="chartCard"></section>
+      <div class="cols home-cols">
+        <section class="card live-card" id="liveCard"></section>
+        <aside class="card clients-card" id="clientsCard"></aside>
       </div>
       <footer class="foot"><span>Last sync: ${esc(stamp(h.last_sync))}</span><span>${esc(h.billing_note)}</span></footer>`;
-    bindPeriod(); bindRowLinks(app);
+    const chart = $("#chartCard"); chart.innerHTML = chartCard(m);
+    state.chartRedraw = () => { if (location.pathname === "/" && $("#chartCard")) { chart.innerHTML = chartCard(m); bindChart(chart, m, onYear); } };
+    const onYear = async (year) => { v.year = year; v.month = null; const q = new URLSearchParams(location.search); q.set("year", year); history.replaceState(history.state, "", `/?${q}`); await renderHome(new URLSearchParams(location.search)); };
+    bindChart(chart, m, onYear);
+    const live = $("#liveCard"); live.innerHTML = liveCard(h); bindLive(live, h);
+    const clients = $("#clientsCard"); clients.innerHTML = clientsCard(h); bindClients(clients, h);
   }
 
   // Jobs: one table of the clients, the most billed first, every heading a sort; a client's page lists all of its jobs
@@ -442,7 +595,7 @@
     const q = new URLSearchParams();
     ["from", "to", "job", "supplier", "group"].forEach((k) => { if (params.get(k)) q.set(k, params.get(k)); });
     if (params.get("overheads") === "1") q.set("overheads", "1");
-    ["unplaced", "waiting", "bucket", "everything"].forEach((k) => { if (params.get(k) === "1") q.set(k, "1"); });
+    ["unplaced", "waiting", "bucket", "everything", "on_jobs"].forEach((k) => { if (params.get(k) === "1") q.set(k, "1"); });
     const r = await api(`/api/home/invoices?${q}`);
     const title = params.get("title") || "Invoices";
     const spanWords = params.get("from") || params.get("to") ? ` from ${day(params.get("from"))} to ${day(params.get("to"))}` : "";
@@ -489,6 +642,8 @@
     if (a.hasAttribute("data-back") && cameFrom()) { history.back(); return; }  // came from inside the app: back there; opened directly: the parent page
     go(a.getAttribute("href"));
   });
+  let wasNarrow = window.innerWidth < 640;
+  window.addEventListener("resize", () => { const narrow = window.innerWidth < 640; if (narrow !== wasNarrow) { wasNarrow = narrow; state.chartRedraw && state.chartRedraw(); } });
   window.addEventListener("popstate", () => { hist.idx = (history.state && history.state.idx) || 0; route(); });
   $("#searchForm").addEventListener("submit", (e) => { e.preventDefault(); go(`/search?q=${encodeURIComponent($("#searchBox").value.trim())}`); });
   async function route() {
@@ -498,7 +653,7 @@
     $$("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === nav));
     window.scrollTo({ top: 0 });
     try {
-      if (path === "/") await renderHome();
+      if (path === "/") await renderHome(params);
       else if (path === "/jobs") await renderJobs(params);
       else if (path.startsWith("/job/")) await renderJob(decodeURIComponent(path.slice(5)));
       else if (path.startsWith("/client/")) await renderClient(decodeURIComponent(path.slice(8)));
@@ -506,7 +661,7 @@
       else if (path === "/inbox") await renderInbox();
       else if (path === "/invoices") await renderInvoices(params);
       else if (path === "/search") await renderSearch(params);
-      else await renderHome();
+      else await renderHome(params);
     } catch (e) { if (e.message !== "Please sign in") $("#app").innerHTML = `<div class="card empty">${esc(e.message)}</div>`; }
   }
 
@@ -517,7 +672,7 @@
     hideLogin();
     $("#signOut").hidden = false;
     $("#adminLink").hidden = $("#ledgerLink").hidden = me.role !== "admin";
-    try { state.config = await api("/api/config"); const name = state.config.company || "Roofing Ledger"; $("#brandName").textContent = name; $("#brandMark").textContent = name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase() || "RL"; document.title = name; } catch (_) { /* a user without the config: the brand stays */ }
+    try { state.config = await api("/api/config"); const name = state.config.company || "Roofing Ledger"; $("#brandName").textContent = name; $("#brandLogo").alt = name; document.title = name; } catch (_) { /* a user without the config: the brand stays */ }
     await route();
   }
 
