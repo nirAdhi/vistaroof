@@ -258,7 +258,8 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
     over_rows = [{**g, "expenses": _r(g["expenses"])} for g in sorted(groups.values(), key=lambda g: order.get(g["group"], 99))]
     items = inbox(docs)
     first = (user_name or "").strip().split(" ")[0] if user_name else None  # the owner's first name from Admin → Company, never a login name
-    not_on_job = not_on_job_counts(docs, date_from, date_to)  # the period's costs on no job: the tile's figures are its lists', the badge their count
+    not_on_job = not_on_job_counts(docs, date_from, date_to)  # the period's costs on no job: the tile's figures are its lists'
+    this_year = not_on_job_counts(docs, f"{today.year}-01-01", f"{today.year}-12-31")  # the menu badge: this year's invoices on no job, the same rows as Home's "Costs with no job yet" tile, whatever period a browser has saved
     recent = [i for i in items if in_period(i.get("date"), date_from, date_to)]
     part_billed = [j for j in live if (j.get("billed") or 0) > 0]
     not_started = [j for j in live if not (j.get("billed") or 0)]
@@ -281,7 +282,8 @@ def home(docs: list[dict[str, Any]], unread: list[dict[str, Any]] | None, date_f
         "top_left_to_bill": sorted([j for j in live if (j.get("wih") or 0) > 0], key=lambda j: -(j["wih"] or 0))[:5],
         "clients": client_rows(live),
         "all_jobs": picker_jobs(live, finished, today),
-        "inbox": recent[:3], "inbox_count": not_on_job["count"] + not_on_job["bucket_count"],  # the badge: the period's invoices on no job
+        "inbox": recent[:3], "inbox_count": not_on_job["count"] + not_on_job["bucket_count"],  # the period's invoices on no job (the inbox page's heading)
+        "badge_count": this_year["count"] + this_year["bucket_count"],  # the menu badge: this year's, equal to months(today.year)["not_on_job_count"]
         "overheads": {"total": _r(sum(g["expenses"] for g in over_rows)), "docs": sum(g["docs"] for g in over_rows), "groups": over_rows},
         "last_sync": db.last_sync_at(),
         "billing_note": f"Billing counted up to the end of {(today.replace(day=1) - timedelta(days=1)).strftime('%B %Y')}.",

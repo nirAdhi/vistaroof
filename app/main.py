@@ -540,7 +540,7 @@ def _cached(name: str, key: tuple, build: Any, role: str) -> Any:
 def home_data(request: Request, date_from: str | None = Query(None, alias="from"), date_to: str | None = Query(None, alias="to"),
               role: str = Depends(require_login)) -> dict[str, Any]:
     """The client view's Home: the four tiles, the live jobs with their status, the inbox preview and the period's overheads."""
-    return _cached("home", (date_from, date_to), lambda: home.home(db.cached_done_documents(), db.unread_documents(), date_from or None, date_to or None,
+    return _cached("home", (date_from, date_to, date.today().year), lambda: home.home(db.cached_done_documents(), db.unread_documents(), date_from or None, date_to or None,
                                                                    user_name=settings.get("owner_first_name") or None), role)
 
 

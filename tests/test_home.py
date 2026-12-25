@@ -543,6 +543,9 @@ def test_every_period_moves_the_cost_tiles_the_lists_and_the_badge_together_and_
     periods = {"month": (f"{this_month}-01", today.isoformat()), "last12": (ago(365), today.isoformat()), "all": (None, None), "custom": (ago(401), today.isoformat())}
     expected = {"month": (1700, 1000, 0, 700), "last12": (4200, 3000, 0, 1200), "all": (10000, 8500, 0, 1500), "custom": (8500, 7000, 0, 1500)}
     todays = []
+    this_year_unplaced = admin.get(f"/api/home/invoices?from={year}-01-01&to={year}-12-31&unplaced=1").json()
+    this_years_badge = admin.get(f"/api/home/months?year={year}").json()["not_on_job_count"]  # the "Costs with no job yet" tile's count
+    assert this_years_badge == this_year_unplaced["count"] == 1 + (1 if ago(200)[:4] == str(year) else 0)
     for key, (f, t) in periods.items():
         q = "&".join(p for p in (f"from={f}" if f else "", f"to={t}" if t else "") if p)
         h = admin.get(f"/api/home?{q}").json()
@@ -557,6 +560,7 @@ def test_every_period_moves_the_cost_tiles_the_lists_and_the_badge_together_and_
         assert tiles["not_on_job"]["total"] + tiles["not_on_job"]["bucket_total"] == tiles["spent_not_on_job"], key
         inbox = admin.get(f"/api/home/inbox?{q}").json()
         assert h["inbox_count"] == tiles["decisions"] == inbox["count"] == waiting["count"] + in_bucket["count"] == len(h["inbox"]), key
+        assert h["badge_count"] == this_years_badge, key  # the menu badge: this year's count whatever the period
         todays.append((tiles["left_to_bill"], tiles["at_risk"], tiles["watch"], tiles["check"], tiles["by_status"], h["top_left_to_bill"], h["clients"], [j["full_name"] for j in h["jobs"]]))
     assert all(t == todays[0] for t in todays) and todays[0][0]["total"] == 70000 and todays[0][5][0]["wih"] == 70000
     assert h["start_year"] is None

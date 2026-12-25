@@ -248,7 +248,10 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#overlay").hidden) $("#overlayClose").click(); });
 
   // ------------------------------------------------------------ pages
-  async function loadHome() { const q = periodQuery(); state.home = await api(`/api/home?${q}`); state.pickerJobs = state.home.all_jobs; $("#navCount").hidden = !state.home.inbox_count; $("#navCount").textContent = state.home.inbox_count; return state.home; }
+  async function loadHome() { const q = periodQuery(); state.home = await api(`/api/home?${q}`); state.pickerJobs = state.home.all_jobs; setBadge(state.home.badge_count); return state.home; }
+  // the menu badge counts this year's invoices on no job, the same rows as Home's "Costs with no job yet" tile, whatever period a page has saved
+  function setBadge(n) { if (state.home) state.home.badge_count = n; $("#navCount").hidden = !n; $("#navCount").textContent = n; }
+  const thisYearDated = (i) => !!(i && i.date && i.date.startsWith(String(new Date().getFullYear())));
 
   const stamp = (iso) => iso ? new Date(iso).toLocaleString("en-IE", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "never";
   // ------------------------------------------------------------ Home: the owner's overview (three tiles, the jobs needing attention, "Spent each month", the live jobs, the top clients)
@@ -563,8 +566,7 @@
   async function renderInbox() {
     const r = await api(`/api/home/inbox?${periodQuery()}`);
     state.inboxItems = r.items; state.pickerJobs = r.jobs || state.pickerJobs || [];
-    if (!state.home) await loadHome();
-    $("#navCount").hidden = !r.count; $("#navCount").textContent = r.count;
+    if (!state.home) await loadHome();  // the badge comes from Home's figures (this year); the period here changes only this page
     const p = periodRange(state.period);
     const recent = (i) => !i.date || ((!p.from || i.date >= p.from) && (!p.to || i.date <= p.to));
     const now = r.items.filter(recent), older = r.items.filter((i) => !recent(i));
@@ -585,7 +587,8 @@
     if (show) show.addEventListener("click", (e) => { e.preventDefault(); $("#olderList").hidden = false; show.parentElement.hidden = true; });
     bindPeriod();
     bindAsk($("#app"), (delta, item) => {
-      if (item && recent(item)) { r.count += delta; $("#navCount").textContent = r.count; $("#navCount").hidden = !r.count; }
+      if (item && recent(item)) r.count += delta;
+      if (thisYearDated(item)) setBadge((state.home.badge_count || 0) + delta);
       if (item && item.kind === "waiting" && recent(item)) { w.count += delta; w.total += delta * (item.amount || 0); const hd = $("#waitHead"); if (hd) hd.innerHTML = waitHead(); }
     });
   }
