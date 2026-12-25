@@ -37,7 +37,7 @@ def test_application_backup_zip(admin, fresh_db, fake_claude, tmp_path):
     assert "totals" in json.loads(z.read("summary.json")) and json.loads(z.read("manifest.json"))["kind"] == "app"
     listing = admin.get("/api/admin/backups").json()
     assert listing["dir"]["path"] == str(dest) and listing["dir"]["writable"] is True and listing["items"][0]["name"] == r["item"]["name"]
-    assert listing["job"]["running"] is False and listing["schedule"]["every_hours"] == 0
+    assert listing["job"]["running"] is False and listing["schedule"]["every_hours"] == 24  # daily unless Admin changes it
     # download through the browser: the same zip
     d = admin.get(f"/api/admin/backups/download?name={r['item']['name']}")
     assert d.status_code == 200 and d.headers["content-type"] == "application/zip" and zipfile.ZipFile(io.BytesIO(d.content)).namelist()
@@ -108,6 +108,7 @@ def test_backup_names_folder_and_deletion_are_guarded(admin, fresh_db, tmp_path)
 def test_scheduled_application_backup(admin, fresh_db, tmp_path):
     dest = tmp_path / "usb"
     dest.mkdir()
+    assert backup.every_hours() == 24 and backup.last_good()["at"] is None  # daily unless Admin says otherwise; nothing written yet
     settings.set_many({"backup_dir": str(dest), "backup_every_hours": "0"})
     assert backup.due() is False and backup.run_scheduled() is None
     settings.set_value("backup_every_hours", "1")
@@ -116,6 +117,16 @@ def test_scheduled_application_backup(admin, fresh_db, tmp_path):
     assert item and (dest / item["name"]).exists()
     assert backup.due() is False and backup.run_scheduled() is None  # just written
     assert backup.due(now=time.time() + 3601) is True  # an hour later it is due again
+    last = admin.get("/api/admin/backups").json()["last"]  # Admin shows the last good backup, the next one due, no failure
+    assert last["name"] == item["name"] and last["at"] and last["error"] is None and last["next_due"] and last["every_hours"] == 1
+    assert admin.get("/api/admin/backups").json()["schedule"]["every_hours"] == 1
+    settings.set_value("backup_dir", str(tmp_path / "gone"))  # a folder that cannot be written: the failure is recorded, the last good one kept
+    (tmp_path / "gone").write_text("not a folder")
+    assert backup.run_scheduled() is None
+    last = backup.last_good()
+    assert last["error"] and last["name"] == item["name"]
+    settings.set_value("backup_dir", str(dest))
+    assert backup.app_backup() and backup.last_good()["error"] is None  # the next good one clears it
 
 
 def test_full_backup_waits_for_sync_and_can_be_stopped(admin, fresh_db, fake_claude, tmp_path, monkeypatch):

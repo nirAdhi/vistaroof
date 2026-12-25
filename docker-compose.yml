@@ -13,6 +13,9 @@ services:
     env_file: .env.production
     volumes:
       - ledger-data:/data
+      # The backups on the host's own disk, outside the data volume, so a lost volume does not take them too.
+      # Before the first start:  mkdir -p backups && chown 1000:1000 backups   (the app runs as uid 1000 in the container)
+      - ./backups:/data/backups
     expose:
       - "8000"
     networks: [internal]

@@ -1956,8 +1956,8 @@ def _unlink_quietly(path: str) -> None:
 @app.get("/api/admin/backups", dependencies=[Depends(require_admin)])
 def admin_backups() -> dict[str, Any]:
     """Backup folder, what is in it, the running job and the schedule (Admin → Data → Backups)."""
-    return {"dir": backup.dir_info(), "items": backup.list_backups(), "job": backup.status(),
-            "schedule": {"every_hours": settings.get_int("backup_every_hours", 0), "keep": settings.get_int("backup_keep", 10), "due": backup.due()}}
+    return {"dir": backup.dir_info(), "items": backup.list_backups(), "job": backup.status(), "last": backup.last_good(),
+            "schedule": {"every_hours": backup.every_hours(), "keep": settings.get_int("backup_keep", 10), "due": backup.due()}}
 
 
 @app.post("/api/admin/backups/app", dependencies=[Depends(require_admin)])

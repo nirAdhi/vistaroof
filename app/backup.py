@@ -195,6 +195,7 @@ def app_backup(dest: Path | None = None) -> dict[str, Any]:
     _write_app_zip(path)
     _retain(dest, "app")
     log.info("application backup written: %s (%d bytes)", path, path.stat().st_size)
+    _record_ok(name)
     return {"name": name, "kind": "app", "size": path.stat().st_size, "path": str(path)}
 
 
@@ -371,9 +372,34 @@ def delete(name: str) -> None:
 # ------------------------------------------------------------------ schedule
 
 
+def every_hours() -> int:
+    """The schedule: hours between automatic application backups, 24 unless Admin changed it, 0 = off."""
+    return settings.get_int("backup_every_hours", 24)
+
+
+def _newest_app_backup(p: Path) -> float:
+    if not p.is_dir():
+        return 0
+    return max((c.stat().st_mtime for c in p.iterdir() if NAME_RE.match(c.name) and c.name.startswith("ledger-app-")), default=0)
+
+
+def last_good() -> dict[str, Any]:
+    """The last application backup written in full (recorded when one is), the last failure, and when the next
+    automatic one is due: Admin → Data → Backups shows them."""
+    every = every_hours()
+    newest = _newest_app_backup(backup_dir())
+    next_due = datetime.fromtimestamp(newest + every * 3600, timezone.utc).isoformat(timespec="seconds") if every > 0 and newest else None
+    return {"at": settings.get("backup_last_ok") or None, "name": settings.get("backup_last_name") or None,
+            "error": settings.get("backup_last_error") or None, "next_due": next_due, "every_hours": every}
+
+
+def _record_ok(name: str) -> None:
+    settings.set_many({"backup_last_ok": datetime.now(timezone.utc).isoformat(timespec="seconds"), "backup_last_name": name, "backup_last_error": ""})
+
+
 def due(now: float | None = None) -> bool:
     """Is an automatic application backup due? (``backup_every_hours`` > 0 and the newest app backup is older.)"""
-    every = settings.get_int("backup_every_hours", 0)
+    every = every_hours()
     if every <= 0:
         return False
     now = now or time.time()
@@ -391,6 +417,7 @@ def run_scheduled(now: float | None = None) -> dict[str, Any] | None:
         return app_backup()
     except Exception as exc:
         log.error("scheduled backup failed: %s", exc)
+        settings.set_many({"backup_last_error": f"{datetime.now(timezone.utc).isoformat(timespec='seconds')}: {exc}"[:300]})
         return None
 
 
@@ -399,6 +426,8 @@ def start_scheduler() -> None:
     if _scheduler_started:
         return
     _scheduler_started = True
+    if not (settings.get("backup_dir") or "").strip():  # the default folder on the data disk: made at start, so Admin shows it and the first backup has a home
+        _quiet(_ensure_default)
 
     def loop() -> None:
         while True:

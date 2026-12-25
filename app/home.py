@@ -476,9 +476,9 @@ def job_page(docs: list[dict[str, Any]], ref: str, unread: list[dict[str, Any]] 
     return {
         "name": _short_name(j["name"]), "full_name": j["name"], "ref": key or jobs.ref_from(j["name"]), "code": code_of({"job_no": j.get("job_no"), "name": j["name"]}),
         "client": jobs.canon_client(j.get("client")), "contract": detail.get("contract_full"), "cost": _r(detail["all_time"]["expenses"]),
-        "budget": detail.get("budget_cost"), "billed": detail.get("billed_to_client"), "wih": detail.get("wih"), "quoted_margin": detail.get("quoted_margin"),
+        "budget": detail.get("budget_cost"), "billed": detail.get("billed_to_client"), "quoted_margin": detail.get("quoted_margin"),
         "name_only_cost": _r(detail["all_time"].get("name_only") or 0), **s, "unread": detail.get("unread", 0),
-        **{k: card[k] for k in ("live", "state", "fully_billed", "unbilled", "finished_label", "shown_as", "last_invoice")},  # as the card has them
+        **{k: card[k] for k in ("live", "state", "fully_billed", "unbilled", "finished_label", "shown_as", "last_invoice", "wih")},  # as the card has them (wih: the contract less what is billed before this month, as Home counts it)
         "where": [{"label": lab, "amount": _r(v), "share": _r(v / total * 100) if total else 0} for lab, v in buckets.items()],
         "suppliers": [{"supplier": x["supplier"], "invoices": x["docs"], "amount": x["expenses"]} for x in detail.get("by_supplier") or []],
         "invoices": invoices, "invoice_count": len(invoices),

@@ -716,7 +716,7 @@ def test_every_job_has_the_same_live_state_and_label_on_home_its_client_page_its
     assert {c["code"]: c["shown_as"] for c in cards} == {"C254": "On track", "C270": "Over budget", "C281": "Not started", "C242": "Costs being checked", "C278": "Costs being checked", "C214": "Costs being checked", "C155": "Finished?"}
     for c in cards:
         page = admin.get(f"/api/home/job?ref={c['code']}").json()
-        for k in ("live", "state", "shown_as", "status", "label", "finished_label", "fully_billed", "unbilled", "contract", "billed", "cost", "last_invoice"):
+        for k in ("live", "state", "shown_as", "status", "label", "finished_label", "fully_billed", "unbilled", "contract", "billed", "cost", "last_invoice", "wih"):
             assert page[k] == c[k], (c["code"], k, page[k], c[k])
         pdf = admin.get(f"/api/home/job/report?ref={c['code']}").content
         assert c["shown_as"].encode() in pdf, c["code"]

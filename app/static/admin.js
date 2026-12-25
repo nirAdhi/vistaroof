@@ -572,6 +572,10 @@
       : job.phase === "done" || job.phase === "stopped" || job.phase === "failed"
         ? `<span class="${job.phase === "done" ? "ok" : "missing"}">${esc(job.message)}</span>${job.errors && job.errors.length ? `<ul class="small">${job.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}`
         : d.schedule && d.schedule.every_hours ? `<span class="muted">Automatic application backup every ${d.schedule.every_hours} h, keeping ${d.schedule.keep}.</span>` : `<span class="muted">No automatic backups (set the hours above).</span>`;
+    const last = d.last || {};
+    $("#backupLast").innerHTML = `${last.at ? `<span class="ok">Last good backup: <b>${esc(when(last.at))}</b>${last.name ? ` (<code>${esc(last.name)}</code>)` : ""}</span>` : `<span class="missing">No backup has been written yet.</span>`}`
+      + `${last.next_due && last.every_hours ? ` · next automatic one about ${esc(when(last.next_due))}` : ""}`
+      + `${last.error ? `<div class="missing">Last failure: ${esc(last.error)}</div>` : ""}`;
     $("#backupList").innerHTML = items.length ? `<table><thead><tr><th>Backup</th><th>Kind</th><th class="num">Size</th><th>Created</th><th></th></tr></thead><tbody>${items.map((b) => `<tr>
         <td><code>${esc(b.name)}</code>${b.complete ? "" : ' <span class="badge warning">incomplete</span>'}</td><td>${b.kind === "app" ? "Application data" : "Everything incl. files"}</td><td class="num">${esc(mb(b.size))}</td><td>${when(b.created)}</td>
         <td class="actions"><a class="btn sm" href="/api/admin/backups/download?name=${encodeURIComponent(b.name)}">Download zip</a> <button class="btn sm" data-del-backup="${esc(b.name)}">Delete</button></td></tr>`).join("")}</tbody></table>`
