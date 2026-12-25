@@ -293,17 +293,25 @@
             <div class="small" id="backupDirStatus"></div>
           </label>
           <div class="grid two">
-            <label>Automatic application backup every (hours; 24 unless changed, 0 = off) <input name="backup_every_hours" type="number" min="0" max="720"></label>
-            <label>Keep the newest (backups of each kind; older ones are removed) <input name="backup_keep" type="number" min="1" max="100"></label>
+            <label>Database copy every night at (local time) <input name="backup_db_time" type="time" step="60"></label>
+            <label>Invoice files every night at (incremental; full on the first Sunday of the month) <input name="backup_files_time" type="time" step="60"></label>
+            <label>Keep daily backups (days) <input name="backup_keep_days" type="number" min="1" max="365"></label>
+            <label>Keep monthly (full) file backups <input name="backup_keep_monthly" type="number" min="1" max="36"></label>
+            <label>Never leave less free on the backup disk (GB) <input name="backup_min_free_gb" type="number" min="0" max="10000"></label>
+            <label>Keep the newest "everything" folders from the button below <input name="backup_keep" type="number" min="1" max="100"></label>
           </div>
         </form>
+        <div class="missing small" id="backupStartup" style="margin-top:8px;display:none"></div>
         <div class="actions" style="margin-top:10px">
           <button class="btn primary" id="backupAppBtn">Back up application data now</button>
+          <button class="btn" id="backupIncBtn">Run incremental now</button>
+          <button class="btn" id="backupFullFilesBtn">Run full now</button>
           <button class="btn" id="backupFullBtn">Back up everything incl. OneDrive files</button>
           <button class="btn" id="backupStopBtn" style="display:none">Stop</button>
           <a class="btn" href="/api/admin/backup" title="Just the SQLite database file, downloaded through the browser">Download database only</a>
         </div>
         <div class="small" id="backupLast" style="margin-top:8px"></div>
+        <div class="small" id="backupNightly" style="margin-top:8px"></div>
         <div class="small" id="backupJob" style="margin-top:8px"></div>
         <div id="backupList" style="margin-top:10px"></div>
       </div>

@@ -128,7 +128,7 @@ ENV_DEFAULTS = {
     "alert_to": os.getenv("ALERT_TO", ""),
     "alerts_enabled": os.getenv("ALERTS_ENABLED", "1"),
     "backup_dir": os.getenv("BACKUP_DIR", ""),            # e.g. a mounted USB drive; empty = <DATA_DIR>/backups
-    "backup_every_hours": os.getenv("BACKUP_EVERY_HOURS", "24"),  # an application backup every day unless Admin says otherwise (0 = off)
+    "backup_every_hours": os.getenv("BACKUP_EVERY_HOURS", "0"),  # no longer used: the nightly schedule (backup_db_time, backup_files_time) replaced it
     "backup_keep": os.getenv("BACKUP_KEEP", "10"),
     "extract_model": os.getenv("EXTRACT_MODEL", "claude-opus-5-5"),
     "extract_effort": os.getenv("EXTRACT_EFFORT", "medium"),

@@ -31,7 +31,7 @@ import tempfile
 import threading
 import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -167,11 +167,24 @@ def _manifest(kind: str, extra: dict[str, Any] | None = None) -> dict[str, Any]:
             **(extra or {})}
 
 
+def _integrity(path: str) -> None:
+    """SQLite's own check on the copy: anything but "ok" fails the backup."""
+    import sqlite3
+    conn = sqlite3.connect(path)
+    try:
+        rows = [r[0] for r in conn.execute("PRAGMA integrity_check").fetchall()]
+    finally:
+        conn.close()
+    if rows != ["ok"]:
+        raise RuntimeError(f"integrity check failed on the copy: {'; '.join(rows)[:200]}")
+
+
 def _write_app_zip(zip_path: Path) -> None:
     tmp = tempfile.NamedTemporaryFile(prefix="ledger-backup-", suffix=".db", dir=config.DATA_DIR, delete=False)
     tmp.close()
     try:
         db.backup_to(tmp.name)
+        _integrity(tmp.name)  # every copy is checked before it is kept
         docs = [d for d in db.all_done_documents()]
         summary = analytics.compute(docs, None, None)
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -206,11 +219,18 @@ def _ensure_default() -> Path:
 
 
 def _retain(dest: Path, kind: str) -> int:
-    """Keep the newest ``backup_keep`` backups of a kind; delete only names matching our pattern."""
-    keep = max(1, settings.get_int("backup_keep", 10))
+    """Application zips: keep every one of the last ``backup_keep_days`` days and the newest three whatever their age.
+    Full folders: keep the newest ``backup_keep``. Delete only names matching our own pattern."""
     items = sorted([c for c in dest.iterdir() if NAME_RE.match(c.name) and c.name.startswith(f"ledger-{kind}-")], key=lambda c: c.name)
+    if kind == "app":
+        days = max(1, settings.get_int("backup_keep_days", 14))
+        cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y%m%d-%H%M%S")
+        old_ones = [c for c in items[:-3] if c.name[11:26] < cutoff]
+    else:
+        keep = max(1, settings.get_int("backup_keep", 10))
+        old_ones = items[:-keep] if len(items) > keep else []
     removed = 0
-    for old in items[:-keep] if len(items) > keep else []:
+    for old in old_ones:
         try:
             shutil.rmtree(old) if old.is_dir() else old.unlink()
             removed += 1
@@ -372,53 +392,48 @@ def delete(name: str) -> None:
 # ------------------------------------------------------------------ schedule
 
 
-def every_hours() -> int:
-    """The schedule: hours between automatic application backups, 24 unless Admin changed it, 0 = off."""
-    return settings.get_int("backup_every_hours", 24)
-
-
-def _newest_app_backup(p: Path) -> float:
-    if not p.is_dir():
-        return 0
-    return max((c.stat().st_mtime for c in p.iterdir() if NAME_RE.match(c.name) and c.name.startswith("ledger-app-")), default=0)
-
-
 def last_good() -> dict[str, Any]:
-    """The last application backup written in full (recorded when one is), the last failure, and when the next
-    automatic one is due: Admin → Data → Backups shows them."""
-    every = every_hours()
-    newest = _newest_app_backup(backup_dir())
-    next_due = datetime.fromtimestamp(newest + every * 3600, timezone.utc).isoformat(timespec="seconds") if every > 0 and newest else None
-    return {"at": settings.get("backup_last_ok") or None, "name": settings.get("backup_last_name") or None,
-            "error": settings.get("backup_last_error") or None, "next_due": next_due, "every_hours": every}
+    """The last application (database) backup written in full and checked, its size, the last failure, and when the
+    next nightly one is due: Admin → Data → Backups shows them."""
+    from . import nightly
+    name = settings.get("backup_last_name") or None
+    size = None
+    if name:
+        try:
+            size = (backup_dir() / name).stat().st_size
+        except OSError:
+            size = None
+    return {"at": settings.get("backup_last_ok") or None, "name": name, "size": size,
+            "error": settings.get("backup_last_error") or None, "next_due": nightly.next_runs()["db"]}
 
 
 def _record_ok(name: str) -> None:
     settings.set_many({"backup_last_ok": datetime.now(timezone.utc).isoformat(timespec="seconds"), "backup_last_name": name, "backup_last_error": ""})
 
 
-def due(now: float | None = None) -> bool:
-    """Is an automatic application backup due? (``backup_every_hours`` > 0 and the newest app backup is older.)"""
-    every = every_hours()
-    if every <= 0:
-        return False
-    now = now or time.time()
-    p = backup_dir()
-    if not p.is_dir():
-        return True
-    newest = max((c.stat().st_mtime for c in p.iterdir() if NAME_RE.match(c.name) and c.name.startswith("ledger-app-")), default=0)
-    return now - newest >= every * 3600
+_startup_problem: str | None = None
 
 
-def run_scheduled(now: float | None = None) -> dict[str, Any] | None:
-    if not due(now):
+def startup_problem() -> str | None:
+    """Why backups cannot be written, found at start-up, with the command that fixes it; None when the folder is fine."""
+    return _startup_problem
+
+
+def check_at_startup() -> str | None:
+    """The backup folder at start-up: the default one is made; one that cannot be written is reported loudly, with
+    the exact command, so the first night does not fail quietly."""
+    global _startup_problem
+    if not (settings.get("backup_dir") or "").strip():
+        _quiet(_ensure_default)
+    info = dir_info()
+    if info["writable"]:
+        _startup_problem = None
         return None
-    try:
-        return app_backup()
-    except Exception as exc:
-        log.error("scheduled backup failed: %s", exc)
-        settings.set_many({"backup_last_error": f"{datetime.now(timezone.utc).isoformat(timespec='seconds')}: {exc}"[:300]})
-        return None
+    _startup_problem = (f"BACKUPS CANNOT BE WRITTEN: {info['path']}: {info.get('problem', 'not writable')}. "
+                        f"On the server run:  chown -R 1000:1000 <the host folder mounted at {info['path']}>  (the app runs as uid 1000), "
+                        f"then restart the app. With docker-compose.yml as shipped the host folder is ./backups beside it.")
+    log.critical(_startup_problem)
+    return _startup_problem
 
 
 def start_scheduler() -> None:
@@ -426,14 +441,14 @@ def start_scheduler() -> None:
     if _scheduler_started:
         return
     _scheduler_started = True
-    if not (settings.get("backup_dir") or "").strip():  # the default folder on the data disk: made at start, so Admin shows it and the first backup has a home
-        _quiet(_ensure_default)
+    check_at_startup()
 
     def loop() -> None:
+        from . import nightly
         while True:
             time.sleep(60)
             try:
-                run_scheduled()
+                nightly.tick()
             except Exception:  # pragma: no cover
                 log.exception("backup scheduler error")
 

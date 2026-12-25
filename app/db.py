@@ -1443,6 +1443,14 @@ def last_runs(limit: int = 10) -> list[dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
+def file_rows() -> list[dict[str, Any]]:
+    """Every file the ledger knows on a real source (not removed, not demo): what the file backups list."""
+    with connect() as conn:
+        rows = conn.execute("SELECT id, source, source_ref, source_id, name, mime, folder, web_link, size, modified_at, status FROM documents "
+                            "WHERE source_ref IS NOT NULL AND source != 'demo' AND status != 'removed' ORDER BY id").fetchall()
+        return [dict(r) for r in rows]
+
+
 def backup_to(path: str) -> None:
     """Consistent online copy of the database (SQLite backup API), used by Admin → Download backup."""
     src = sqlite3.connect(config.DB_PATH, timeout=30)

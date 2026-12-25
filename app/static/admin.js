@@ -565,17 +565,27 @@
       ? `<span class="ok">Writing to <code>${esc(dir.path)}</code>${dir.default ? " (default, on this server's data disk)" : ""}${dir.free_bytes != null ? ` · ${esc(mb(dir.free_bytes))} free` : ""}</span>`
       : `<span class="missing">${esc(dir.path)}: ${esc(dir.problem || "not writable")}</span>`;
     $("#backupStopBtn").style.display = job.running ? "" : "none";
-    $("#backupFullBtn").disabled = !!job.running; $("#backupAppBtn").disabled = !!job.running;
+    $("#backupFullBtn").disabled = !!job.running; $("#backupAppBtn").disabled = !!job.running; $("#backupIncBtn").disabled = !!job.running; $("#backupFullFilesBtn").disabled = !!job.running;
     const pct = job.total ? Math.round(job.done / job.total * 100) : 0;
     $("#backupJob").innerHTML = job.running
       ? `<div class="progress"><i style="width:${pct}%"></i></div><div class="muted">${esc(job.message)} · ${job.done} of ${job.total} files · ${esc(mb(job.bytes))}${job.error_count ? ` · <span class="neg">${job.error_count} could not be fetched</span>` : ""}</div>`
       : job.phase === "done" || job.phase === "stopped" || job.phase === "failed"
         ? `<span class="${job.phase === "done" ? "ok" : "missing"}">${esc(job.message)}</span>${job.errors && job.errors.length ? `<ul class="small">${job.errors.map((e) => `<li>${esc(e)}</li>`).join("")}</ul>` : ""}`
-        : d.schedule && d.schedule.every_hours ? `<span class="muted">Automatic application backup every ${d.schedule.every_hours} h, keeping ${d.schedule.keep}.</span>` : `<span class="muted">No automatic backups (set the hours above).</span>`;
-    const last = d.last || {};
-    $("#backupLast").innerHTML = `${last.at ? `<span class="ok">Last good backup: <b>${esc(when(last.at))}</b>${last.name ? ` (<code>${esc(last.name)}</code>)` : ""}</span>` : `<span class="missing">No backup has been written yet.</span>`}`
-      + `${last.next_due && last.every_hours ? ` · next automatic one about ${esc(when(last.next_due))}` : ""}`
-      + `${last.error ? `<div class="missing">Last failure: ${esc(last.error)}</div>` : ""}`;
+        : `<span class="muted">Every night: the database copy at ${esc((d.nightly && d.nightly.settings || {}).backup_db_time || "01:00")}, the invoice files at ${esc((d.nightly && d.nightly.settings || {}).backup_files_time || "02:00")} (incremental; full on the first Sunday of the month).</span>`;
+    const last = d.last || {}, n = d.nightly || {}, plan = n.plan, nx = n.next || {};
+    Object.entries(n.settings || {}).forEach(([k, v]) => { const el = $(`#backupForm [name="${k}"]`); if (el && !el.value) el.value = v; });  // the defaults until Admin changes them
+    const soon = (iso) => iso && new Date(iso) <= new Date(Date.now() + 90000) ? "within a minute" : when(iso);
+    const gb = (b) => `${((b || 0) / 1073741824).toFixed(1)} GB`;
+    $("#backupStartup").style.display = d.startup_problem ? "" : "none"; $("#backupStartup").textContent = d.startup_problem || "";
+    $("#backupLast").innerHTML = `${last.at ? `<span class="ok">Database: last good copy <b>${esc(when(last.at))}</b>${last.name ? ` (<code>${esc(last.name)}</code>${last.size != null ? `, ${esc(mb(last.size))}` : ""})` : ""}</span>` : `<span class="missing">Database: no copy written yet.</span>`}`
+      + `${nx.db ? ` · next ${esc(soon(nx.db))}` : ""}`
+      + `${last.error ? `<div class="missing">Database: last failure: ${esc(last.error)}</div>` : ""}`;
+    const line = (label, m) => m ? `<span class="ok">${label}: last good <b>${esc(when(m.finished))}</b> (<code>${esc(m.name)}</code>, ${m.count} files, ${esc(mb(m.bytes))}${m.failed ? `, <span class="neg">${m.failed} could not be fetched</span>` : ""})</span>` : `<span class="missing">${label}: none yet.</span>`;
+    $("#backupNightly").innerHTML = `<div>${line("Incremental", n.inc)}</div><div>${line("Full", n.full)}</div>`
+      + `<div>Next files run: <b>${esc(nx.files_kind === "full" ? "full" : "incremental")}</b>${nx.files ? ` ${esc(soon(nx.files))}` : ""}${plan ? `, ${plan.to_fetch} of ${plan.files} files to fetch, about ${esc(mb(plan.bytes))}${plan.first ? " (the first full backup: every file)" : ""}; ${esc(gb(plan.free_bytes))} free, ${esc(gb(plan.min_free_bytes))} kept free` : ""}`
+      + `${plan && !plan.allowed ? `<div class="missing">Will not run: it would leave ${esc(gb(plan.free_after))} free, under the ${esc(gb(plan.min_free_bytes))} kept free. Free space on the backup disk or lower the limit above.</div>` : ""}</div>`
+      + `<div class="muted">Store: ${esc(mb(n.store_bytes))} in ${n.manifests} kept backup${n.manifests === 1 ? "" : "s"} (every distinct file once).${n.stale_hours != null && n.stale_hours >= 36 ? ` <span class="neg">No backup of any kind has succeeded for ${n.stale_hours} hours.</span>` : ""}</div>`
+      + `${n.files_error ? `<div class="missing">Files: last failure: ${esc(n.files_error)}</div>` : ""}`;
     $("#backupList").innerHTML = items.length ? `<table><thead><tr><th>Backup</th><th>Kind</th><th class="num">Size</th><th>Created</th><th></th></tr></thead><tbody>${items.map((b) => `<tr>
         <td><code>${esc(b.name)}</code>${b.complete ? "" : ' <span class="badge warning">incomplete</span>'}</td><td>${b.kind === "app" ? "Application data" : "Everything incl. files"}</td><td class="num">${esc(mb(b.size))}</td><td>${when(b.created)}</td>
         <td class="actions"><a class="btn sm" href="/api/admin/backups/download?name=${encodeURIComponent(b.name)}">Download zip</a> <button class="btn sm" data-del-backup="${esc(b.name)}">Delete</button></td></tr>`).join("")}</tbody></table>`
@@ -593,7 +603,8 @@
   $("#backupForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const body = { backup_dir: fd.get("backup_dir").trim(), backup_every_hours: parseInt(fd.get("backup_every_hours") || "0", 10), backup_keep: parseInt(fd.get("backup_keep") || "10", 10) };
+    const body = { backup_dir: fd.get("backup_dir").trim(), backup_keep: parseInt(fd.get("backup_keep") || "10", 10), backup_db_time: fd.get("backup_db_time") || "01:00", backup_files_time: fd.get("backup_files_time") || "02:00",
+      backup_keep_days: parseInt(fd.get("backup_keep_days") || "14", 10), backup_keep_monthly: parseInt(fd.get("backup_keep_monthly") || "3", 10), backup_min_free_gb: parseInt(fd.get("backup_min_free_gb") || "10", 10) };
     try { await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(body) }); toast("Backup settings saved"); await loadBackups(); } catch (err) { toast(err.message, 7000); }
   });
   $("#backupAppBtn").addEventListener("click", async () => {
@@ -601,6 +612,11 @@
     try { const r = await api("/api/admin/backups/app", { method: "POST" }); toast(`Application backup written: ${r.item.name} (${mb(r.item.size)})`, 6000); await loadBackups(); }
     catch (err) { toast(err.message, 8000); }
     btn.disabled = false; btn.textContent = "Back up application data now";
+  });
+  [["#backupIncBtn", "inc", "Incremental files backup started"], ["#backupFullFilesBtn", "full", "Full files backup started: every file is fetched and checked"]].forEach(([sel, kind, msg]) => {
+    $(sel).addEventListener("click", async () => {
+      try { const r = await api(`/api/admin/backups/files/${kind}`, { method: "POST" }); toast(`${msg} (${r.plan.to_fetch} of ${r.plan.files} files, about ${mb(r.plan.bytes)})`, 7000); await loadBackups(); } catch (err) { toast(err.message, 10000); }
+    });
   });
   $("#backupFullBtn").addEventListener("click", async () => {
     if (!confirm("Fetch every document file from the sources into the backup folder? Nothing on the sources is changed; it can take a while and needs free space.")) return;
